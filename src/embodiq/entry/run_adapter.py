@@ -149,7 +149,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--checkpoint-root", type=Path, default=CKPT_ROOT,
                     help="directory containing the four LIBERO-*-Pro checkpoints")
-    ap.add_argument("--save-videos", action="store_true")
+    ap.add_argument("--save-videos", action="store_true",
+                    help="deprecated alias of --record all")
+    ap.add_argument("--record", choices=("off", "failures", "all"), default=None,
+                    help="diagnostic recording: video + replayable trace per episode "
+                         "under <out>/episodes; 'failures' keeps only unsuccessful ones")
     ap.add_argument("--checkpoint-every", type=int, default=1,
                     help="write an in-flight checkpoint every N episodes so a stop "
                          "costs N episodes instead of a whole task (0 disables)")
@@ -188,13 +192,15 @@ def main(argv: list[str] | None = None) -> int:
         from embodiq.backends.adapter.policy import VLAAdapterPolicy as PolicyClass
     from embodiq.backends.prismatic_env import PrismaticEnvFactory
     from embodiq.core.protocol import PROTOCOLS
+    from embodiq.core.recorder import EpisodeRecorder
     from embodiq.core.result import TaskResult
     from embodiq.core.rollout import run_episode
     from embodiq.core.timing import LatencyAccumulator
 
+    record = args.record or ("all" if args.save_videos else "off")
     proto = dataclasses.replace(
         PROTOCOLS[args.protocol or f"official.{args.model}"], num_trials_per_task=args.trials,
-        save_videos=args.save_videos,
+        save_videos=args.save_videos, record=record,
     )
     if args.seed is not None:
         proto = dataclasses.replace(proto, seed_base=args.seed)
@@ -292,6 +298,7 @@ def main(argv: list[str] | None = None) -> int:
               f"resource measurements are not headline results; contended=true.",
               flush=True)
 
+    recorder = EpisodeRecorder(args.out, proto.record) if proto.record != "off" else None
     suite_ok = suite_n = suite_errors = 0
     for task_id in task_ids:
         result_file = args.out / args.suite / f"gpu{args.gpu}_task{task_id}_results.json"
@@ -373,7 +380,7 @@ def main(argv: list[str] | None = None) -> int:
             rec = run_episode(env, policy, proto, suite=args.suite, task_id=task_id,
                               episode_idx=ep, initial_state=states[ep],
                               task_description=desc, dummy_action=factory.dummy_action(),
-                              accumulator=acc)
+                              accumulator=acc, recorder=recorder)
             tr.episodes.append(rec)
             import numpy as np
             state_array = np.ascontiguousarray(states[ep])

@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 
 from embodiq.core.admission import finite_positive
+from embodiq.core.fidelity import compare_actions, headroom_verdict
 from embodiq.core.protocol import PROTOCOLS
 from embodiq.pipeline import ROOT, digest, read
 
@@ -34,7 +35,8 @@ def validate_rollout(root, plan, job):
     frozen = {(t['suite'], t['task_id']): t for t in read(root / 'episode_manifest.json')['tasks']}
     expected = dataclasses.asdict(dataclasses.replace(PROTOCOLS[job['protocol']],
                                num_trials_per_task=job['trials'], seed_base=job['seed'],
-                               save_videos=job.get('save_videos', False)))
+                               save_videos=job.get('save_videos', False),
+                               record=job.get('record') or ('all' if job.get('save_videos') else 'off')))
     expected = json.loads(json.dumps(expected))
     conditions = set()
     matrix = matrix_module()
@@ -84,12 +86,54 @@ def validate_rollout(root, plan, job):
     return paths
 
 
+RESOURCE_SCHEMAS = {'embodiq/resource_bench/1', 'embodiq/resource_bench/2'}
+
+
+def load_actions(root, bench):
+    """The fixed-input actions a /2 resource result carries, digest-checked; None for /1."""
+    meta = bench.get('actions')
+    if not meta:
+        return None
+    path = root / 'resource_bench' / meta['file']
+    if Path(meta['file']).name != meta['file'] or digest(path) != meta['sha256']:
+        raise ValueError(f'resource actions changed or misplaced: {path}')
+    import numpy as np
+    with np.load(path, allow_pickle=False) as archive:
+        return {k: archive[k] for k in archive.files}
+
+
+def fidelity_rows(root, resources):
+    """Per (model, method, suite) action fidelity against the same model's FP16 run.
+
+    Unavailable rather than guessed when FP16 was not measured in this run or a
+    side predates /2: the comparison is only meaningful on identical inputs.
+    """
+    out = {}
+    models = {m for m, _ in resources}
+    for model in models:
+        ref_doc = resources.get((model, 'fp16'))
+        ref = load_actions(root, ref_doc) if ref_doc else None
+        for (m, method), doc in resources.items():
+            if m != model or method == 'fp16':
+                continue
+            variant = load_actions(root, doc)
+            if ref is None or variant is None:
+                out[(model, method)] = None
+                continue
+            groups = {k: k.split('__', 1)[0] for k in variant}
+            summary = compare_actions(ref, variant, groups)
+            summary['verdict'] = headroom_verdict(model, summary)['verdict']
+            out[(model, method)] = summary
+    return out
+
+
 def validate_resource(root, plan, model, method):
     path = root / 'resource_bench' / f'{model}_{method}.json'
     d = read(path)
     manifest = read(root / 'resource_bench/inputs_v1.json')
-    if d.get('schema') != 'embodiq/resource_bench/1' or d.get('phase') != 'complete':
+    if d.get('schema') not in RESOURCE_SCHEMAS or d.get('phase') != 'complete':
         raise ValueError('resource result incomplete')
+    load_actions(root, d)
     if (d.get('model'), d.get('quant')) != (model, method):
         raise ValueError('resource model/method mismatch')
     if d.get('contended') is not False or d.get('contended_before') or d.get('contended_after'):
@@ -133,6 +177,44 @@ def validate_resource(root, plan, model, method):
     return [path]
 
 
+def _get(d, *keys):
+    for k in keys:
+        if not isinstance(d, dict) or d.get(k) is None:
+            return None
+        d = d[k]
+    return d
+
+
+def efficiency_fields(bench):
+    """Fixed-input efficiency columns; None wherever the source did not measure it."""
+    q = _get(bench, 'latency', 'query_s') or {}
+    acct = _get(bench, 'quant', 'accounting') or {}
+    decisions = acct.get('by_decision') or {}
+    total = acct.get('total_params')
+    power = _get(bench, 'power') or {}
+    ms = lambda v: None if v is None else v * 1000
+    return {
+        'query_p50_ms': ms(q.get('p50')), 'query_p95_ms': ms(q.get('p95')), 'query_p99_ms': ms(q.get('p99')),
+        'inference_bound_hz': _get(bench, 'latency', 'control_freq_hz'),
+        'mean_power_w': power.get('mean_w') if power.get('available') else None,
+        'energy_per_action_mj': power['energy_per_action_j'] * 1000 if power.get('available') else None,
+        'bits_per_param_in_scope': acct.get('bits_per_param_in_scope'),
+        'compression_in_scope': acct.get('compression_in_scope'),
+        'quantized_param_fraction': acct.get('quantized_param_fraction'),
+        'int4_param_fraction': (decisions.get('int4', {}).get('params', 0) / total) if total else None,
+        'int8_fallback_param_fraction': (decisions.get('int8', {}).get('params', 0) / total) if total else None,
+        'checkpoint_disk_gib': bench['checkpoint_disk_bytes'] / 2**30 if bench and bench.get('checkpoint_disk_bytes') else None,
+    }
+
+
+def fidelity_fields(summary, suite):
+    part = (summary or {}).get('by_group', {}).get(suite) or {}
+    return {'action_mean_abs_err': part.get('mean_abs_err'),
+            'action_mean_cos': part.get('mean_cos'),
+            'gripper_agreement': part.get('gripper_agreement'),
+            'fidelity_verdict': summary.get('verdict') if summary else None}
+
+
 def validate_stage(root, plan, stage):
     if stage['stage'] == 'rollout':
         return validate_rollout(root, plan, stage['job'])
@@ -147,6 +229,15 @@ def validate_stage(root, plan, stage):
     if not all(p.is_file() for p in paths):
         raise ValueError('report outputs missing')
     return paths
+
+
+AGGREGATED_FIELDS = ('query_p95_ms', 'energy_per_action_mj', 'mean_power_w', 'bits_per_param_in_scope',
+                     'compression_in_scope', 'action_mean_abs_err', 'gripper_agreement')
+
+
+def _mean(values):
+    values = [v for v in values if v is not None]
+    return sum(values) / len(values) if values else None
 
 
 def generate_report(root):
@@ -182,6 +273,11 @@ def generate_report(root):
                 resources[(stage['model'], stage['method'])] = read(paths[0])
         except (ValueError, KeyError, OSError, TypeError) as exc:
             problems.append(f'{stage["job_id"]}: {exc}')
+    try:
+        fidelity = fidelity_rows(root, resources)
+    except (ValueError, KeyError, OSError) as exc:
+        problems.append(f'fidelity: {exc}')
+        fidelity = {}
     for job in plan['jobs']:
         files = rollout_records(root, job)
         episodes = []
@@ -199,6 +295,8 @@ def generate_report(root):
                      'steady_nvml_gib': bench['memory']['nvml_peak_bytes'] / 2**30 if bench else None,
                      'steady_alloc_gib': bench['memory']['peak_alloc_bytes'] / 2**30 if bench else None,
                      'load_alloc_gib': bench['memory']['load_peak_alloc_bytes'] / 2**30 if bench else None,
+                     **efficiency_fields(bench),
+                     **fidelity_fields(fidelity.get((job['model'], job['quant'])), job['suite']),
                      'result_files': [str(p) for p in files]})
     aggregates = []
     for model in plan['config']['models']:
@@ -212,7 +310,8 @@ def generate_report(root):
                                'four_suite_macro_success_rate': avg if full else None,
                                'steady_nvml_gib': max(r['steady_nvml_gib'] for r in selected) if good else None,
                                'query_ms': sum(r['query_ms'] for r in selected) / len(selected) if good else None,
-                               'per_action_ms': sum(r['per_action_ms'] for r in selected) / len(selected) if good else None})
+                               'per_action_ms': sum(r['per_action_ms'] for r in selected) / len(selected) if good else None,
+                               **{k: _mean([r[k] for r in selected]) if good else None for k in AGGREGATED_FIELDS}})
     for row in aggregates:
         base = next((r for r in aggregates if r['model'] == row['model'] and r['method'] == 'fp16'), None)
         row['delta_pp_vs_fp16'] = (100 * (row['selected_suites_success_rate'] - base['selected_suites_success_rate'])
@@ -227,6 +326,9 @@ def generate_report(root):
                        '只有四个集合的正式评测全部完成，才报告四集合平均成功率。',
                        '资源输入取自成功训练演示的开发观测，不代表失败状态分布。',
                        '动作步摊销推理耗时不是机器人端到端响应时间。',
+                       '功耗为 NVML 整卡功耗，仅在独占显卡时可归因；能耗按固定输入的计时轮次积分。',
+                       '动作误差与夹爪一致率为同一固定输入上量化模型相对原始精度的配对比较（不计时轮次），缺少原始精度测量时不报告。',
+                       '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，查询耗时可能高于原始精度。',
                        '权重、输入与源码在启动/恢复时校验，外部文件运行期间必须保持不变。']}
     out = root / 'report'
     out.mkdir(exist_ok=True)
@@ -238,14 +340,17 @@ def generate_report(root):
         writer.writerows(rows)
     title = 'EmbodiQ 评测结果' if doc['formal'] else '评测结果未完成'
     md = [f'# {title}', '', f'本次评测共 {doc["n_episodes"]:,} 回合。', '',
-          '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 查询耗时（毫秒） |',
-          '|---|---|---:|---:|---:|---:|']
+          '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 查询耗时（毫秒） | P95 查询耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
+          '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     model_names = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
     method_names = {'fp16': '原始精度', 'rtn': 'RTN'}
     def fmt(x, multiplier=1):
         return '—' if x is None else f'{x * multiplier:.2f}'
+    def fmt4(x):
+        return '—' if x is None else f'{x:.4f}'
     for r in aggregates:
-        md.append(f'| {model_names.get(r["model"], r["model"])} | {method_names.get(r["method"], r["method"])} | {fmt(r["selected_suites_success_rate"],100)} | {fmt(r["delta_pp_vs_fp16"])} | {fmt(r["steady_nvml_gib"])} | {fmt(r["query_ms"])} |')
+        md.append(f'| {model_names.get(r["model"], r["model"])} | {method_names.get(r["method"], r["method"])} | {fmt(r["selected_suites_success_rate"],100)} | {fmt(r["delta_pp_vs_fp16"])} | {fmt(r["steady_nvml_gib"])} | {fmt(r["query_ms"])} '
+                  f'| {fmt(r["query_p95_ms"])} | {fmt(r["energy_per_action_mj"])} | {fmt(r["bits_per_param_in_scope"])} | {fmt4(r["action_mean_abs_err"])} | {fmt(r["gripper_agreement"],100)} |')
     md.extend(['', '成功率以百分比表示。查询耗时宜在同一模型内比较；运行峰值与加载峰值分别统计。',
                '', '![性能与资源对比](tradeoffs.png)', '', '## 数据说明', '',
                *[f'- {text}' for text in doc['caveats']], '', 'AWQ、HSA 不包含在本次评测中。',

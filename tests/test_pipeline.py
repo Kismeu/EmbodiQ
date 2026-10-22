@@ -232,6 +232,62 @@ def test_bad_resource_cannot_enter_report(tmp_path, backend, mutation):
     assert not doc['complete'] and not doc['formal'] and doc['problems']
 
 
+def fake_worker_v2(cmd, env, log, **kwargs):
+    """The /2 resource result: power, accounting and the fixed-input actions file."""
+    import numpy as np
+    code = fake_worker(cmd, env, log, **kwargs)
+    if 'run_resource_bench.py' not in ' '.join(cmd):
+        return code
+    out = Path(cmd[cmd.index('--out') + 1])
+    method = cmd[cmd.index('--quant') + 1]
+    d = p.read(out)
+    actions = {f'libero_spatial__{i:02d}': np.full((1, 7), 0.5, dtype=np.float32) for i in range(50)}
+    if method == 'rtn':
+        actions['libero_spatial__00'] = actions['libero_spatial__00'] + 0.1
+        actions['libero_spatial__01'][0, 6] = -0.5
+    npz = out.parent / f'{out.stem}.actions.npz'
+    with open(npz, 'wb') as f:
+        np.savez(f, **actions)
+    d['schema'] = 'embodiq/resource_bench/2'
+    d['actions'] = {'file': npz.name, 'n_inputs': 50, 'sha256': p.digest(npz)}
+    for b in d['suites'].values():
+        b['power'] = {'available': True, 'mean_w': 200.0, 'energy_j': 30.0,
+                      'energy_per_query_j': .2, 'energy_per_action_j': .2}
+        b['latency']['query_s'].update(p50=.19, p95=.25, p99=.3)
+        b['quant']['accounting'] = {'total_params': 100, 'bits_per_param_in_scope': 4.25,
+                                    'compression_in_scope': 3.76, 'quantized_param_fraction': .8,
+                                    'by_decision': {'int4': {'params': 70}, 'int8': {'params': 10}}}
+    write(out, d)
+    return code
+
+
+def test_v2_resource_adds_fidelity_power_and_compression_columns(tmp_path, backend, monkeypatch):
+    monkeypatch.setattr(p, 'run_child', fake_worker_v2)
+    root, _ = p.create_pipeline(config(tmp_path), tmp_path / 'runs')
+    assert p.execute_pipeline(root) == 0
+    doc = p.read(root / 'report/report.json')
+    assert doc['complete'] and doc['formal']
+    rtn = next(c for c in doc['cells'] if c['method'] == 'rtn')
+    fp = next(c for c in doc['cells'] if c['method'] == 'fp16')
+    assert rtn['gripper_agreement'] == pytest.approx(49 / 50)
+    assert rtn['action_mean_abs_err'] == pytest.approx((0.1 + 1.0 / 7) / 50)
+    assert rtn['fidelity_verdict'] == 'HEADROOM'
+    assert fp['action_mean_abs_err'] is None and fp['fidelity_verdict'] is None
+    assert rtn['energy_per_action_mj'] == pytest.approx(200) and rtn['query_p95_ms'] == pytest.approx(250)
+    assert rtn['int4_param_fraction'] == pytest.approx(.7) and rtn['int8_fallback_param_fraction'] == pytest.approx(.1)
+    assert '夹爪一致率' in (root / 'report/report.md').read_text()
+
+
+def test_tampered_actions_file_cannot_enter_report(tmp_path, backend, monkeypatch):
+    monkeypatch.setattr(p, 'run_child', fake_worker_v2)
+    root, _ = p.create_pipeline(config(tmp_path), tmp_path / 'runs')
+    assert p.execute_pipeline(root) == 0
+    (root / 'resource_bench/openvla_rtn.actions.npz').write_bytes(b'not the measured actions')
+    with pytest.raises(ValueError):
+        r.validate_resource(root, p.read(root / 'plan.json'), 'openvla', 'rtn')
+    assert not r.generate_report(root)['complete']
+
+
 def test_input_binding_detects_changed_checkpoint(tmp_path, monkeypatch):
     cfg = config(tmp_path)
     resource = tmp_path / 'inputs.json'

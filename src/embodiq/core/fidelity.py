@@ -113,6 +113,36 @@ NO_HEADROOM = {
 }
 
 
+def compare_actions(ref: dict, variant: dict, groups: dict | None = None) -> dict:
+    """Pair two {input_key: actions (K, 7)} maps recorded on the same fixed inputs.
+
+    Only keys present on both sides are compared, and only over the rows both
+    sides executed: a chunk-length mismatch means the two runs are not the same
+    configuration, so it is reported, never silently truncated into agreement.
+    ``groups`` maps input_key -> group name (e.g. suite) for a per-group split.
+    """
+    shared = sorted(set(ref) & set(variant))
+    total = ActionFidelity()
+    per_group: dict[str, ActionFidelity] = {}
+    shape_mismatch = []
+    for key in shared:
+        a_ref = np.asarray(ref[key], dtype=np.float64).reshape(-1, 7)
+        a_q = np.asarray(variant[key], dtype=np.float64).reshape(-1, 7)
+        if a_ref.shape != a_q.shape:
+            shape_mismatch.append(key)
+            continue
+        total.add(a_ref, a_q)
+        if groups is not None and key in groups:
+            per_group.setdefault(groups[key], ActionFidelity()).add(a_ref, a_q)
+    return {
+        **total.summary(),
+        "n_inputs": len(shared) - len(shape_mismatch),
+        "n_unpaired": len(set(ref) ^ set(variant)),
+        "n_shape_mismatch": len(shape_mismatch),
+        "by_group": {name: fid.summary() for name, fid in sorted(per_group.items())},
+    }
+
+
 def headroom_verdict(family: str, summary: dict) -> dict:
     """NO_HEADROOM / HEADROOM / INCONCLUSIVE.
 
@@ -131,12 +161,14 @@ def headroom_verdict(family: str, summary: dict) -> dict:
         checks[key] = {"value": val, "bound": bound, "lossless": ok}
         if not ok:
             failed.append(key)
-    if any(v is None for v in checks.values()):
-        verdict = "INCONCLUSIVE"
-    elif not failed:
-        verdict = "NO_HEADROOM"
-    else:
+    # A failed check is evidence of damage on its own; a missing one (OpenVLA's
+    # policy does not expose tokens) only blocks the NO_HEADROOM claim.
+    if failed:
         verdict = "HEADROOM"
+    elif any(v is None for v in checks.values()):
+        verdict = "INCONCLUSIVE"
+    else:
+        verdict = "NO_HEADROOM"
     return {
         "verdict": verdict,
         "failed_checks": failed,

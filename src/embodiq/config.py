@@ -162,6 +162,7 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "task_ids": list(range(10)),
                     "checkpoint_every": config.get("checkpoint_every", 1),
                     "save_videos": config.get("save_videos", False),
+                    "record": config.get("record", "off"),
                 }
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True

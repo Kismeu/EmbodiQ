@@ -424,7 +424,7 @@ def attach_resource_benches(configs, cells, problems, *, root=None, expected_sui
         if not path.is_file():continue
         try:
             d=json.loads(path.read_text()); issues=[]
-            if d.get('schema')!='embodiq/resource_bench/1' or d.get('phase')!='complete':
+            if d.get('schema') not in ('embodiq/resource_bench/1','embodiq/resource_bench/2') or d.get('phase')!='complete':
                 issues.append('incomplete or unknown resource schema')
             if d.get('contended') is not False:issues.append('GPU exclusivity not confirmed')
             if d.get('model')!=model or d.get('quant')!=method:issues.append('resource model/method mismatch')

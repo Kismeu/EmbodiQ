@@ -178,6 +178,8 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
     cmd += ["--checkpoint-every", str(job.get("checkpoint_every", 1))]
     if job.get("save_videos"):
         cmd += ["--save-videos"]
+    if job.get("record", "off") != "off":
+        cmd += ["--record", job["record"]]
     if job["quant"] in {"awq", "hsa"}:
         artifact = _resolve_artifact(job)
         if artifact is None or not artifact.is_file():

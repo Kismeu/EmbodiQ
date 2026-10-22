@@ -1,0 +1,109 @@
+"""Episode browsing and recorded-failure playback over HTTP."""
+import json
+from pathlib import Path
+
+import imageio
+import numpy as np
+import pytest
+
+from embodiq import pipeline as p
+from embodiq.web.server import APIError
+from test_pipeline import backend, config  # noqa: F401  (fixture)
+from test_web import app, http  # noqa: F401  (fixtures)
+
+
+def recorded_run(app, tmp_path):
+    """A finished run whose first rtn episode on task 0 carries a recording."""
+    cfg = json.loads(Path(app.config).read_text())
+    root, _ = p.create_pipeline(cfg, app.root)
+    assert p.execute_pipeline(root) == 0
+    plan = p.read(root / 'plan.json')
+    job = next(j for j in plan['jobs'] if j['quant'] == 'rtn')
+    base = root / 'results' / 'rtn' / job['model'] / job['suite']
+    result = next(base.rglob('*_task0_results.json'))
+    d = json.loads(result.read_text())
+    ep = d['episodes'][0]
+    ep['status'] = 'timeout'
+    stem = Path('episodes') / job['suite'] / 'task0' / 'ep000'
+    (base / stem).parent.mkdir(parents=True)
+    with imageio.get_writer(base / stem.with_suffix('.mp4'), fps=20, codec='libx264',
+                            pixelformat='yuv420p', macro_block_size=16) as w:
+        for i in range(10):
+            w.append_data(np.full((64, 128, 3), 20 * i, np.uint8))
+    actions = np.zeros((30, 7), np.float32)
+    actions[10:, 6] = 1.0
+    actions[:10, 6] = -1.0
+    with open(base / stem.with_suffix('.npz'), 'wb') as f:
+        np.savez(f, actions=actions, query_t=np.arange(30, dtype=np.int32),
+                 query_latency_s=np.full(30, .2), num_valid=np.ones(30, np.int32))
+    ep['aux']['recording'] = {
+        'video': str(stem.with_suffix('.mp4')), 'video_sha256': p.digest(base / stem.with_suffix('.mp4')),
+        'trace': str(stem.with_suffix('.npz')), 'trace_sha256': p.digest(base / stem.with_suffix('.npz')),
+        'fps': 20, 'status': 'timeout'}
+    result.write_text(json.dumps(d))
+    return root.name, job, base, stem
+
+
+def test_list_filters_and_marks_recordings(app, tmp_path, backend):  # noqa: F811
+    run_id, job, *_ = recorded_run(app, tmp_path)
+    everything = app.episodes(run_id, {})
+    assert everything['n'] == 2 * 10 * 50
+    failed = app.episodes(run_id, {'status': ['failed']})
+    assert failed['n'] == 1 and failed['episodes'][0]['recorded'] and failed['episodes'][0]['has_video']
+    assert app.episodes(run_id, {'recorded': ['1'], 'method': ['fp16']})['n'] == 0
+    with pytest.raises(APIError):
+        app.episodes(run_id, {'status': ['exploded']})
+    with pytest.raises(APIError):
+        app.episodes(run_id, {'bogus': ['1']})
+
+
+def test_trace_summary_reports_gripper_flips(app, tmp_path, backend):  # noqa: F811
+    run_id, job, *_ = recorded_run(app, tmp_path)
+    detail = app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert detail['status'] == 'timeout' and detail['has_video']
+    assert len(detail['actions']) == 30 and detail['gripper_flips'] == [10]
+    assert detail['query_ms'][0] == pytest.approx(200)
+    with pytest.raises(APIError) as exc:
+        app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 1)
+    assert exc.value.status == 404  # not recorded
+
+
+def test_tampered_or_escaping_recordings_are_refused(app, tmp_path, backend):  # noqa: F811
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    (base / stem.with_suffix('.mp4')).write_bytes(b'swapped')
+    with pytest.raises(APIError) as exc:
+        app.episode_video(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert exc.value.status == 409
+    result = next(base.rglob('*_task0_results.json'))
+    d = json.loads(result.read_text())
+    d['episodes'][0]['aux']['recording']['trace'] = '../../../../plan.json'
+    result.write_text(json.dumps(d))
+    with pytest.raises(APIError) as exc:
+        app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert exc.value.status == 400
+
+
+def test_video_streams_with_ranges(app, http, tmp_path, backend):  # noqa: F811
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    url = f"/api/runs/{run_id}/episodes/{job['model']}/rtn/{job['suite']}/0/0/video"
+    status, listing = http(f'/api/runs/{run_id}/episodes?status=failed')
+    assert status == 200 and listing['n'] == 1
+    status, data = http(url)
+    full = (base / stem.with_suffix('.mp4')).read_bytes()
+    assert status == 200 and data == full
+    status, part = http(url, headers={'Range': 'bytes=0-99'})
+    assert status == 206 and part == full[:100]
+    status, tail = http(url, headers={'Range': 'bytes=-10'})
+    assert status == 206 and tail == full[-10:]
+    status, _ = http(url, headers={'Range': f'bytes={len(full) + 5}-'})
+    assert status == 416
+    status, _ = http(f"/api/runs/{run_id}/episodes/{job['model']}/rtn/{job['suite']}/0/0/../../x")
+    assert status in (400, 404)
+
+
+def test_record_mode_flows_from_request_to_plan(app):  # noqa: F811
+    from test_web import body
+    assert app.preview(body(record='failures'))['record'] == 'failures'
+    assert app.preview(body())['record'] == 'off'
+    with pytest.raises(APIError):
+        app.preview(body(record='sometimes'))

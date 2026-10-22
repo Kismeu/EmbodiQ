@@ -40,6 +40,9 @@ class RolloutProtocol:
     binarize_gripper: bool = True
     save_videos: bool = False
     reseed_each_episode: bool = False
+    # Diagnostic recording (core.recorder): "off" | "failures" | "all". Part of
+    # the protocol so a recorded row can never be mistaken for a timing row.
+    record: str = "off"
 
     def steps_for(self, suite: str) -> int:
         return self.max_steps[SUITE_ALIASES.get(suite, suite)]

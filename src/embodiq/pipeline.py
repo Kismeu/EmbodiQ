@@ -46,8 +46,15 @@ def capabilities():
             'execution': 'local, sequential, exclusive GPU', 'fastwam_mode': 'first_frame'}
 
 
-def prepare_config(path, *, models=None, methods=None, suites=None, profile=None):
+RECORD_MODES = ('off', 'failures', 'all')
+
+
+def prepare_config(path, *, models=None, methods=None, suites=None, profile=None, record=None):
     cfg = load_config(path)
+    if record is not None:
+        cfg['record'] = record
+    if cfg.setdefault('record', 'off') not in RECORD_MODES:
+        raise ValueError(f'record must be one of {RECORD_MODES}')
     if models is not None:
         if not models or len(models) != len(set(models)) or set(models) - set(cfg['models']):
             raise ValueError('models must be unique registered models in the config')

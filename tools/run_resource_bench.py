@@ -64,6 +64,11 @@ OBS_PER_TASK = 5
 WARMUP_QUERIES = 20
 MEASURED_PASSES = 3
 NVML_SAMPLER_HZ = 100.0  # 10 ms, the protocol's candidate interval
+SCHEMA = "embodiq/resource_bench/2"
+# One fixed seed for the untimed fidelity pass. Every configuration of a model
+# sees the same seed on the same input, so FastWAM's sampled actions are paired
+# with its own FP16 self rather than with a different noise draw.
+FIDELITY_SEED = 7
 
 # Observations are re-rendered from the official training demonstrations, which
 # are successful by construction. Protocol section 8 asks for inputs that are not
@@ -183,6 +188,24 @@ def other_processes(gpu: int) -> list[dict]:
 
 # -- the measurement -------------------------------------------------------
 
+def disk_bytes(path: Path) -> int:
+    path = Path(path)
+    if path.is_file():
+        return path.stat().st_size
+    return sum(f.stat().st_size for f in path.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def write_actions(path: Path, actions: dict) -> str:
+    """Atomic .npz of {suite__sha16: (num_valid, 7) float32}; returns its sha256."""
+    import numpy as np
+
+    tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
+    with open(tmp, "wb") as f:
+        np.savez(f, **actions)
+    os.replace(tmp, path)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 task_rows: list[dict], fastwam_mode: str, *, job=None,
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
@@ -239,7 +262,7 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
     policy._probe.sampler_hz = NVML_SAMPLER_HZ
 
     try:
-        observations = []
+        observations, keys = [], []
         for task in task_rows:
             for row in task["observations"]:
                 path = ROOT / row["path"]
@@ -250,6 +273,7 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                     raw = {k: archive[k] for k in archive.files}
                 observations.append(
                     build_observation(raw, row["frame_id"], task["instruction"]))
+                keys.append((task["task_id"], f"{suite}__{row['sha256'][:16]}"))
         if not observations:
             raise ValueError(f"no inputs for {model}/{suite}")
 
@@ -283,7 +307,27 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 acc.add_query(one_query(obs))
             per_pass.append(time.perf_counter() - pass_start)
 
+        # Power covers exactly the measured passes: the window opened at
+        # reset_peak() above and closes before the untimed fidelity pass.
+        power = policy._probe.power_report()
         replan = policy.spec.default_replan_steps
+        if power.get("available"):
+            n_measured = len(acc.queries)
+            power["energy_per_query_j"] = power["energy_j"] / n_measured
+            power["energy_per_action_j"] = power["energy_j"] / (n_measured * replan)
+
+        # Untimed fidelity pass: the executed prefix of each chunk, on the same
+        # fixed inputs every configuration sees, for the FP16 comparison the
+        # report makes. Reseeded per input so the comparison is paired.
+        actions = {}
+        for (task_id, key), obs in zip(keys, observations):
+            policy.reset(task_id=task_id, episode_idx=0,
+                         task_description=obs.task_description, seed=FIDELITY_SEED)
+            torch.manual_seed(FIDELITY_SEED)
+            with torch.inference_mode():
+                chunk = policy.act(obs)
+            actions[key] = np.asarray(chunk.actions[:chunk.num_valid], dtype=np.float32)
+
         # add_env_steps lets summary() derive per_env_step_s on the same basis
         # the closed-loop runs use: one query covers `replan` executed actions.
         acc.add_env_steps(len(acc.queries) * replan, sum(per_pass))
@@ -308,6 +352,10 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
             "memory": {**dataclasses.asdict(memory),
                        "activation_peak_bytes": memory.activation_peak_bytes,
                        "runtime_overhead_bytes": memory.runtime_overhead_bytes},
+            "power": power,
+            "checkpoint_disk_bytes": disk_bytes(checkpoint),
+            "fidelity_seed": FIDELITY_SEED,
+            "_actions": actions,
             "policy": {"model_id": policy.spec.model_id,
                        "torch_dtype": policy.spec.torch_dtype,
                        "extra": policy.spec.extra},
@@ -390,7 +438,7 @@ def main() -> int:
 
     out = args.out or (OUT_ROOT / f"{args.model}_{args.quant}.json")
     doc = {
-        "schema": "embodiq/resource_bench/1",
+        "schema": SCHEMA,
         "started": time.strftime("%FT%T%z"),
         "model": args.model,
         "quant": args.quant,
@@ -408,6 +456,8 @@ def main() -> int:
         "suites": {},
     }
     by_suite = {s: [t for t in inputs["tasks"] if t["suite"] == s] for s in suites}
+    actions_path = out.parent / f"{out.stem}.actions.npz"
+    all_actions = {}
     warmup, passes = WARMUP_QUERIES, MEASURED_PASSES
     doc.update(warmup_queries=warmup, measured_passes=passes)
     try:
@@ -415,10 +465,14 @@ def main() -> int:
             print(f"[{args.model}/{args.quant}] {suite}: "
                   f"{sum(len(t['observations']) for t in by_suite[suite])} inputs",
                   flush=True)
-            doc["suites"][suite] = bench_suite(
+            report = bench_suite(
                 args.model, suite, args.quant, args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
                 warmup_queries=warmup, measured_passes=passes)
+            all_actions.update(report.pop("_actions"))
+            doc["suites"][suite] = report
+            doc["actions"] = {"file": actions_path.name, "n_inputs": len(all_actions),
+                              "sha256": write_actions(actions_path, all_actions)}
             base.atomic_json(out, doc)
     except BaseException as exc:
         doc.update(phase="crashed", error=f"{type(exc).__name__}: {exc}")
@@ -450,6 +504,14 @@ def main() -> int:
              for s in doc["suites"].values()), default=None),
         "weights_bytes_max": max(
             (s["memory"]["weights_bytes"] for s in doc["suites"].values()), default=None),
+        "energy_per_action_j_mean": (
+            sum(s["power"]["energy_per_action_j"] for s in doc["suites"].values())
+            / len(doc["suites"]))
+        if doc["suites"] and all(s["power"].get("available") for s in doc["suites"].values())
+        else None,
+        "mean_power_w_max": max(
+            (s["power"]["mean_w"] for s in doc["suites"].values() if s["power"].get("available")),
+            default=None),
     }
     base.atomic_json(out, doc)
     agg = doc["aggregate"]

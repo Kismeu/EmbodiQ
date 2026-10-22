@@ -43,6 +43,16 @@ class MemoryProbe:
         self._cache_released = 0
         self._nvml_handle = None
         self._nvml_lock = threading.Lock()
+        # Board power, integrated on the same sampler thread. NVML reports the
+        # whole device, so the numbers are attributable only under the same
+        # one-process-per-GPU precondition as nvml_peak_bytes.
+        self._power_t: Optional[float] = None
+        self._power_w = 0.0
+        self._energy_j = 0.0
+        self._power_peak_w = 0.0
+        self._power_sum_w = 0.0
+        self._power_n = 0
+        self._power_t0: Optional[float] = None
 
     # -- torch allocator -------------------------------------------------
     def _torch(self):
@@ -104,6 +114,7 @@ class MemoryProbe:
         t.cuda.reset_peak_memory_stats(self.device_index)
         with self._nvml_lock:
             self._nvml_peak = 0
+            self._reset_power()
         self._sample_nvml()
 
         if delta <= 0:
@@ -131,6 +142,7 @@ class MemoryProbe:
             t.cuda.synchronize(self.device_index)
         with self._nvml_lock:
             self._nvml_peak = 0
+            self._reset_power()
         self._sample_nvml()
 
     # -- NVML sampler ----------------------------------------------------
@@ -168,6 +180,48 @@ class MemoryProbe:
                         self._nvml_peak = max(self._nvml_peak, int(proc.usedGpuMemory))
             except Exception:
                 pass
+            try:
+                watts = pynvml.nvmlDeviceGetPowerUsage(self._nvml_handle) / 1000.0
+            except Exception:
+                return
+            now = time.perf_counter()
+            if self._power_t is None:
+                self._power_t0 = now
+            else:
+                # trapezoid between consecutive samples
+                self._energy_j += 0.5 * (watts + self._power_w) * (now - self._power_t)
+            self._power_t, self._power_w = now, watts
+            self._power_peak_w = max(self._power_peak_w, watts)
+            self._power_sum_w += watts
+            self._power_n += 1
+
+    def _reset_power(self) -> None:
+        """Caller holds _nvml_lock."""
+        self._power_t = self._power_t0 = None
+        self._power_w = self._energy_j = self._power_peak_w = self._power_sum_w = 0.0
+        self._power_n = 0
+
+    def power_report(self) -> dict:
+        """Board power since the last reset_peak()/mark_after_load().
+
+        ``energy_j`` is cumulative, so a caller wanting the energy of one task
+        diffs two reports rather than resetting -- a reset here would also drop
+        the steady-state memory peak.
+        """
+        self._sample_nvml()
+        with self._nvml_lock:
+            if not self._power_n:
+                return {"available": False}
+            return {
+                "available": True,
+                "source": "nvml_board_power",
+                "energy_j": self._energy_j,
+                "duration_s": (self._power_t - self._power_t0) if self._power_t0 is not None else 0.0,
+                "mean_w": self._power_sum_w / self._power_n,
+                "peak_w": self._power_peak_w,
+                "n_samples": self._power_n,
+                "sampler_hz": self.sampler_hz,
+            }
 
     def stop(self) -> None:
         self._stop.set()

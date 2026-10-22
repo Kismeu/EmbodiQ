@@ -369,3 +369,25 @@ footer{display:flex;justify-content:space-between;color:var(--muted);font-size:1
 .weight-row{display:grid;grid-template-columns:minmax(150px,1fr) minmax(160px,1.4fr);align-items:center;gap:12px;margin:12px 0}.weight-row label{font-size:13px;color:var(--ink-2)}
 @media(max-width:1000px){.asset-layout{grid-template-columns:1fr}.asset-help ol{display:grid;grid-template-columns:1fr 1fr;gap:24px}}
 @media(max-width:680px){.asset-file-picker,.weight-row,.asset-help ol{grid-template-columns:1fr}.asset-form,.asset-help,.asset-library{padding:18px}.asset-steps{gap:8px}.asset-steps li{gap:6px;align-items:start}.asset-steps strong{font-size:12px}.asset-steps small{display:none}.asset-steps li>span{width:24px;height:24px;font-size:12px}}
+
+/* Episode review */
+.episode-tools{flex-wrap:wrap}.episode-tools label{width:150px}.episode-tools label:first-child{width:260px}
+.episode-tools .check{width:auto;display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);padding-bottom:8px}
+.muted.block{display:block;font-size:12px}
+td.good{color:var(--good)}td.bad{color:var(--bad)}
+.episode-detail{margin-top:var(--space)}
+.episode-task{color:var(--ink-2);margin:0 0 12px}
+.episode-videos{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px}
+.episode-videos figure{margin:0}.episode-videos video{width:100%;border-radius:var(--radius-sm);background:#000;display:block}
+.episode-videos figcaption{font-size:13px;margin-top:6px;color:var(--ink-2)}.episode-videos figcaption .good{color:var(--good)}.episode-videos figcaption .bad{color:var(--bad)}
+.episode-charts{display:flex;flex-wrap:wrap;gap:8px 16px;margin:8px 0 12px}
+.episode-chart{overflow:visible}
+.episode-line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.episode-line.quant{stroke:var(--series-quant)}
+.episode-line.base{stroke:var(--series-base);stroke-dasharray:5 3}
+.episode-cursor{stroke:var(--ink-2);stroke-width:1}
+.viz-flip{stroke:var(--faint);stroke-width:1;stroke-dasharray:2 3}
+.key.dashed{width:18px;height:0;border-radius:0;border:0;border-top:2px dashed var(--series-base);background:none}
+.chart-heading .chart-legend .key.quant{width:18px;height:2px;border-radius:1px}
+.episode-error{white-space:pre-wrap;font-family:var(--mono);font-size:12px;background:var(--bad-soft);color:var(--bad);padding:10px;border-radius:var(--radius-sm)}
+@media(max-width:680px){.episode-tools label,.episode-tools label:first-child{width:100%}}

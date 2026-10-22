@@ -42,6 +42,8 @@ def _parser() -> argparse.ArgumentParser:
     launch.add_argument('--suites', nargs='+')
     launch.add_argument('--profile', choices=('formal',), default=None)
     launch.add_argument('--gpu', type=int, default=0)
+    launch.add_argument('--record', choices=('off', 'failures', 'all'), default=None,
+                        help='诊断录制：为回合保存视频与可重放轨迹（failures 仅保留失败回合）')
     launch.add_argument('--wait-seconds', type=float, default=0, help='GPU 忙碌时最多等待秒数；超时保留可恢复状态')
     launch.add_argument('--out-root', default=None)
     launch.add_argument('--dry-run', action='store_true', help='只显示计划，不创建运行或占用 GPU')
@@ -132,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'resume-run':
             return execute_pipeline(args.path, gpu=args.gpu, resume=True, wait_seconds=args.wait_seconds)
         config = prepare_config(args.path, models=args.models, methods=args.methods,
-                                suites=args.suites, profile=args.profile)
+                                suites=args.suites, profile=args.profile, record=args.record)
         if args.dry_run:
             from embodiq.config import build_plan
             jobs = build_plan(config)

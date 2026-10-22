@@ -5,7 +5,7 @@ const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', awq:'AWQ 
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
-const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
+const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],episodes:['回合回看','播放失败回合，逐步对照量化模型与原始精度的动作。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
 let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
 let gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
@@ -112,7 +112,7 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
     if(id==='suites')text.append(node('small',suiteDescriptions[value]||''));label.append(input,text);return label;}));
 }
 function selection(){
-  const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value)};
+  const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value),record:$('record').value};
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
   const weights={};
   for(const select of $('weight-sources').querySelectorAll('select'))if(select.value)(weights[select.dataset.model]??={})[select.dataset.suite]=select.value;
@@ -372,7 +372,7 @@ async function refresh(){
   try{const data=await api('runs');allRuns=data.runs.filter(run=>run.profile==='formal');$('connection').textContent='已连接 · 每 3 秒更新';$('connection').className='online';
     if(!allRuns.some(run=>run.run_id===current)){current=allRuns[0]?.run_id||'';clearReport();}
     const options=allRuns.length?allRuns.map(run=>[runLabel(run),run.run_id]):[['暂无实验','']];
-    setOptions('runs',options,current);setOptions('report-run',options,current);
+    setOptions('runs',options,current);setOptions('report-run',options,current);setEpisodeRuns(options);
     renderRunList();if(current){renderStatus(allRuns.find(run=>run.run_id===current));await logs();}
     if(data.errors.length)notice(`${data.errors.length} 条实验记录无法读取，请检查运行目录。`);
   }catch(e){$('connection').textContent='连接中断';$('connection').className='offline';notice(e.message);}finally{refreshing=false;}
@@ -690,9 +690,13 @@ function renderReport(){
     container.append(node('h3','模型与方法对比','report-section'));
     container.append(table(['模型','量化方法','所选集合平均成功率','四集合平均成功率','成功率差值','平均查询耗时（ms）','运行峰值显存（GiB）'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,percent(r.selected_suites_success_rate),percent(r.four_suite_macro_success_rate),r.method==='fp16'?'基准':deltaNode(r.delta_pp_vs_fp16,'%',true,2),metric(r.query_ms,1),metric(r.steady_nvml_gib)]),2));
     container.append(node('p','“—”表示当前实验不满足统计条件，或缺少原始精度对照；不表示得分为零。','hint'));
+    container.append(node('h3','效率与量化保真度','report-section'));
+    container.append(table(['模型','量化方法','P95 查询耗时（ms）','每动作能耗（mJ）','平均功耗（W）','量化范围比特/参数','量化范围压缩倍数','动作平均绝对误差','夹爪一致率'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,metric(r.query_p95_ms,1),metric(r.energy_per_action_mj,1),metric(r.mean_power_w,0),metric(r.bits_per_param_in_scope),metric(r.compression_in_scope),metric(r.action_mean_abs_err,4),percent(r.gripper_agreement)]),2));
+    container.append(node('p','动作误差与夹爪一致率是在同一组固定输入上，量化模型相对原始精度的逐输入比较；功耗为整卡功耗，仅在独占显卡时有效。','hint'));
   }
   container.append(node('h3','分集合结果','report-section'));
-  container.append(table(['模型','量化方法','任务集合','成功率','回合数','平均响应（ms）','运行峰值显存（GiB）','加载峰值显存（GiB）'],cells.map(c=>[modelNames[c.model]||c.model,methodNames[c.method]||c.method,suiteNames[c.suite]||c.suite,percent(c.success_rate),c.n_episodes.toLocaleString('en-US'),metric(c.query_ms),metric(c.steady_nvml_gib,3),metric(c.load_alloc_gib,3)]),3));
+  const verdictNames={HEADROOM:'有损',NO_HEADROOM:'近似无损',INCONCLUSIVE:'不足以判断'};
+  container.append(table(['模型','量化方法','任务集合','成功率','回合数','平均响应（ms）','运行峰值显存（GiB）','加载峰值显存（GiB）','动作平均绝对误差','夹爪一致率','保真度结论'],cells.map(c=>[modelNames[c.model]||c.model,methodNames[c.method]||c.method,suiteNames[c.suite]||c.suite,percent(c.success_rate),c.n_episodes.toLocaleString('en-US'),metric(c.query_ms),metric(c.steady_nvml_gib,3),metric(c.load_alloc_gib,3),metric(c.action_mean_abs_err,4),percent(c.gripper_agreement),c.fidelity_verdict?verdictNames[c.fidelity_verdict]||c.fidelity_verdict:'—']),3));
   container.append(node('p','运行峰值来自显卡监测，加载峰值来自推理框架，二者统计口径不同。各指标说明见下方“指标怎么看？”。','hint'));
   const links=node('div',undefined,'downloads');for(const [file,text] of [['report.md','下载完整报告'],['cells.csv','下载数据表'],['tradeoffs.svg','下载原始对比图']]){const a=node('a',text);a.href=`/api/runs/${current}/report/${file}`;a.download=file;links.append(a);}container.append(links);
   const chartDownload=node('button','下载成功率对比图（SVG）','text-button');chartDownload.type='button';chartDownload.onclick=()=>downloadSuccessChart(cells,reportSuite);links.append(chartDownload);
@@ -706,6 +710,107 @@ $('load-report').onclick=async()=>{
   try{const data=await api(`runs/${id}/report`);if(current!==id||revision!==reportRevision)return;reportData=data;reportSuite='all';renderReport();}
   catch(e){notice(e.message);}finally{readingReport=false;$('load-report').textContent='读取结果';if(state)$('load-report').disabled=state.phase!=='complete'||state.active;}
 };
+// -- Episode review: recorded failures, video + per-dimension action traces --
+const actionDims=['Δx','Δy','Δz','Δroll','Δpitch','Δyaw','夹爪'];
+const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模型出错',env_error:'环境出错'};
+let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null;
+function setEpisodeRuns(options){
+  const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
+  setOptions('episode-run',options,keep);if(keep!==episodeRun){episodeRun=keep;episodeFilters();}
+}
+function episodeFilters(){
+  const run=allRuns.find(r=>r.run_id===episodeRun);
+  const fill=(id,values,names)=>{const el=$(id),old=el.value;el.replaceChildren(new Option('全部',''),...(values||[]).map(v=>new Option(names[v]||v,v)));if([...el.options].some(o=>o.value===old))el.value=old;};
+  fill('episode-model',run?.models,modelNames);fill('episode-method',run?.methods,methodNames);fill('episode-suite',run?.suites,suiteNames);
+  $('episode-hint').textContent=run&&run.record==='off'?'该实验未开启诊断录制：可浏览回合结果，但没有视频与动作轨迹。新建评测时可开启录制。':'读取后点击任一有录制的回合，查看视频与逐步动作。';
+}
+async function loadEpisodes(){
+  if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams();
+  for(const [key,id] of [['model','episode-model'],['method','episode-method'],['suite','episode-suite'],['status','episode-status']])if($(id).value)params.set(key,$(id).value);
+  if($('episode-recorded').checked)params.set('recorded','1');
+  $('load-episodes').disabled=true;$('load-episodes').textContent='正在读取…';notice();
+  try{const data=await api(`runs/${episodeRun}/episodes?${params}`);if(revision!==episodeRevision)return;episodeRows=data.episodes;renderEpisodeRows();}
+  catch(e){notice(e.message);}finally{$('load-episodes').disabled=false;$('load-episodes').textContent='读取回合';}
+}
+function renderEpisodeRows(){
+  const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=String(episodeRows.length);
+  if(!episodeRows.length){const tr=node('tr'),td=node('td','没有符合条件的回合。','empty');td.colSpan=6;tr.append(td);body.append(tr);return;}
+  for(const row of episodeRows.slice(0,500)){
+    const tr=node('tr'),task=node('td');task.append(node('strong',`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id}`),node('span',`${modelNames[row.model]||row.model} · ${methodNames[row.method]||row.method}`,'muted block'));
+    const open=node('button',row.recorded?'回看':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
+    const recorded=node('td');recorded.append(open);
+    tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),recorded);body.append(tr);
+  }
+  if(episodeRows.length>500){const tr=node('tr'),td=node('td',`仅显示前 500 条，共 ${episodeRows.length} 条；请用上方筛选缩小范围。`,'hint');td.colSpan=6;tr.append(td);body.append(tr);}
+}
+function episodePath(row,method=row.method){return `runs/${episodeRun}/episodes/${row.model}/${method}/${row.suite}/${row.task_id}/${row.episode_idx}`;}
+async function openEpisode(row){
+  const revision=++episodeRevision;notice();
+  try{
+    const main=await api(episodePath(row));let ref=null;
+    // FP16 reference on the same initial state, when this run recorded it too.
+    if(row.method!=='fp16')ref=await api(episodePath(row,'fp16')).catch(()=>null);
+    if(revision!==episodeRevision)return;renderEpisode(row,main,ref);
+  }catch(e){notice(e.message);}
+}
+function renderEpisode(row,main,ref){
+  const panel=$('episode-detail');panel.hidden=false;tip.hidden=true;
+  $('episode-title').textContent=`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id} · 回合 ${row.episode_idx}`;
+  $('episode-meta').textContent=`${modelNames[row.model]||row.model} · 初始状态 ${row.initial_state_id??'—'} · 随机种子 ${main.seed??'—'}`;
+  $('episode-task').textContent=main.task_description?`指令：${main.task_description}`:'';
+  const videos=$('episode-videos');videos.replaceChildren();const players=[];
+  for(const [data,method] of [[main,row.method],...(ref?[[ref,'fp16']]:[])]){
+    const figure=node('figure'),cap=node('figcaption');cap.append(node('strong',methodNames[method]||method),node('span',` · ${statusNames[data.status]||data.status} · ${data.env_steps} 步`,data.status==='success'?'good':'bad'));
+    if(data.has_video){const v=node('video');v.controls=true;v.preload='metadata';v.muted=true;v.playsInline=true;v.src=`/api/${episodePath(row,method)}/video`;figure.append(v);players.push(v);}
+    else figure.append(node('p','该回合没有视频。','empty'));
+    figure.append(cap);videos.append(figure);
+  }
+  $('episode-sync').textContent=ref?'两段视频从同一初始状态开始，播放与拖动保持同步；左侧为所选方法，右侧为原始精度。':'未找到原始精度在同一初始状态的录制，仅显示所选方法。';
+  if(players.length===2){const [a,b]=players;let lock=false;const mirror=(from,to)=>{if(lock)return;lock=true;if(Math.abs(to.currentTime-from.currentTime)>.08)to.currentTime=Math.min(from.currentTime,to.duration||from.currentTime);if(from.paused!==to.paused)(from.paused?to.pause():to.play().catch(()=>{}));lock=false;};
+    for(const [x,y] of [[a,b],[b,a]])for(const ev of ['play','pause','seeked'])x.addEventListener(ev,()=>mirror(x,y));}
+  const legendEl=$('episode-legend');legendEl.replaceChildren();
+  for(const [cls,label,show] of [['quant',methodNames[row.method]||row.method,true],['base dashed','原始精度（同一初始状态）',!!ref]])if(show){const item=node('span');item.append(node('i',undefined,`key ${cls}`),document.createTextNode(label));legendEl.append(item);}
+  episodeView={row,main,ref,fps:main.fps||20,cursors:[]};renderEpisodeCharts();
+  if(players[0])players[0].addEventListener('timeupdate',()=>moveEpisodeCursor(players[0].currentTime));
+  const ms=main.query_ms.slice().sort((x,y)=>x-y),mid=ms.length?ms[Math.floor(ms.length/2)]:null;
+  $('episode-latency').textContent=ms.length?`本回合共查询模型 ${ms.length} 次，每次执行 ${main.num_valid[0]} 步动作；查询耗时中位数 ${metric(mid,1)} ms，最大 ${metric(ms[ms.length-1],1)} ms（录制模式下仅供参考）。`:'';
+  const err=$('episode-error');err.hidden=!main.error;err.textContent=main.error?`${main.error.type}: ${main.error.msg}`:'';
+  panel.scrollIntoView({behavior:'smooth',block:'start'});
+}
+function renderEpisodeCharts(){
+  const {main,ref}=episodeView,wrap=$('episode-charts');wrap.replaceChildren();episodeView.cursors=[];
+  const W=Math.max(220,Math.min(340,(wrap.clientWidth||900)/3-16)),H=100,pad={l:40,r:8,t:24,b:18};
+  const steps=Math.max(main.env_steps||0,ref?.env_steps||0,1),x=t=>pad.l+(W-pad.l-pad.r)*Math.min(t,steps)/steps;
+  for(let d=0;d<7;d++){
+    const series=[[main,'quant'],...(ref?[[ref,'base']]:[])],vals=series.flatMap(([s])=>s.actions.map(a=>a[d]));
+    let lo=Math.min(...vals),hi=Math.max(...vals);if(!(hi>lo)){lo-=1;hi+=1;}
+    const y=v=>pad.t+(H-pad.t-pad.b)*(1-(v-lo)/(hi-lo));
+    const svg=svgNode('svg',{viewBox:`0 0 ${W} ${H}`,width:W,height:H,class:'episode-chart',role:'img','aria-label':`${actionDims[d]} 随执行步变化`});
+    svg.append(svgNode('text',{x:pad.l,y:13,class:'viz-row-label'},actionDims[d]));
+    for(const v of [lo,hi])svg.append(svgNode('text',{x:pad.l-4,y:y(v)+4,class:'viz-tick','text-anchor':'end'},Math.abs(v)>=10?v.toFixed(0):v.toFixed(2)));
+    svg.append(svgNode('line',{x1:pad.l,y1:H-pad.b,x2:W-pad.r,y2:H-pad.b,class:'viz-axis'}));
+    if(d===6)for(const f of main.gripper_flips)svg.append(svgNode('line',{x1:x(f),y1:pad.t,x2:x(f),y2:H-pad.b,class:'viz-flip'}));
+    // reference first, so the selected method's line draws on top
+    for(const [s,cls] of series.slice().reverse())
+      svg.append(svgNode('polyline',{points:s.actions.map((a,i)=>`${x(i*s.stride).toFixed(1)},${y(a[d]).toFixed(1)}`).join(' '),class:`episode-line ${cls}`}));
+    const cursor=svgNode('line',{x1:pad.l,y1:pad.t,x2:pad.l,y2:H-pad.b,class:'episode-cursor'});svg.append(cursor);episodeView.cursors.push([cursor,x]);
+    const hit=svgNode('rect',{x:pad.l,y:0,width:W-pad.l-pad.r,height:H,class:'viz-hit',tabindex:0});
+    hit.dataset.tip=`${actionDims[d]}：将指针移到图上查看`;
+    hit.addEventListener('pointermove',e=>{const r=hit.getBoundingClientRect(),t=Math.round(steps*Math.min(1,Math.max(0,(e.clientX-r.left)/r.width)));
+      const at=s=>{const i=Math.min(s.actions.length-1,Math.round(t/s.stride));return s.actions[i]?metric(s.actions[i][d],3):'—';};
+      hit.dataset.tip=`第 ${t} 步 · ${actionDims[d]}\n${methodNames[episodeView.row.method]||episodeView.row.method}：${at(main)}${ref?`\n原始精度：${at(ref)}`:''}`;
+      moveEpisodeCursor(t/episodeView.fps);});
+    svg.append(hit);wrap.append(svg);
+  }
+}
+function moveEpisodeCursor(seconds){
+  if(!episodeView)return;const t=Math.round(seconds*episodeView.fps);
+  for(const [cursor,x] of episodeView.cursors){const px=x(t).toFixed(1);cursor.setAttribute('x1',px);cursor.setAttribute('x2',px);}
+}
+$('episode-run').onchange=()=>{episodeRun=$('episode-run').value;episodeFilters();episodeRows=[];renderEpisodeRows();$('episode-detail').hidden=true;};
+$('load-episodes').onclick=loadEpisodes;
+for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-recorded'])$(id).onchange=loadEpisodes;
+window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(renderEpisodeCharts,150);}});
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;
     choices('models',caps.models,modelNames);choices('methods',Object.keys(caps.methods),methodNames,x=>caps.methods[x]==='ready');choices('suites',caps.suites,suiteNames);

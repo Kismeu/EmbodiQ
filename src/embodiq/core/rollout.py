@@ -19,7 +19,8 @@ Three things this loop does that none of the three repo loops do:
 3. **Video is opt-in and frames are not even accumulated when off.** Both repos
    append unconditionally and write an MP4 per episode; at 1-3 s per episode
    that is 10-30% of a VLA-Adapter episode and it would land in the throughput
-   numbers.
+   numbers. Recording (``core.recorder``) is a separate diagnostic mode for the
+   same reason.
 """
 
 from __future__ import annotations
@@ -61,15 +62,19 @@ def quat2axisangle(quat: np.ndarray) -> np.ndarray:
     return (q[:3] * 2.0 * np.arccos(q[3])) / den
 
 
+def proprio_of(raw: dict) -> np.ndarray:
+    return np.concatenate(
+        (raw["robot0_eef_pos"], quat2axisangle(raw["robot0_eef_quat"]), raw["robot0_gripper_qpos"])
+    ).astype(np.float32)
+
+
 def build_observation(raw: dict, t: int, task_description: str) -> Observation:
     """Raw robosuite obs -> Observation. No rotation, no resize, no normalization."""
     images = {CAM_AGENTVIEW: raw["agentview_image"]}
     if "robot0_eye_in_hand_image" in raw:
         images[CAM_WRIST] = raw["robot0_eye_in_hand_image"]
-    proprio = np.concatenate(
-        (raw["robot0_eef_pos"], quat2axisangle(raw["robot0_eef_quat"]), raw["robot0_gripper_qpos"])
-    ).astype(np.float32)
-    return Observation(images=images, proprio=proprio, raw=raw, t=t, task_description=task_description)
+    return Observation(images=images, proprio=proprio_of(raw), raw=raw, t=t,
+                       task_description=task_description)
 
 
 def run_episode(
@@ -86,6 +91,50 @@ def run_episode(
     accumulator: Optional[LatencyAccumulator] = None,
     obs_sink: Optional[Callable[[Observation], None]] = None,
     frame_sink: Optional[Callable[[np.ndarray], None]] = None,
+    recorder: Any = None,
+) -> EpisodeRecord:
+    """One episode. ``recorder`` (a ``core.recorder.EpisodeRecorder``) is opt-in
+    and sees every exit path: kept or discarded on return, aborted on a fatal
+    error that propagates."""
+    if recorder is None or not recorder.enabled:
+        return _run_episode(env, policy, protocol, suite=suite, task_id=task_id,
+                            episode_idx=episode_idx, initial_state=initial_state,
+                            task_description=task_description, dummy_action=dummy_action,
+                            accumulator=accumulator, obs_sink=obs_sink, frame_sink=frame_sink)
+    recorder.begin(env, suite=suite, task_id=task_id, episode_idx=episode_idx,
+                   initial_state=initial_state, settle_steps=protocol.num_steps_wait,
+                   dummy_action=dummy_action,
+                   seed=protocol.episode_seed(task_id, episode_idx) if protocol.reseed_each_episode else None)
+    try:
+        rec = _run_episode(env, policy, protocol, suite=suite, task_id=task_id,
+                           episode_idx=episode_idx, initial_state=initial_state,
+                           task_description=task_description, dummy_action=dummy_action,
+                           accumulator=accumulator, obs_sink=obs_sink, frame_sink=frame_sink,
+                           recorder=recorder)
+    except BaseException:
+        recorder.abort()
+        raise
+    recording = recorder.finish(rec)
+    if recording is not None:
+        rec.aux["recording"] = recording
+    return rec
+
+
+def _run_episode(
+    env: Any,
+    policy: Policy,
+    protocol: RolloutProtocol,
+    *,
+    suite: str,
+    task_id: int,
+    episode_idx: int,
+    initial_state: np.ndarray,
+    task_description: str,
+    dummy_action: list[float],
+    accumulator: Optional[LatencyAccumulator] = None,
+    obs_sink: Optional[Callable[[Observation], None]] = None,
+    frame_sink: Optional[Callable[[np.ndarray], None]] = None,
+    recorder: Any = None,
 ) -> EpisodeRecord:
     seed = protocol.episode_seed(task_id, episode_idx)
     replan = protocol.replan_steps or policy.spec.default_replan_steps
@@ -141,6 +190,8 @@ def run_episode(
     pending: list[np.ndarray] = []
     env_time = 0.0
     t = 0
+    if recorder is not None:
+        recorder.observe(obs, proprio_of(obs))
     while t < max_steps:
         if not pending:
             try:
@@ -155,12 +206,16 @@ def run_episode(
 
             n = min(chunk.num_valid, replan, chunk.actions.shape[0])
             pending = [chunk.actions[i] for i in range(n)]
+            if recorder is not None:
+                recorder.on_query(t, chunk, n)
             rec.n_queries += 1
             rec.query_latency_s.append(chunk.query_latency_s)
             if accumulator is not None:
                 accumulator.add_query(chunk.query_latency_s)
 
         action = pending.pop(0)
+        if recorder is not None:
+            recorder.on_action(action)
         try:
             t0 = time.perf_counter()
             obs, _reward, done, _info = env.step(action.tolist())
@@ -171,6 +226,10 @@ def run_episode(
             return fail(EpisodeStatus.ENV_ERROR, exc)
 
         t += 1
+        # Recording sits inside the step loop but outside env_time: it is
+        # excluded from per-env-step latency, though not from wall time.
+        if recorder is not None:
+            recorder.observe(obs, proprio_of(obs))
         if frame_sink is not None:
             frame_sink(obs["agentview_image"])
         if done:

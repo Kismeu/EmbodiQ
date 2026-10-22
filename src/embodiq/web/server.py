@@ -15,6 +15,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from embodiq import pipeline as p
 from embodiq.config import build_plan
+from embodiq.pipeline_report import rollout_records, rollout_root
 from embodiq.web.resources import GPUMemoryMonitor
 from embodiq.web.access import public_origin
 from embodiq.web.assets import AssetError, AssetStore, CHUNK_BYTES
@@ -22,6 +23,9 @@ from embodiq.web.assets import AssetError, AssetStore, CHUNK_BYTES
 STATIC = Path(__file__).parent / 'static'
 ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv; charset=utf-8',
              'tradeoffs.png': 'image/png', 'tradeoffs.svg': 'image/svg+xml'}
+RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}\.(mp4|npz)')
+EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
+MAX_TRACE_POINTS = 1200
 
 
 class APIError(Exception):
@@ -68,7 +72,7 @@ class Workbench:
         return caps
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights', 'record'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -79,8 +83,10 @@ class Workbench:
         gpu, wait = body.get('gpu', 0), body.get('wait_seconds', 0)
         if type(gpu) is not int or not 0 <= gpu <= 255 or type(wait) is not int or not 0 <= wait <= 86400:
             raise APIError(400, 'GPU 需为 0–255 的整数，等待秒数需为 0–86400 的整数')
+        if body.get('record', 'off') not in p.RECORD_MODES:
+            raise APIError(400, '诊断录制需为 off、failures 或 all')
         try:
-            cfg = p.prepare_config(self.config, profile='formal',
+            cfg = p.prepare_config(self.config, profile='formal', record=body.get('record', 'off'),
                                    **{k: body[k] for k in ('models', 'methods', 'suites')})
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(400, str(exc)) from exc
@@ -94,7 +100,7 @@ class Workbench:
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
                 'total_stages': len(jobs) + resources + 1,
                 'episodes': sum(len(j['task_ids']) * j['trials'] for j in jobs),
-                'gpu': gpu, 'wait_seconds': wait}
+                'gpu': gpu, 'wait_seconds': wait, 'record': cfg['record']}
 
     def start(self, path, gpu, wait, *, resume):
         # Held by the spawned controller for its whole lifetime, including startup
@@ -144,6 +150,7 @@ class Workbench:
                                    for family, suites in cfg.get('uploaded_weight_sources', {}).items()
                                    for suite, asset_id in suites.items()],
                 'suites': cfg['benchmark']['suites'], 'reasons': state.get('reasons', []),
+                'record': cfg.get('record', 'off'),
                 'stop_requested': (path / 'STOP_REQUESTED').exists(),
                 'completed': sum(j['status'] == 'complete' for j in state['jobs']),
                 'total': len(state['jobs']),
@@ -193,6 +200,90 @@ class Workbench:
             size = stream.seek(0, 2)
             stream.seek(max(0, size - 65536))
             return {'text': stream.read(65536).decode('utf-8', errors='replace'), 'truncated': size > 65536}
+
+    # -- episodes: browse outcomes and replay recorded failures -----------------
+    def _job(self, root, model, method, suite):
+        plan = p.read(root / 'plan.json')
+        job = next((j for j in plan['jobs'] if (j['model'], j['quant'], j['suite']) == (model, method, suite)), None)
+        if job is None:
+            raise APIError(404, '该运行不包含此模型、方法与任务集合')
+        return job
+
+    def episodes(self, run_id, query):
+        """Every finished episode of the run, filterable; results are read as written."""
+        root = self.path(run_id)
+        filters = {k: query[k][0] for k in ('model', 'method', 'suite', 'status') if k in query}
+        if set(query) - {'model', 'method', 'suite', 'status', 'recorded'} or any(len(v) != 1 for v in query.values()):
+            raise APIError(400, '筛选参数无效')
+        if 'status' in filters and filters['status'] not in EPISODE_STATUSES | {'failed'}:
+            raise APIError(400, '回合状态无效')
+        recorded_only = query.get('recorded', ['0'])[0] == '1'
+        rows = []
+        for job in p.read(root / 'plan.json')['jobs']:
+            if any(filters.get(k) not in (None, job[j]) for k, j in (('model', 'model'), ('method', 'quant'), ('suite', 'suite'))):
+                continue
+            for path in rollout_records(root, job):
+                d = p.read(path)
+                for ep in d['episodes']:
+                    status = ep['status']
+                    if 'status' in filters and not (status == filters['status'] or (filters['status'] == 'failed' and status != 'success')):
+                        continue
+                    recording = (ep.get('aux') or {}).get('recording')
+                    if recorded_only and not recording:
+                        continue
+                    rows.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                                 'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
+                                 'episode_idx': ep['episode_idx'], 'status': status, 'env_steps': ep.get('env_steps'),
+                                 'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
+                                 'initial_state_id': (ep.get('aux') or {}).get('initial_state_id'),
+                                 'recorded': bool(recording), 'has_video': bool(recording and recording.get('video'))})
+        rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
+        return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
+                'n': len(rows), 'episodes': rows}
+
+    def _recording(self, run_id, model, method, suite, task, ep, kind):
+        root = self.path(run_id)
+        job = self._job(root, model, method, suite)
+        base = rollout_root(root, job)
+        files = [f for f in rollout_records(root, job) if f.name.endswith(f'_task{task}_results.json')]
+        if len(files) != 1:
+            raise APIError(404, '找不到该任务的结果')
+        d = p.read(files[0])
+        entry = next((e for e in d['episodes'] if e['episode_idx'] == ep), None)
+        if entry is None:
+            raise APIError(404, '找不到该回合')
+        recording = (entry.get('aux') or {}).get('recording')
+        rel = recording and recording.get(kind)
+        if not rel:
+            raise APIError(404, '该回合没有录制')
+        if not RECORDING_PATH.fullmatch(rel):
+            raise APIError(400, '录制路径无效')
+        target = base / rel
+        if target.is_symlink() or not target.resolve().is_relative_to(base.resolve()) or not target.is_file():
+            raise APIError(404, '录制文件不存在')
+        if p.digest(target) != recording.get(f'{kind}_sha256'):
+            raise APIError(409, '录制文件已变更')
+        return d, entry, recording, target
+
+    def episode(self, run_id, model, method, suite, task, ep):
+        d, entry, recording, trace = self._recording(run_id, model, method, suite, task, ep, 'trace')
+        import numpy as np
+        with np.load(trace, allow_pickle=False) as z:
+            actions = z['actions']
+            query_t, latency, num_valid = z['query_t'], z['query_latency_s'], z['num_valid']
+        stride = max(1, -(-len(actions) // MAX_TRACE_POINTS))
+        gripper = np.sign(actions[:, 6]) if len(actions) else actions
+        flips = [int(i) for i in np.nonzero(np.diff(gripper))[0] + 1] if len(actions) > 1 else []
+        return {'model': model, 'method': method, 'suite': suite, 'task_id': task, 'episode_idx': ep,
+                'task_description': d.get('task_description', ''), 'status': entry['status'],
+                'env_steps': entry.get('env_steps'), 'seed': entry.get('seed'), 'error': entry.get('error'),
+                'fps': recording.get('fps'), 'has_video': bool(recording.get('video')),
+                'stride': stride, 'actions': actions[::stride].round(5).tolist(),
+                'gripper_flips': flips, 'query_t': query_t.tolist(),
+                'query_ms': (latency * 1000).round(3).tolist(), 'num_valid': num_valid.tolist()}
+
+    def episode_video(self, run_id, model, method, suite, task, ep):
+        return self._recording(run_id, model, method, suite, task, ep, 'video')[3]
 
     def report(self, run_id, artifact=None):
         root = self.path(run_id)
@@ -259,6 +350,44 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(payload)
+
+    def stream_file(self, path, mime):
+        """Chunked file response with single-range support, for seekable video."""
+        size = path.stat().st_size
+        start, end, code = 0, size - 1, 200
+        header = self.headers.get('Range')
+        if header:
+            m = re.fullmatch(r'bytes=([0-9]{0,15})-([0-9]{0,15})', header.strip())
+            if not m or (not m.group(1) and not m.group(2)):
+                raise APIError(416, '请求范围无效')
+            if m.group(1):
+                start = int(m.group(1))
+                end = min(int(m.group(2)), size - 1) if m.group(2) else size - 1
+            else:  # suffix range: the last N bytes
+                start = max(0, size - int(m.group(2)))
+            if start > end or start >= size:
+                return self.reply(416, {'error': '请求范围超出文件大小'},
+                                  headers={'Content-Range': f'bytes */{size}'})
+            code = 206
+        self.send_response(code)
+        self.send_header('Content-Type', mime)
+        self.send_header('Content-Length', str(end - start + 1))
+        self.send_header('Accept-Ranges', 'bytes')
+        if code == 206:
+            self.send_header('Content-Range', f'bytes {start}-{end}/{size}')
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+        self.end_headers()
+        with open(path, 'rb') as f:
+            f.seek(start)
+            remaining = end - start + 1
+            while remaining:
+                block = f.read(min(1 << 16, remaining))
+                if not block:
+                    break
+                self.wfile.write(block)
+                remaining -= len(block)
 
     def do_GET(self):
         self.handle_request(False)
@@ -341,6 +470,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, app.preview(body))
             if route == ['api', 'runs']:
                 return self.reply(202 if post else 200, app.create(body) if post else app.runs())
+            if len(route) in {9, 10} and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
+                if not (re.fullmatch(r'[a-z0-9_]{1,40}', route[4]) and re.fullmatch(r'[a-z0-9_]{1,20}', route[5])
+                        and re.fullmatch(r'[a-z0-9_]{1,40}', route[6]) and re.fullmatch(r'[0-9]{1,3}', route[7])
+                        and re.fullmatch(r'[0-9]{1,4}', route[8])):
+                    raise APIError(400, '回合编号无效')
+                args = (route[2], route[4], route[5], route[6], int(route[7]), int(route[8]))
+                if len(route) == 9:
+                    return self.reply(200, app.episode(*args))
+                if route[9] == 'video':
+                    return self.stream_file(app.episode_video(*args), 'video/mp4')
+                raise APIError(404, '接口不存在')
+            if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
+                return self.reply(200, app.episodes(route[2], parse_qs(url.query, keep_blank_values=True)))
             if len(route) in {3, 4, 5} and route[:2] == ['api', 'runs']:
                 run_id = route[2]
                 action = route[3] if len(route) >= 4 else ''

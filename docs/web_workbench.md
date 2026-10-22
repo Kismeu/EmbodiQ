@@ -74,6 +74,8 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 3. **任务管理**：查看状态和日志；停止后可以恢复，已通过校验的完成阶段不会重复运行。
 4. **评测结果**：选择已完成实验并读取结果。在“任务成功率”查看成功率对比，在“速度与显存”查看资源变化，在“性能与资源权衡”同时比较成功率与显存或查询耗时。图表和中文结论随任务集合筛选更新，支持报告、数据表与 SVG 图表下载。
 
+5. **回合回看**：新建评测时在“诊断录制”中选择“仅失败回合”或“全部回合”。评测完成后，在“回合回看”按模型、方法、任务集合与结果筛选回合，播放视频并逐步查看 7 个动作维度。若原始精度在同一初始状态也有录制，两段视频并排同步播放，动作曲线叠加对照（实线为所选方法，虚线为原始精度），竖向虚线标记夹爪开合切换。
+
 权衡图中，空心灰点为原始精度，蓝点为 RTN，箭头表示量化前后的变化。悬停或用键盘聚焦数据点可查看数值；左上方表示成功率更高、资源占用更低。查询耗时用于同一模型内部比较。
 
 页面中的成功率变化显示为 `%`，计算方式为 RTN 成功率减去原始成功率（例如 90% → 87% 显示 −3%）；显存和耗时显示相对原始精度的变化比例。缺少配对结果时不生成变化结论。
@@ -82,7 +84,7 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 
 显存区域只读取容量信息，不展示型号、驱动版本或设备标识。读取失败时显示提示，不以零占用代替；只读演示不提供实时显存。显存读数不代表显卡已空闲，提交时仍会检查是否有其他任务运行。
 
-界面提供“新建评测 / 任务管理 / 评测结果 / 模型与文件”四个页面。运行编号、原始日志和技术限制可展开查看；图表使用毫秒与 GiB。汇总显存为所选集合峰值的最大值，查询耗时为各集合平均值的均值。
+界面提供“新建评测 / 任务管理 / 评测结果 / 回合回看 / 模型与文件”五个页面。运行编号、原始日志和技术限制可展开查看；图表使用毫秒与 GiB。汇总显存为所选集合峰值的最大值，查询耗时为各集合平均值的均值。
 
 ## API
 
@@ -108,6 +110,9 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 | `POST /api/runs/{id}/resume` | 恢复评测 |
 | `GET /api/runs/{id}/report` | 读取通过完整性检查的报告 |
 | `GET /api/runs/{id}/report/{文件名}` | 下载 Markdown、CSV、PNG 或 SVG |
+| `GET /api/runs/{id}/episodes?model=&method=&suite=&status=&recorded=1` | 列出回合，`status=failed` 表示所有未成功回合 |
+| `GET /api/runs/{id}/episodes/{模型}/{方法}/{集合}/{任务}/{回合}` | 读取录制轨迹摘要（动作、夹爪切换、查询耗时） |
+| `GET /api/runs/{id}/episodes/{模型}/{方法}/{集合}/{任务}/{回合}/video` | 播放录制视频，支持 HTTP Range |
 
 预览或提交请求示例：
 
@@ -122,7 +127,7 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 }
 ```
 
-`profile` 可省略，固定使用 `formal`。上述请求为 1,000 回合、5 个阶段。恢复请求仅允许指定 `gpu` 与 `wait_seconds`。
+`profile` 可省略，固定使用 `formal`。可选 `"record": "off" | "failures" | "all"` 开启诊断录制，默认 `off`。录制文件被修改后，回看接口会拒绝读取。上述请求为 1,000 回合、5 个阶段。恢复请求仅允许指定 `gpu` 与 `wait_seconds`。
 
 预览和提交时可加 `"weights": {"openvla": {"libero_spatial": "上传记录ID"}}`，按模型和任务集合替换默认权重。仅接受文件检查通过、模型架构及适用集合均匹配的权重。
 
