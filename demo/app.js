@@ -713,7 +713,7 @@ $('load-report').onclick=async()=>{
 // -- Episode review: recorded failures, video + per-dimension action traces --
 const actionDims=['Δx','Δy','Δz','Δroll','Δpitch','Δyaw','夹爪'];
 const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模型出错',env_error:'环境出错'};
-const rescueNames={critical_point:'存在关键失败点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
+const rescueNames={critical_point:'存在不可逆点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
 const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
 let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null;
 function setEpisodeRuns(options){
@@ -775,6 +775,7 @@ function renderEpisode(row,main,ref){
   }
   renderRescue(rescue,main.env_steps);
   $('episode-sync').textContent=ref?'两段视频从同一初始状态开始，播放与拖动保持同步；左侧为所选方法，右侧为原始精度。':'未找到原始精度在同一初始状态的录制，仅显示所选方法。';
+  if(rescue?.has_branch_video)$('episode-sync').textContent+=` 第三段为原始精度从第 ${rescue.t_star} 步（最晚可挽回点）的同一状态接管后的过程，单独播放。`;
   if(players.length===2){const [a,b]=players;let lock=false;const mirror=(from,to)=>{if(lock)return;lock=true;if(Math.abs(to.currentTime-from.currentTime)>.08)to.currentTime=Math.min(from.currentTime,to.duration||from.currentTime);if(from.paused!==to.paused)(from.paused?to.pause():to.play().catch(()=>{}));lock=false;};
     for(const [x,y] of [[a,b],[b,a]])for(const ev of ['play','pause','seeked'])x.addEventListener(ev,()=>mirror(x,y));}
   const legendEl=$('episode-legend');legendEl.replaceChildren();
