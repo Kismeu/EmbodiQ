@@ -716,7 +716,8 @@ const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模�
 const rescueNames={critical_point:'存在不可逆点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
 const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
 const rescueShort={critical_point:'不可逆点',recoverable_to_end:'拖延型',not_quantization_induced:'非量化引入'};
-let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null;
+let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null,rescueGroups=[],rescueJobsState=[],rescueLogKey='';
+const jobStatusNames={starting:'正在启动',running:'正在分析',complete:'已完成',failed:'运行失败',stopped:'已停止',interrupted:'运行中断'};
 function setEpisodeRuns(options){
   const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
   setOptions('episode-run',options,keep);if(keep!==episodeRun){episodeRun=keep;episodeFilters();}
@@ -733,7 +734,7 @@ async function loadEpisodes(){
   if($('episode-recorded').checked)params.set('recorded','1');
   $('load-episodes').disabled=true;$('load-episodes').textContent='正在读取…';notice();
   try{const [data,summary]=await Promise.all([api(`runs/${episodeRun}/episodes?${params}`),api(`runs/${episodeRun}/rescue-summary`)]);
-    if(revision!==episodeRevision)return;episodeRows=data.episodes;renderEpisodeRows();renderRescueSummary(summary.groups);}
+    if(revision!==episodeRevision)return;episodeRows=data.episodes;renderEpisodeRows();renderRescueSummary(summary.groups);await refreshRescueJobs();}
   catch(e){notice(e.message);}finally{$('load-episodes').disabled=false;$('load-episodes').textContent='读取回合';}
 }
 function renderEpisodeRows(){
@@ -756,7 +757,9 @@ function rescueCell(row){
   return td;
 }
 function renderRescueSummary(groups){
-  const section=$('rescue-summary'),wrap=$('rescue-summary-table');section.hidden=!groups.length;wrap.replaceChildren();if(!groups.length)return;
+  rescueGroups=groups;renderRescueRunner();
+  const section=$('rescue-summary'),wrap=$('rescue-summary-table');section.hidden=!groups.some(g=>g.analysed);wrap.replaceChildren();if(section.hidden)return;
+  groups=groups.filter(g=>g.analysed);
   const phases=g=>g.phases?`${g.phases.approach} / ${g.phases.holding} / ${g.phases.released}`:'—';
   const dist=g=>g.categories?`不可逆 ${g.categories.critical_point} · 拖延 ${g.categories.recoverable_to_end} · 非量化 ${g.categories.not_quantization_induced}`:'—';
   wrap.append(table(['模型 · 方法','任务集合','已分析 / 失败','结论分布','不可逆点位置','阶段（接近 / 夹持 / 松开）','含暂时区间','平均接管'],
@@ -764,6 +767,50 @@ function renderRescueSummary(groups){
       finite(g.t_star_fraction_median)?`回合 ${percent(g.t_star_fraction_median,0)} 处`:'—',phases(g),
       g.with_transient_window!=null?String(g.with_transient_window):'—',finite(g.takeovers_per_episode)?`${metric(g.takeovers_per_episode,1)} 次`:'—']),2));
 }
+const comboLabel=g=>`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method} · ${suiteNames[g.suite]||g.suite}`;
+function renderRescueRunner(){
+  const run=allRuns.find(r=>r.run_id===episodeRun),section=$('rescue-runner');
+  section.hidden=!run||run.record==='off'||!rescueGroups.length||!uploadCaps?.enabled;if(section.hidden)return;
+  const combo=$('rescue-combo'),old=combo.value;
+  combo.replaceChildren(...rescueGroups.map(g=>new Option(`${comboLabel(g)}（${g.analysed} / ${g.recorded_failures} 已分析）`,`${g.model}.${g.method}.${g.suite}`)));
+  if([...combo.options].some(o=>o.value===old))combo.value=old;
+  const gpu=$('rescue-gpu');if(!gpu.options.length){gpu.replaceChildren(...[...$('gpu').options].filter(o=>o.value!=='').map(o=>new Option(o.textContent,o.value)));}
+}
+async function refreshRescueJobs(){
+  if(!episodeRun||$('rescue-runner').hidden)return;
+  try{rescueJobsState=(await api(`runs/${episodeRun}/rescue-jobs`)).jobs;}catch(e){notice(e.message);return;}
+  const body=$('rescue-jobs');body.replaceChildren();
+  if(!rescueJobsState.length){const tr=node('tr'),td=node('td','尚未运行差分测试。','empty');td.colSpan=6;tr.append(td);body.append(tr);}
+  for(const job of rescueJobsState){
+    const g=rescueGroups.find(x=>`${x.model}.${x.method}.${x.suite}`===job.key),tr=node('tr'),ops=node('td');
+    const log=node('button','日志','text-button');log.type='button';log.onclick=()=>{rescueLogKey=job.key;$('rescue-log-details').hidden=false;$('rescue-log-details').open=true;refreshRescueLog();};ops.append(log);
+    if(job.status==='running'){const stop=node('button','停止','text-button');stop.type='button';stop.onclick=async()=>{stop.disabled=true;try{await api(`runs/${episodeRun}/rescue-jobs/${job.key}/cancel`,{});}catch(e){notice(e.message);}await refreshRescueJobs();};ops.append(stop);}
+    tr.append(node('td',g?comboLabel(g):job.key),node('td',jobStatusNames[job.status]||job.status,`job-${job.status}`),
+      node('td',g?`${g.analysed} / ${g.recorded_failures}`:'—','num'),node('td',(job.started||'—').replace('T',' ')),node('td',(job.finished||'—').replace('T',' ')),ops);
+    body.append(tr);
+  }
+  $('rescue-start').disabled=rescueJobsState.some(j=>j.key===$('rescue-combo').value&&j.status==='running');
+  if(rescueLogKey)refreshRescueLog();
+}
+async function refreshRescueLog(){
+  if(!rescueLogKey)return;
+  try{const data=await api(`runs/${episodeRun}/rescue-jobs/${rescueLogKey}/log`);$('rescue-log').textContent=(data.truncated?'…\n':'')+(data.text||'暂无输出。');$('rescue-log-key').textContent=rescueLogKey;}
+  catch(e){$('rescue-log').textContent=e.message;}
+}
+$('rescue-start').onclick=async()=>{
+  const [model,method,suite]=$('rescue-combo').value.split('.');if(!model)return;
+  $('rescue-start').disabled=true;notice();
+  try{await api(`runs/${episodeRun}/rescue`,{model,method,suite,gpu:Number($('rescue-gpu').value),mode:$('rescue-mode').value,record_branch:$('rescue-branch').checked});
+    rescueLogKey=`${model}.${method}.${suite}`;setTimeout(refreshRescueJobs,800);}
+  catch(e){notice(e.message);$('rescue-start').disabled=false;}
+};
+$('rescue-combo').onchange=()=>{$('rescue-start').disabled=rescueJobsState.some(j=>j.key===$('rescue-combo').value&&j.status==='running');};
+// While an analysis runs, keep its progress, verdicts and summary current.
+setInterval(async()=>{
+  if($('view-episodes').hidden||!rescueJobsState.some(j=>j.status==='running'||j.status==='starting'))return;
+  try{const summary=await api(`runs/${episodeRun}/rescue-summary`);renderRescueSummary(summary.groups);}catch(e){return;}
+  await refreshRescueJobs();
+},3000);
 function episodePath(row,method=row.method){return `runs/${episodeRun}/episodes/${row.model}/${method}/${row.suite}/${row.task_id}/${row.episode_idx}`;}
 async function openEpisode(row){
   const revision=++episodeRevision;notice();

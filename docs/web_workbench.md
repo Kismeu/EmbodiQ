@@ -75,6 +75,7 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 4. **评测结果**：选择已完成实验并读取结果。在“任务成功率”查看成功率对比，在“速度与显存”查看资源变化，在“性能与资源权衡”同时比较成功率与显存或查询耗时。图表和中文结论随任务集合筛选更新，支持报告、数据表与 SVG 图表下载。
 
 5. **回合回看**：新建评测时在“诊断录制”中选择“仅失败回合”或“全部回合”。评测完成后，在“回合回看”按模型、方法、任务集合与结果筛选回合，播放视频并逐步查看 7 个动作维度。若原始精度在同一初始状态也有录制，两段视频并排同步播放，动作曲线叠加对照（实线为所选方法，虚线为原始精度），竖向虚线标记夹爪开合切换。
+6. **差分测试**：在“回合回看”的“运行差分测试”中选择量化方法与任务集合、空闲显卡和搜索方式后开始分析。进度、日志与停止按钮在下方任务表中；已分析的回合实时出现在“差分测试汇总”和列表的“差分结论”列。回合详情中，红色阴影为不可逆点，黄色阴影为暂时不可挽回区间，录制了接管分支时另有第三段视频。命令行等价于 `embodiq rescue`。
 
 权衡图中，空心灰点为原始精度，蓝点为 RTN，箭头表示量化前后的变化。悬停或用键盘聚焦数据点可查看数值；左上方表示成功率更高、资源占用更低。查询耗时用于同一模型内部比较。
 
@@ -113,6 +114,12 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 | `GET /api/runs/{id}/episodes?model=&method=&suite=&status=&recorded=1` | 列出回合，`status=failed` 表示所有未成功回合 |
 | `GET /api/runs/{id}/episodes/{模型}/{方法}/{集合}/{任务}/{回合}` | 读取录制轨迹摘要（动作、夹爪切换、查询耗时） |
 | `GET /api/runs/{id}/episodes/{模型}/{方法}/{集合}/{任务}/{回合}/video` | 播放录制视频，支持 HTTP Range |
+| `GET /api/runs/{id}/episodes/{模型}/{方法}/{集合}/{任务}/{回合}/takeover-video` | 播放原始精度在不可逆点前接管的分支视频 |
+| `GET /api/runs/{id}/rescue-summary` | 按模型 × 方法 × 集合汇总差分测试结论 |
+| `POST /api/runs/{id}/rescue` | 启动差分测试：`model`、`method`、`suite`、`gpu`，可选 `mode`（`backward`/`scan`）与 `record_branch`；仅限已完成且开启录制的实验，显卡需空闲 |
+| `GET /api/runs/{id}/rescue-jobs` | 差分测试任务状态：正在分析、已完成、运行失败、已停止、运行中断 |
+| `GET /api/runs/{id}/rescue-jobs/{键}/log` | 查看差分测试日志，键为 `模型.方法.集合` |
+| `POST /api/runs/{id}/rescue-jobs/{键}/cancel` | 停止差分测试 |
 
 预览或提交请求示例：
 

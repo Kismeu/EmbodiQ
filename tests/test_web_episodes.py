@@ -158,3 +158,57 @@ def test_rescue_filter_and_summary(app, tmp_path, backend):  # noqa: F811
     g = app.rescue_summary(run_id)['groups'][0]
     assert (g['analysed'], g['categories']['critical_point'], g['with_transient_window']) == (1, 1, 1)
     assert g['t_star_fraction_median'] == pytest.approx(.22) and g['phases']['approach'] == 1
+
+
+def test_rescue_job_start_preconditions_and_states(app, tmp_path, backend, monkeypatch):  # noqa: F811
+    import sys
+    from embodiq.web import server as srv
+    from embodiq.web import rescue_worker as rw
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    root = app.root / run_id
+    ask = dict(model=job['model'], method='rtn', suite=job['suite'], gpu=0)
+    with pytest.raises(APIError) as exc:
+        app.rescue_start(run_id, ask)
+    assert exc.value.status == 409  # run was not recorded
+    plan = p.read(root / 'plan.json')
+    plan['config']['record'] = 'failures'
+    (root / 'plan.json').write_text(json.dumps(plan))
+    for bad, status in ((dict(ask, method='fp16'), 400), (dict(ask, gpu=-1), 400), (dict(ask, mode='bisect'), 400),
+                        (dict(ask, extra=1), 400), (dict(ask, suite='libero_10'), 404)):
+        with pytest.raises(APIError) as exc:
+            app.rescue_start(run_id, bad)
+        assert exc.value.status == status
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [123])
+    with pytest.raises(APIError) as exc:
+        app.rescue_start(run_id, ask)
+    assert exc.value.status == 409  # GPU in use
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    launched = []
+
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            launched.append(cmd)
+        def wait(self):
+            return 0
+    real_popen = srv.subprocess.Popen
+    monkeypatch.setattr(srv.subprocess, 'Popen', FakeProc)
+    assert app.rescue_start(run_id, dict(ask, record_branch=True))['status'] == 'starting'
+    monkeypatch.setattr(srv.subprocess, 'Popen', real_popen)  # same module the worker uses
+    assert launched[0][2:4] == ['embodiq.web.rescue_worker', str(root)] and launched[0][-1] == '1'
+    # the worker itself: state, log, exit status
+    key = f"{job['model']}.rtn.{job['suite']}"
+    assert rw.run(root, key, [sys.executable, '-c', 'print("takeover at 0")'], {}, {'model': job['model']}) == 0
+    jobs = app.rescue_jobs(run_id)['jobs']
+    assert jobs[0]['status'] == 'complete' and 'takeover at 0' in app.rescue_log(run_id, key)['text']
+    assert rw.run(root, key, [sys.executable, '-c', 'raise SystemExit(3)'], {}, {}) == 3
+    assert app.rescue_jobs(run_id)['jobs'][0]['status'] == 'failed'
+    # a "running" state whose lock is free: the worker is gone
+    paths = rw.job_paths(root, key)
+    rw.write_state(paths['json'], {'status': 'running', 'pid': 99999999})
+    assert app.rescue_jobs(run_id)['jobs'][0]['status'] == 'interrupted'
+    paths['stop'].touch()
+    assert app.rescue_jobs(run_id)['jobs'][0]['status'] == 'stopped'
+    with pytest.raises(APIError):
+        app.rescue_cancel(run_id, key)  # not running
+    with pytest.raises(APIError):
+        app.rescue_log(run_id, '../../plan')

@@ -26,6 +26,7 @@ ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
+RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
 RESCUE_FILTERS = {'critical_point', 'recoverable_to_end', 'not_quantization_induced', 'any', 'none'}
 
 
@@ -283,6 +284,92 @@ class Workbench:
             groups.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
                            'recorded_failures': failed, 'analysed': len(analysed), **stats})
         return {'run_id': run_id, 'groups': groups}
+
+    # -- running a rescue analysis from the workbench ---------------------------
+    def rescue_start(self, run_id, body):
+        from embodiq.web.rescue_worker import job_paths
+        root = self.path(run_id)
+        if not isinstance(body, dict) or set(body) - {'model', 'method', 'suite', 'gpu', 'mode', 'record_branch'}:
+            raise APIError(400, '请求包含未知字段')
+        gpu, mode = body.get('gpu', 0), body.get('mode', 'backward')
+        if type(gpu) is not int or not 0 <= gpu <= 255:
+            raise APIError(400, '显卡编号需为 0–255 的整数')
+        if mode not in ('backward', 'scan') or not isinstance(body.get('record_branch', False), bool):
+            raise APIError(400, '搜索方式或录制选项无效')
+        plan = p.read(root / 'plan.json')
+        if plan['config'].get('record', 'off') == 'off':
+            raise APIError(409, '该实验未开启诊断录制，无法做差分测试')
+        if body.get('method') == 'fp16':
+            raise APIError(400, '差分测试针对量化方法；原始精度是参照模型')
+        self._job(root, body.get('model'), body.get('method'), body.get('suite'))
+        if busy(root / '.web-dispatch.lock') or busy(root / '.controller.lock') or p.read(root / 'run.json')['phase'] != 'complete':
+            raise APIError(409, '评测完成后才能做差分测试')
+        if p.gpu_processes(gpu):
+            raise APIError(409, f'显卡 {gpu} 上有其他任务，请选择空闲显卡')
+        key = f"{body['model']}.{body['method']}.{body['suite']}"
+        paths = job_paths(root, key)
+        paths['lock'].parent.mkdir(exist_ok=True)
+        if busy(paths['lock']):
+            raise APIError(409, '该组合的差分测试正在运行')
+        paths['stop'].unlink(missing_ok=True)
+        env = os.environ.copy()
+        env['PYTHONPATH'] = str(p.ROOT / 'src') + os.pathsep + env.get('PYTHONPATH', '')
+        env['PYTHONUNBUFFERED'] = '1'
+        with paths['log'].open('w') as log:
+            proc = subprocess.Popen([sys.executable, '-m', 'embodiq.web.rescue_worker', str(root), body['model'],
+                                     body['method'], body['suite'], str(gpu), mode,
+                                     '1' if body.get('record_branch') else '0'],
+                                    cwd=p.ROOT, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        threading.Thread(target=proc.wait, daemon=True).start()
+        return {'key': key, 'status': 'starting', 'gpu': gpu, 'mode': mode}
+
+    def rescue_jobs(self, run_id):
+        from embodiq.web.rescue_worker import job_paths
+        root = self.path(run_id)
+        jobs = []
+        for path in sorted((root / 'rescue_jobs').glob('*.json')):
+            key = path.name[:-len('.json')]
+            if not RESCUE_JOB_KEY.fullmatch(key):
+                continue
+            state = p.read(path)
+            paths = job_paths(root, key)
+            if state.get('status') == 'running' and not busy(paths['lock']):
+                state['status'] = 'stopped' if paths['stop'].exists() else 'interrupted'
+            jobs.append({'key': key, **{k: state.get(k) for k in ('model', 'method', 'suite', 'gpu', 'mode', 'record_branch',
+                                                                    'status', 'started', 'finished', 'returncode')}})
+        return {'jobs': jobs}
+
+    def _rescue_job(self, run_id, key):
+        from embodiq.web.rescue_worker import job_paths
+        if not RESCUE_JOB_KEY.fullmatch(key):
+            raise APIError(400, '任务编号无效')
+        root = self.path(run_id)
+        paths = job_paths(root, key)
+        if not paths['json'].is_file() and not paths['log'].is_file():
+            raise APIError(404, '找不到该差分测试任务')
+        return paths
+
+    def rescue_log(self, run_id, key):
+        path = self._rescue_job(run_id, key)['log']
+        if not path.is_file():
+            return {'text': '', 'truncated': False}
+        with path.open('rb') as stream:
+            size = stream.seek(0, 2)
+            stream.seek(max(0, size - 65536))
+            return {'text': stream.read(65536).decode('utf-8', errors='replace'), 'truncated': size > 65536}
+
+    def rescue_cancel(self, run_id, key):
+        import signal
+        paths = self._rescue_job(run_id, key)
+        state = p.read(paths['json']) if paths['json'].is_file() else {}
+        if state.get('status') != 'running' or not busy(paths['lock']) or not state.get('pid'):
+            raise APIError(409, '该任务未在运行')
+        paths['stop'].touch()
+        try:
+            os.killpg(int(state['pid']), signal.SIGTERM)  # the worker leads its own session
+        except ProcessLookupError as exc:
+            raise APIError(409, '该任务已结束') from exc
+        return {'key': key, 'status': 'stopping'}
 
     @staticmethod
     def _rescue_for(base, suite, task, ep, recording):
@@ -545,6 +632,16 @@ class Handler(BaseHTTPRequestHandler):
                 if route[9] in ('video', 'takeover-video'):
                     return self.stream_file(app.episode_video(*args, takeover=route[9] == 'takeover-video'),
                                             'video/mp4')
+                raise APIError(404, '接口不存在')
+            if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue' and post:
+                return self.reply(202, app.rescue_start(route[2], body))
+            if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-jobs' and not post:
+                return self.reply(200, app.rescue_jobs(route[2]))
+            if len(route) == 6 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-jobs':
+                if route[5] == 'log' and not post:
+                    return self.reply(200, app.rescue_log(route[2], route[4]))
+                if route[5] == 'cancel' and post:
+                    return self.reply(202, app.rescue_cancel(route[2], route[4]))
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-summary' and not post:
                 return self.reply(200, app.rescue_summary(route[2]))

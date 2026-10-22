@@ -67,6 +67,13 @@
 <label for="episode-rescue-filter">差分结论<select id="episode-rescue-filter"><option value="">全部</option><option value="critical_point">存在不可逆点</option><option value="recoverable_to_end">拖延型</option><option value="not_quantization_induced">非量化引入</option><option value="none">尚未分析</option></select></label>
 <label class="check"><input id="episode-recorded" type="checkbox" checked>仅显示有录制的回合</label></div>
 <section id="rescue-summary" class="rescue-summary" aria-labelledby="rescue-summary-title" hidden><h3 id="rescue-summary-title">差分测试汇总</h3><div id="rescue-summary-table"></div><p class="hint">“不可逆点位置”为最晚可挽回步占回合步数的比例（中位数）；“阶段”统计存在不可逆点的回合。已分析数少于失败回合数时，汇总尚不完整。</p></section>
+<section id="rescue-runner" class="rescue-runner" aria-labelledby="rescue-runner-title" hidden><h3 id="rescue-runner-title">运行差分测试</h3>
+<div class="list-tools rescue-tools"><label for="rescue-combo">分析对象<select id="rescue-combo"></select></label><label for="rescue-gpu">显卡<select id="rescue-gpu"></select></label>
+<label for="rescue-mode">搜索方式<select id="rescue-mode"><option value="backward">自后向前（推荐）</option><option value="scan">逐点扫描（全量、较慢）</option></select></label>
+<label class="check"><input id="rescue-branch" type="checkbox" checked>录制接管分支</label><button id="rescue-start" type="button" class="primary">开始分析</button></div>
+<p class="hint">只加载原始精度模型，在量化模型有录制的失败回合上逐个接管；需要一张空闲显卡。每个回合约 2–3 分钟，已分析的回合会实时出现在上方汇总与列表中。</p>
+<div class="table-wrap"><table class="run-table"><thead><tr><th>分析对象</th><th>状态</th><th>进度</th><th>开始</th><th>结束</th><th>操作</th></tr></thead><tbody id="rescue-jobs"></tbody></table></div>
+<details id="rescue-log-details" class="technical" hidden><summary>分析日志 <span id="rescue-log-key"></span></summary><pre id="rescue-log" tabindex="0" aria-label="差分测试日志"></pre></details></section>
 <p id="episode-hint" class="hint">读取后点击任一有录制的回合，查看视频与逐步动作。评测时需在“新建评测”中开启诊断录制。</p>
 <div class="table-wrap"><table class="run-table"><thead><tr><th>任务</th><th>回合</th><th>结果</th><th>执行步数</th><th>查询次数</th><th>差分结论</th><th>录制</th></tr></thead><tbody id="episode-rows"></tbody></table></div></div>
 <section id="episode-detail" class="panel episode-detail" aria-labelledby="episode-title" hidden><div class="section-head"><h2 id="episode-title">回合详情</h2><span id="episode-meta" class="muted"></span></div>

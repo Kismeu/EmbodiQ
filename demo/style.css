@@ -403,3 +403,7 @@ td.good{color:var(--good)}td.bad{color:var(--bad)}
 .rescue-tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:var(--surface-3);color:var(--ink-2)}
 .rescue-tag.critical_point{background:var(--bad-soft);color:var(--bad)}
 .rescue-tag.recoverable_to_end{background:var(--warn-soft);color:var(--warn)}
+.rescue-runner{margin:4px 0 16px;padding-top:12px;border-top:1px solid var(--line)}.rescue-runner h3{margin:0 0 8px;font-size:14px}
+.rescue-tools{flex-wrap:wrap}.rescue-tools label{width:200px}.rescue-tools label:first-child{width:340px}.rescue-tools .check{width:auto;display:inline-flex;align-items:center;gap:6px;font-size:13px;color:var(--ink-2);padding-bottom:8px}
+td.job-complete{color:var(--good)}td.job-failed,td.job-interrupted{color:var(--bad)}td.job-running,td.job-starting{color:var(--accent-ink)}td.job-stopped{color:var(--warn)}
+#rescue-log{max-height:260px;overflow:auto;font-size:12px}
