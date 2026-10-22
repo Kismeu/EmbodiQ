@@ -715,6 +715,7 @@ const actionDims=['Δx','Δy','Δz','Δroll','Δpitch','Δyaw','夹爪'];
 const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模型出错',env_error:'环境出错'};
 const rescueNames={critical_point:'存在不可逆点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
 const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
+const rescueShort={critical_point:'不可逆点',recoverable_to_end:'拖延型',not_quantization_induced:'非量化引入'};
 let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null;
 function setEpisodeRuns(options){
   const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
@@ -728,22 +729,40 @@ function episodeFilters(){
 }
 async function loadEpisodes(){
   if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams();
-  for(const [key,id] of [['model','episode-model'],['method','episode-method'],['suite','episode-suite'],['status','episode-status']])if($(id).value)params.set(key,$(id).value);
+  for(const [key,id] of [['model','episode-model'],['method','episode-method'],['suite','episode-suite'],['status','episode-status'],['rescue','episode-rescue-filter']])if($(id).value)params.set(key,$(id).value);
   if($('episode-recorded').checked)params.set('recorded','1');
   $('load-episodes').disabled=true;$('load-episodes').textContent='正在读取…';notice();
-  try{const data=await api(`runs/${episodeRun}/episodes?${params}`);if(revision!==episodeRevision)return;episodeRows=data.episodes;renderEpisodeRows();}
+  try{const [data,summary]=await Promise.all([api(`runs/${episodeRun}/episodes?${params}`),api(`runs/${episodeRun}/rescue-summary`)]);
+    if(revision!==episodeRevision)return;episodeRows=data.episodes;renderEpisodeRows();renderRescueSummary(summary.groups);}
   catch(e){notice(e.message);}finally{$('load-episodes').disabled=false;$('load-episodes').textContent='读取回合';}
 }
 function renderEpisodeRows(){
   const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=String(episodeRows.length);
-  if(!episodeRows.length){const tr=node('tr'),td=node('td','没有符合条件的回合。','empty');td.colSpan=6;tr.append(td);body.append(tr);return;}
+  if(!episodeRows.length){const tr=node('tr'),td=node('td','没有符合条件的回合。','empty');td.colSpan=7;tr.append(td);body.append(tr);return;}
   for(const row of episodeRows.slice(0,500)){
     const tr=node('tr'),task=node('td');task.append(node('strong',`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id}`),node('span',`${modelNames[row.model]||row.model} · ${methodNames[row.method]||row.method}`,'muted block'));
     const open=node('button',row.recorded?'回看':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
     const recorded=node('td');recorded.append(open);
-    tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),recorded);body.append(tr);
+    tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),rescueCell(row),recorded);body.append(tr);
   }
-  if(episodeRows.length>500){const tr=node('tr'),td=node('td',`仅显示前 500 条，共 ${episodeRows.length} 条；请用上方筛选缩小范围。`,'hint');td.colSpan=6;tr.append(td);body.append(tr);}
+  if(episodeRows.length>500){const tr=node('tr'),td=node('td',`仅显示前 500 条，共 ${episodeRows.length} 条；请用上方筛选缩小范围。`,'hint');td.colSpan=7;tr.append(td);body.append(tr);}
+}
+function rescueCell(row){
+  const td=node('td');
+  if(row.status==='success'){td.textContent='—';return td;}
+  if(!row.rescue){td.append(node('span','尚未分析','muted'));return td;}
+  td.append(node('span',rescueShort[row.rescue.category]||row.rescue.category,`rescue-tag ${row.rescue.category}`));
+  if(row.rescue.t_star!=null)td.append(node('span',` ${row.rescue.t_star} → ${row.rescue.t_lost} 步`,'muted'));
+  return td;
+}
+function renderRescueSummary(groups){
+  const section=$('rescue-summary'),wrap=$('rescue-summary-table');section.hidden=!groups.length;wrap.replaceChildren();if(!groups.length)return;
+  const phases=g=>g.phases?`${g.phases.approach} / ${g.phases.holding} / ${g.phases.released}`:'—';
+  const dist=g=>g.categories?`不可逆 ${g.categories.critical_point} · 拖延 ${g.categories.recoverable_to_end} · 非量化 ${g.categories.not_quantization_induced}`:'—';
+  wrap.append(table(['模型 · 方法','任务集合','已分析 / 失败','结论分布','不可逆点位置','阶段（接近 / 夹持 / 松开）','含暂时区间','平均接管'],
+    groups.map(g=>[`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method}`,suiteNames[g.suite]||g.suite,`${g.analysed} / ${g.recorded_failures}`,dist(g),
+      finite(g.t_star_fraction_median)?`回合 ${percent(g.t_star_fraction_median,0)} 处`:'—',phases(g),
+      g.with_transient_window!=null?String(g.with_transient_window):'—',finite(g.takeovers_per_episode)?`${metric(g.takeovers_per_episode,1)} 次`:'—']),2));
 }
 function episodePath(row,method=row.method){return `runs/${episodeRun}/episodes/${row.model}/${method}/${row.suite}/${row.task_id}/${row.episode_idx}`;}
 async function openEpisode(row){
@@ -840,7 +859,7 @@ function moveEpisodeCursor(seconds){
 }
 $('episode-run').onchange=()=>{episodeRun=$('episode-run').value;episodeFilters();episodeRows=[];renderEpisodeRows();$('episode-detail').hidden=true;};
 $('load-episodes').onclick=loadEpisodes;
-for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-recorded'])$(id).onchange=loadEpisodes;
+for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=loadEpisodes;
 window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(renderEpisodeCharts,150);}});
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;

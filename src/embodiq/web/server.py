@@ -26,6 +26,7 @@ ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
+RESCUE_FILTERS = {'critical_point', 'recoverable_to_end', 'not_quantization_induced', 'any', 'none'}
 
 
 class APIError(Exception):
@@ -213,15 +214,19 @@ class Workbench:
         """Every finished episode of the run, filterable; results are read as written."""
         root = self.path(run_id)
         filters = {k: query[k][0] for k in ('model', 'method', 'suite', 'status') if k in query}
-        if set(query) - {'model', 'method', 'suite', 'status', 'recorded'} or any(len(v) != 1 for v in query.values()):
+        if set(query) - {'model', 'method', 'suite', 'status', 'recorded', 'rescue'} or any(len(v) != 1 for v in query.values()):
             raise APIError(400, '筛选参数无效')
         if 'status' in filters and filters['status'] not in EPISODE_STATUSES | {'failed'}:
             raise APIError(400, '回合状态无效')
+        rescue_filter = query.get('rescue', [None])[0]
+        if rescue_filter is not None and rescue_filter not in RESCUE_FILTERS:
+            raise APIError(400, '差分结论筛选无效')
         recorded_only = query.get('recorded', ['0'])[0] == '1'
         rows = []
         for job in p.read(root / 'plan.json')['jobs']:
             if any(filters.get(k) not in (None, job[j]) for k, j in (('model', 'model'), ('method', 'quant'), ('suite', 'suite'))):
                 continue
+            base = rollout_root(root, job)
             for path in rollout_records(root, job):
                 d = p.read(path)
                 for ep in d['episodes']:
@@ -231,7 +236,14 @@ class Workbench:
                     recording = (ep.get('aux') or {}).get('recording')
                     if recorded_only and not recording:
                         continue
-                    rows.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                    rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
+                              if status != 'success' else None)
+                    category = rescue and rescue.get('category')
+                    if rescue_filter and not (category == rescue_filter or (rescue_filter == 'any' and category)
+                                              or (rescue_filter == 'none' and not category)):
+                        continue
+                    rows.append({
+                                 'rescue': {k: rescue.get(k) for k in ('category', 't_star', 't_lost')} if rescue else None,'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
                                  'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
                                  'episode_idx': ep['episode_idx'], 'status': status, 'env_steps': ep.get('env_steps'),
                                  'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
@@ -240,6 +252,37 @@ class Workbench:
         rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
                 'n': len(rows), 'episodes': rows}
+
+    def rescue_summary(self, run_id):
+        """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
+
+        Counts recorded failures alongside analysed ones, so an unfinished analysis
+        is visible rather than read as a complete one.
+        """
+        from embodiq.core.rescue import summarize
+        root = self.path(run_id)
+        groups = []
+        for job in p.read(root / 'plan.json')['jobs']:
+            if job['quant'] == 'fp16':
+                continue
+            base = rollout_root(root, job)
+            failed, analysed = 0, []
+            for path in rollout_records(root, job):
+                d = p.read(path)
+                for ep in d['episodes']:
+                    recording = (ep.get('aux') or {}).get('recording')
+                    if ep['status'] in ('success', 'env_error') or not recording:
+                        continue
+                    failed += 1
+                    rescue = self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
+                    if rescue is not None:
+                        analysed.append(rescue)
+            if not failed:
+                continue
+            stats = summarize(analysed)['by_suite'].get(job['suite'], {}) if analysed else {}
+            groups.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                           'recorded_failures': failed, 'analysed': len(analysed), **stats})
+        return {'run_id': run_id, 'groups': groups}
 
     @staticmethod
     def _rescue_for(base, suite, task, ep, recording):
@@ -503,6 +546,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self.stream_file(app.episode_video(*args, takeover=route[9] == 'takeover-video'),
                                             'video/mp4')
                 raise APIError(404, '接口不存在')
+            if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-summary' and not post:
+                return self.reply(200, app.rescue_summary(route[2]))
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
                 return self.reply(200, app.episodes(route[2], parse_qs(url.query, keep_blank_values=True)))
             if len(route) in {3, 4, 5} and route[:2] == ['api', 'runs']:

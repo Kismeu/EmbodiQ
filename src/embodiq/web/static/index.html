@@ -64,9 +64,11 @@
 <div class="list-tools episode-tools"><label for="episode-run">选择实验<select id="episode-run"><option value="">暂无实验</option></select></label>
 <label for="episode-model">模型<select id="episode-model"></select></label><label for="episode-method">方法<select id="episode-method"></select></label><label for="episode-suite">任务集合<select id="episode-suite"></select></label>
 <label for="episode-status">结果<select id="episode-status"><option value="failed">失败回合</option><option value="">全部回合</option><option value="success">成功回合</option></select></label>
+<label for="episode-rescue-filter">差分结论<select id="episode-rescue-filter"><option value="">全部</option><option value="critical_point">存在不可逆点</option><option value="recoverable_to_end">拖延型</option><option value="not_quantization_induced">非量化引入</option><option value="none">尚未分析</option></select></label>
 <label class="check"><input id="episode-recorded" type="checkbox" checked>仅显示有录制的回合</label></div>
+<section id="rescue-summary" class="rescue-summary" aria-labelledby="rescue-summary-title" hidden><h3 id="rescue-summary-title">差分测试汇总</h3><div id="rescue-summary-table"></div><p class="hint">“不可逆点位置”为最晚可挽回步占回合步数的比例（中位数）；“阶段”统计存在不可逆点的回合。已分析数少于失败回合数时，汇总尚不完整。</p></section>
 <p id="episode-hint" class="hint">读取后点击任一有录制的回合，查看视频与逐步动作。评测时需在“新建评测”中开启诊断录制。</p>
-<div class="table-wrap"><table class="run-table"><thead><tr><th>任务</th><th>回合</th><th>结果</th><th>执行步数</th><th>查询次数</th><th>录制</th></tr></thead><tbody id="episode-rows"></tbody></table></div></div>
+<div class="table-wrap"><table class="run-table"><thead><tr><th>任务</th><th>回合</th><th>结果</th><th>执行步数</th><th>查询次数</th><th>差分结论</th><th>录制</th></tr></thead><tbody id="episode-rows"></tbody></table></div></div>
 <section id="episode-detail" class="panel episode-detail" aria-labelledby="episode-title" hidden><div class="section-head"><h2 id="episode-title">回合详情</h2><span id="episode-meta" class="muted"></span></div>
 <p id="episode-task" class="episode-task"></p><div id="episode-videos" class="episode-videos"></div><p id="episode-sync" class="hint"></p><p id="episode-rescue" class="episode-rescue" hidden></p>
 <div class="chart-heading"><h3>逐步动作</h3><div id="episode-legend" class="chart-legend"></div></div><p class="hint">每个小图对应一个动作维度，纵线为当前视频帧；竖向虚线标记夹爪开合切换。</p><div id="episode-charts" class="episode-charts"></div>

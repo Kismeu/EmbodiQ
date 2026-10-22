@@ -399,3 +399,7 @@ td.good{color:var(--good)}td.bad{color:var(--bad)}
 .viz-rescue-lost{stroke:var(--bad);stroke-width:1.5}
 .episode-rescue{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;font-size:13px;color:var(--ink-2);margin:4px 0 12px}
 .episode-rescue strong{color:var(--ink)}.episode-rescue .muted{color:var(--muted)}
+.rescue-summary{margin:4px 0 16px}.rescue-summary h3{margin:0 0 8px;font-size:14px}
+.rescue-tag{display:inline-block;border-radius:999px;padding:1px 8px;font-size:12px;background:var(--surface-3);color:var(--ink-2)}
+.rescue-tag.critical_point{background:var(--bad-soft);color:var(--bad)}
+.rescue-tag.recoverable_to_end{background:var(--warn-soft);color:var(--warn)}

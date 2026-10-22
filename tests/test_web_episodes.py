@@ -135,3 +135,26 @@ def test_rescue_result_and_takeover_video(app, http, tmp_path, backend):  # noqa
     assert app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)['rescue'] is None
     with pytest.raises(APIError):
         app.episode_video(run_id, job['model'], 'rtn', job['suite'], 0, 0, takeover=True)
+
+
+def test_rescue_filter_and_summary(app, tmp_path, backend):  # noqa: F811
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    recording = json.loads(next(base.rglob('*_task0_results.json')).read_text())['episodes'][0]['aux']['recording']
+    summary = app.rescue_summary(run_id)['groups']
+    assert [(g['method'], g['recorded_failures'], g['analysed']) for g in summary] == [('rtn', 1, 0)]
+    path = base / 'rescue' / job['suite'] / 'task0_ep0.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        'source': {'trace_sha256': recording['trace_sha256']}, 'suite': job['suite'],
+        'category': 'critical_point', 't_star': 88, 't_lost': 96, 'episode_steps': 400,
+        'tried': [{'t': 0, 'rescued': True}] * 16, 'transient': [[40, 40]],
+        'diagnosis': {'phase': 'approach', 'gripper_flip': False, 'action_vs_reference': {'mean_abs_err': .045}}}))
+    failed = app.episodes(run_id, {'status': ['failed'], 'rescue': ['critical_point']})['episodes']
+    assert len(failed) == 1 and failed[0]['rescue'] == {'category': 'critical_point', 't_star': 88, 't_lost': 96}
+    assert app.episodes(run_id, {'status': ['failed'], 'rescue': ['none']})['n'] == 0
+    assert app.episodes(run_id, {'rescue': ['recoverable_to_end']})['n'] == 0
+    with pytest.raises(APIError):
+        app.episodes(run_id, {'rescue': ['bogus']})
+    g = app.rescue_summary(run_id)['groups'][0]
+    assert (g['analysed'], g['categories']['critical_point'], g['with_transient_window']) == (1, 1, 1)
+    assert g['t_star_fraction_median'] == pytest.approx(.22) and g['phases']['approach'] == 1
