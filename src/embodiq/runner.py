@@ -191,6 +191,9 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
                HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false", PYTHONUNBUFFERED="1")
     root = Path(__file__).resolve().parents[2]
     env['PYTHONPATH'] = str(root / 'src') + os.pathsep + env.get('PYTHONPATH', '')
+    if job.get('safe_weight_loading'):
+        env['TORCH_FORCE_WEIGHTS_ONLY_LOAD'] = '1'
+        env.pop('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', None)
     return cmd, env
 
 

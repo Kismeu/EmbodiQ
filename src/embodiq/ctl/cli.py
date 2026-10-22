@@ -24,6 +24,16 @@ def _parser() -> argparse.ArgumentParser:
     web.add_argument('--runs-root', default='results/platform')
     web.add_argument('--port', type=int, default=8765)
 
+    share = sub.add_parser('share', help='通过公网地址启动真实评测工作台')
+    share.add_argument('--config', default='configs/stage_fp16_rtn.json')
+    share.add_argument('--runs-root', default='results/platform')
+    share.add_argument('--port', type=int, default=8770)
+    share.add_argument('--state-dir', default='results/share')
+    share_access = share.add_mutually_exclusive_group()
+    share_access.add_argument('--password-file', default=None)
+    share_access.add_argument('--no-password', action='store_true', help='允许访客免登录提交和管理评测任务')
+    share.add_argument('--cloudflared', default=None, help='cloudflared 可执行文件路径')
+
     sub.add_parser('capabilities', help='列出自动评测已支持和待接入的方法')
     launch = sub.add_parser('launch', help='一键执行：预检、闭环评测、资源专测、报告')
     launch.add_argument('path', help='实验配置 JSON/YAML')
@@ -103,6 +113,11 @@ def main(argv: list[str] | None = None) -> int:
         return int(evaluate_main(raw[1:]))
 
     args = _parser().parse_args(raw)
+    if args.command == 'share':
+        from embodiq.web.share import serve_shared
+        return serve_shared(args.config, args.runs_root, port=args.port, state_dir=args.state_dir,
+                            secret_file=args.password_file, cloudflared=args.cloudflared,
+                            no_password=args.no_password)
     if args.command == 'web':
         from embodiq.web.server import serve
         serve(args.config, args.runs_root, args.port)

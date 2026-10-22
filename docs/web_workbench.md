@@ -12,7 +12,62 @@ embodiq web --config configs/stage_fp16_rtn.json --runs-root results/platform --
 
 打开 `http://127.0.0.1:8765`。服务默认仅监听本机，控制器独立于网页进程；关闭浏览器或重启 HTTP 服务不会自动结束已提交任务。
 
+## 让其他人通过公网运行评测
+
+在运行模型的机器上安装 [cloudflared](https://developers.cloudflare.com/tunnel/downloads/)，然后在项目根目录执行：
+
+```bash
+embodiq share --config configs/stage_fp16_rtn.json --runs-root results/platform --port 8770
+```
+
+命令会启动真实工作台并打印 HTTPS 地址。将地址分享给访客，登录账号为 `embodiq`；访问口令首次启动时自动生成，在本机查看：
+
+```bash
+cat results/share/access-password.txt
+```
+
+访客登录后可以从头配置并提交评测，任务在这台机器上执行，进度、日志和结果均实时读取。所有持有口令的访客共用同一个工作台，可以管理其中的任务。口令不放在网址里。
+
+需要免登录访问时，在启动命令中加入 `--no-password`：
+
+```bash
+embodiq share --config configs/stage_fp16_rtn.json --runs-root results/platform --port 8770 --no-password
+```
+
+此时拿到链接的人可以直接查看、提交、停止或恢复评测，任务会实际使用服务器显卡。
+
+共享期间保持机器联网、服务运行。前台运行时按 `Ctrl+C` 关闭公网入口；关闭入口不会自动停止已经提交的评测。再次启动会生成新网址，评测记录保留，口令继续有效。需要在关闭终端后继续共享时，可使用：
+
+```bash
+mkdir -p results/share
+nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/platform --port 8770 \
+  > results/share/service.log 2>&1 &
+```
+
+启动信息见 `results/share/service.log`，当前网址、服务进程号和状态见 `results/share/status.json`。向其中的服务进程发送 `SIGTERM` 可关闭后台共享。已有本地工作台使用同一结果目录时，先退出旧网页服务，再启动共享服务。
+
+可用 `--cloudflared /path/to/cloudflared` 指定隧道程序，`--password-file /path/to/password.txt` 指定访问口令文件（权限为 `600`，至少 16 个非空白字符）。临时隧道适合演示和试用，固定域名及长期运行可使用 Cloudflare 命名隧道另行部署。
+
 ## 使用流程
+
+### 上传自己的模型与权重
+
+打开左侧“模型与文件”：
+
+1. 填写名称，选择“模型权重 / CKPT”、模型架构和权重适用的任务集合。
+2. OpenVLA / VLA-Adapter 选择完整权重目录，包括 safetensors 主权重、配置、分词器及归一化文件。VLA-Adapter 还需要动作头和状态投影权重。FastWAM 选择一个 CKPT 和对应的 `dataset_stats.json` 文件。
+3. 点击“上传并检查”。支持分片上传与暂停；中断后在同一浏览器重新选择未修改的同一批文件、保留原表单信息，再次上传即可继续。
+4. 状态为“可选用”后，点击“用于评测”，对应模型、任务集合与权重会自动带入“新建评测”。核对量化方法和显卡后，再点击“开始评测”。也可展开“权重来源”手动选择；未替换的组合仍使用服务器默认权重。
+
+文件检查只验证目录结构和必要配置，不验证权重张量形状或任务表现。真正执行时仍检查运行环境并加载模型；上传的权重沿用已有模型的输入、动作和 RTN 量化适配，不能用不同架构的权重替代。
+
+新模型或量化方法可以选择“新模型代码 / 量化方法代码”上传目录、脚本或压缩包，状态为“待适配”。平台仅保存，不自动解压、安装依赖或执行上传代码。新模型需对接 [`Policy`](../src/embodiq/core/types.py) 的加载、重置、观测和动作输出接口；新量化方法需接入[量化回调](../src/embodiq/quant/api.py)，明确校准输入及量化范围，再通过任务验证。上传本身不会启用 AWQ、HSA 或新增可运行架构。
+
+文件存放在运行目录同级的 `uploads/`，不进入 Git 仓库；每个上传批次独立保存，不覆盖已有文件。未完成、待补齐或待适配的文件可以删除；已可选用的权重保留，避免破坏已有实验。运行计划记录所选权重及上传校验值，继续评测不会重新切换权重来源。上传权重运行时强制使用 PyTorch 权重模式加载，不自动回退到不受限的反序列化。
+
+默认上传空间总上限为 100 GiB。需要调整时，在启动工作台前设置 `EMBODIQ_UPLOAD_LIMIT_GIB`。免登录共享时，访客共用文件库和额度，请仅向可信使用者分享可执行评测的地址。
+
+### 配置与运行
 
 1. **新建评测**：选择模型、量化方法和任务集合，从下拉菜单选择显卡，填写忙碌时等待秒数。显卡编号自动读取，可点击“刷新列表”重新检测。“当前显存”显示所选显卡的剩余、已用和总显存，每 3 秒刷新，也可手动刷新。
 2. **核对规模**：每个“模型 × 方法 × 任务集合”包含 10 项任务、每项 50 回合，共 500 回合。默认选择三模型、两方法及四集合，共 31 个阶段、12,000 回合。
@@ -27,7 +82,7 @@ embodiq web --config configs/stage_fp16_rtn.json --runs-root results/platform --
 
 显存区域只读取容量信息，不展示型号、驱动版本或设备标识。读取失败时显示提示，不以零占用代替；只读演示不提供实时显存。显存读数不代表显卡已空闲，提交时仍会检查是否有其他任务运行。
 
-界面采用“新建评测 / 任务管理 / 评测结果”三页结构。运行编号、原始日志和技术限制可展开查看；图表使用毫秒与 GiB。汇总显存为所选集合峰值的最大值，查询耗时为各集合平均值的均值。
+界面提供“新建评测 / 任务管理 / 评测结果 / 模型与文件”四个页面。运行编号、原始日志和技术限制可展开查看；图表使用毫秒与 GiB。汇总显存为所选集合峰值的最大值，查询耗时为各集合平均值的均值。
 
 ## API
 
@@ -38,6 +93,12 @@ embodiq web --config configs/stage_fp16_rtn.json --runs-root results/platform --
 | `GET /api/capabilities` | 查询可用能力与会话令牌 |
 | `GET /api/gpu-memory?gpu=0` | 读取所选显卡的总、已用及剩余显存（GiB） |
 | `GET /api/gpus` | 读取服务器显卡编号列表 |
+| `GET /api/assets` | 列出上传文件及可用状态 |
+| `POST /api/assets` | 创建上传记录，提交名称、用途、架构、集合及文件路径/大小清单 |
+| `GET /api/assets/{id}` | 查询文件已接收字节数，用于继续上传 |
+| `POST /api/assets/{id}/files/{index}?offset={字节数}` | 上传不超过 4 MiB 的二进制分片，类型为 `application/octet-stream` |
+| `POST /api/assets/{id}/complete` | 检查文件、计算 SHA-256 并封存 |
+| `POST /api/assets/{id}/cancel` | 取消或删除尚未可选用的文件，释放空间 |
 | `POST /api/preview` | 预览规模，不创建任务 |
 | `GET /api/runs` | 列出正式评测记录 |
 | `POST /api/runs` | 创建并启动评测 |
@@ -62,6 +123,8 @@ embodiq web --config configs/stage_fp16_rtn.json --runs-root results/platform --
 ```
 
 `profile` 可省略，固定使用 `formal`。上述请求为 1,000 回合、5 个阶段。恢复请求仅允许指定 `gpu` 与 `wait_seconds`。
+
+预览和提交时可加 `"weights": {"openvla": {"libero_spatial": "上传记录ID"}}`，按模型和任务集合替换默认权重。仅接受文件检查通过、模型架构及适用集合均匹配的权重。
 
 报告需运行完成，且计划和各阶段产物的哈希保持一致；不完整或被修改的报告会被拒绝。只有四集合全部完成，才给出四集合平均成功率。查询耗时不等于机器人端到端动作时延，运行与加载峰值显存分别报告。
 

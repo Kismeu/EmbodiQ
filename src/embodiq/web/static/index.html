@@ -9,6 +9,7 @@
 <a href="#create"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>新建评测</a>
 <a href="#tasks" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></svg>任务管理</a>
 <a href="#results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4M12 16V7M16 16v-6"/></svg>评测结果</a>
+<a href="#assets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM4 8V4h6l3 4M12 11v6m-3-3 3-3 3 3"/></svg>模型与文件</a>
 </nav>
 <div class="sidebar-foot">本地评测环境<span>LIBERO 机器人操作任务</span></div>
 </aside>
@@ -25,6 +26,7 @@
 <fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化用于比较压缩后的任务表现与资源占用。</p></fieldset>
 <fieldset><legend>任务集合 <span class="muted">LIBERO</span></legend><div id="suites" class="choices suite-choices"></div></fieldset>
 <p class="hint">每个任务集合包含 10 项任务，每项运行 50 回合；每个“模型 × 方法 × 任务集合”组合共 500 回合。</p>
+<details class="technical" id="weight-details"><summary>权重来源 <span>可使用自己上传的权重</span></summary><p class="hint">默认使用服务器已配置的权重。上传完整权重后，可按模型和任务集合替换；模型推理环境仍沿用现有配置。<a href="#assets">上传模型与文件</a></p><div id="weight-sources"></div><p id="weight-source-status" class="hint"></p></details>
 <div class="form-divider"></div><h3>运行设备</h3>
 <div class="grid-two"><div><div class="gpu-picker-heading"><label for="gpu">选择显卡</label><button id="refresh-gpus" type="button" class="text-button">刷新列表</button></div><select id="gpu" required disabled aria-describedby="gpu-list-status"><option value="">正在读取显卡列表…</option></select><p id="gpu-list-status" class="hint" role="status">自动读取服务器上的显卡编号。</p></div><div><label for="wait">显卡忙碌时最多等待</label><div class="input-unit"><input id="wait" type="number" min="0" max="86400" value="0" required><span>秒</span></div><p class="hint">设为 0 时，显卡忙碌就暂停任务。</p></div></div>
 <section class="gpu-memory" aria-labelledby="gpu-memory-title">
@@ -52,6 +54,32 @@
 <section id="view-results" class="view" hidden aria-label="评测结果">
 <div class="panel results"><div class="section-head"><h2>结果对比</h2><button id="load-report" type="button" disabled>读取结果</button></div><label for="report-run">选择实验</label><select id="report-run"><option value="">暂无实验</option></select><p class="hint">仅展示所选实验的结果。完成评测后，点击“读取结果”加载。</p><div id="report"><p class="empty">尚未读取结果。</p></div></div>
 <details class="panel glossary"><summary>指标怎么看？</summary><dl><dt>任务成功率</dt><dd>成功完成操作的回合占比，越高越好。</dd><dt>平均响应时间</dt><dd>模型收到一次请求到输出动作的平均耗时，单位为毫秒；不是机器人的整个操作时长。</dd><dt>运行峰值显存</dt><dd>推理期间进程占用的显存峰值，由显卡监测接口读取。加载峰值单独记录，不能与它直接相加。</dd><dt>加载峰值显存</dt><dd>模型加载期间，推理框架分配显存的峰值。统计口径与运行峰值不同。</dd><dt>平均成功率</dt><dd>对所选任务集合的成功率取平均。只有正式评测完成全部四个集合时，才展示“四集合平均”。</dd><dt>显存单位</dt><dd>表中的 GiB 是二进制存储单位，1 GiB = 1,024³ 字节。数值越小，占用的显存越少。</dd></dl></details>
+</section>
+<section id="view-assets" class="view" hidden aria-label="模型与文件">
+<ol class="asset-steps" aria-label="上传与评测流程">
+<li id="asset-step-select" aria-current="step"><span>1</span><div><strong>选择文件</strong><small>填写用途与适用集合</small></div></li>
+<li id="asset-step-upload"><span>2</span><div><strong>上传与检查</strong><small>保存文件并检查完整性</small></div></li>
+<li id="asset-step-use"><span>3</span><div><strong>配置评测</strong><small>选用兼容权重，确认后运行</small></div></li>
+</ol>
+<div class="asset-layout">
+<form id="asset-form" class="panel asset-form">
+<div class="section-head"><h2>上传文件</h2><span class="muted">文件保存在评测服务器</span></div>
+<label for="asset-name">名称</label><input id="asset-name" type="text" maxlength="100" required placeholder="例如：我的 OpenVLA 权重">
+<div class="grid-two"><div><label for="asset-kind">文件用途</label><select id="asset-kind"><option value="checkpoint">模型权重 / CKPT</option><option value="model_code">新模型代码</option><option value="quant_code">量化方法代码</option></select></div><div><label for="asset-family">模型架构</label><select id="asset-family"><option value="openvla">OpenVLA</option><option value="vla_adapter">VLA-Adapter</option><option value="fastwam">FastWAM</option><option value="custom">其他 / 自定义模型</option></select></div></div>
+<fieldset id="asset-suite-field"><legend>权重适用的任务集合</legend><div id="asset-suites" class="choices suite-choices"></div></fieldset>
+<p id="asset-guidance" class="hint">请选择完整权重目录，包含权重、配置、分词器和归一化文件。</p>
+<div class="asset-file-picker"><label for="asset-folder"><span>选择目录</span><small>保留文件夹结构</small><input id="asset-folder" type="file" webkitdirectory multiple></label><label for="asset-files"><span>选择文件</span><small>支持同时选择多个文件</small><input id="asset-files" type="file" multiple></label></div>
+<p id="asset-file-summary" class="hint">尚未选择文件。文件与目录任选一种，后选的会替换前一次选择。</p>
+<details class="technical"><summary>查看待上传文件</summary><ul id="asset-file-list" class="asset-file-list"></ul></details>
+<div class="actions"><button id="asset-upload" class="primary" type="submit" disabled>上传并检查</button><button id="asset-stop" type="button" hidden>暂停上传</button></div>
+<progress id="asset-progress" max="1" value="0" aria-label="文件上传进度" hidden></progress><p id="asset-progress-text" class="hint" role="status" aria-live="polite"></p>
+<section id="asset-outcome" class="asset-outcome" aria-labelledby="asset-outcome-title" hidden><h3 id="asset-outcome-title"></h3><p id="asset-outcome-message"></p><div id="asset-outcome-actions" class="actions"></div></section>
+</form>
+<aside class="panel asset-help"><h2>上传后可以做什么？</h2><ol><li><strong>已有模型的新权重</strong><p>文件检查通过后，在“新建评测 → 权重来源”选择它，继续使用原始精度或 RTN 评测。</p></li><li><strong>新模型或量化方法</strong><p>先保存文件并列出适配要求。代码不会自动执行；完成输入、动作或量化接口适配后，才能加入评测。</p></li></ol><p class="hint">文件检查不等于模型运行验证。推理环境、权重形状及任务兼容性仍由启动后的预检和模型加载确认。</p><p id="asset-storage-limit" class="hint"></p></aside>
+</div>
+<section class="panel asset-library" aria-labelledby="asset-library-title"><div class="section-head"><h2 id="asset-library-title">文件库 <span id="asset-total" class="total">0</span></h2><button id="asset-refresh" type="button">刷新列表</button></div><p class="hint">点击“用于评测”将兼容权重带入配置；待适配文件只保存，不自动执行。</p>
+<div class="list-tools"><label class="search-label" for="asset-search">查找文件<input id="asset-search" type="search" placeholder="搜索名称、模型或任务集合"></label><label for="asset-filter">文件类型<select id="asset-filter"><option value="all">全部文件</option><option value="ready">可选用权重</option><option value="checkpoint">模型权重</option><option value="model_code">模型代码</option><option value="quant_code">量化代码</option><option value="attention">待完成 / 待适配</option></select></label></div>
+<div id="asset-library-list"></div></section>
 </section>
 <footer>量化适配与任务验证<span>当前支持原始精度与四位量化；AWQ、HSA 待接入。</span></footer>
 </main></div></body></html>

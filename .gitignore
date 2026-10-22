@@ -2,6 +2,7 @@ __pycache__/
 *.egg-info/
 /results/
 /artifacts/
+uploads/
 /calib/
 /sens/
 /logs/

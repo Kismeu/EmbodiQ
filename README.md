@@ -132,6 +132,14 @@ embodiq web --config configs/my.local.json --runs-root results/platform --port 8
 
 打开 <http://127.0.0.1:8765>，选择模型、量化方法、任务集合和显卡，提交评测。完成后可查看成功率对比图、耗时与显存对比，并导出报告、数据表和图表。
 
+让其他人通过公网使用这台机器进行评测，可安装 `cloudflared` 后执行：
+
+```bash
+embodiq share --config configs/my.local.json --runs-root results/platform --port 8770
+```
+
+分享终端输出的 HTTPS 地址，访客登录后即可提交真实评测。账号、口令与后台运行说明见[公网访问](docs/web_workbench.md#让其他人通过公网运行评测)。
+
 ### 命令行
 
 ```bash

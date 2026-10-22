@@ -150,9 +150,9 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "protocol": config["protocol"],
                     "seed": config["seed"],
                     "trials": config["trials_per_task"],
-                    "checkpoint": model.get("checkpoint"),
+                    "checkpoint": model.get("checkpoints", {}).get(suite, model.get("checkpoint")),
                     "checkpoint_root": model.get("checkpoint_root"),
-                    "dataset_stats": model.get("dataset_stats"),
+                    "dataset_stats": model.get("dataset_stats_by_suite", {}).get(suite, model.get("dataset_stats")),
                     "repo_root": model.get("repo_root"),
                     "scopes": model["scopes"],
                     "artifact_root": q.get("artifact_root"),
@@ -163,5 +163,7 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "checkpoint_every": config.get("checkpoint_every", 1),
                     "save_videos": config.get("save_videos", False),
                 }
+                if model.get("safe_weight_loading"):
+                    job["safe_weight_loading"] = True
                 jobs.append(job)
     return jobs

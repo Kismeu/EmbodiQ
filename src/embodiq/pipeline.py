@@ -172,6 +172,21 @@ def bind_inputs(root, plan, *, stop=lambda: False):
     if manifest.get('manifest_sha256') != actual:
         raise ValueError('resource manifest content mismatch')
     files = _source_files(plan)
+    uploaded_hashes = {}
+    for asset_id, source in plan['config'].get('uploaded_assets', {}).items():
+        metadata = Path(source['manifest']).resolve()
+        uploaded = read(metadata)
+        identity = hashlib.sha256(json.dumps(uploaded['files'], sort_keys=True).encode()).hexdigest()
+        if uploaded['id'] != asset_id or uploaded['status'] != 'ready' or identity != source['sha256']:
+            raise ValueError('uploaded checkpoint manifest changed; upload a new checkpoint')
+        files.add(metadata)
+        upload_root = (metadata.parent / 'files').resolve()
+        for row in uploaded['files']:
+            target = (upload_root / row['path']).resolve()
+            if not target.is_relative_to(upload_root):
+                raise ValueError('uploaded checkpoint path escaped its directory')
+            files.add(target)
+            uploaded_hashes[target] = row['sha256']
     for key in ('resource_inputs_source', 'episode_source'):
         files.add(Path(plan[key]))
     for job in plan['jobs']:
@@ -205,6 +220,8 @@ def bind_inputs(root, plan, *, stop=lambda: False):
         if stop():
             raise InterruptedError('stop requested during input hashing')
         hashes[str(p)] = digest(p)
+        if p in uploaded_hashes and hashes[str(p)] != uploaded_hashes[p]:
+            raise ValueError(f'uploaded checkpoint file changed: {p.name}; upload a new checkpoint')
     envs = {}
     code = "import importlib.metadata as m,json,sys; print(json.dumps({'python':sys.version,'packages':sorted((d.metadata.get('Name',''),d.version) for d in m.distributions())}))"
     for binary in sorted({j['python'] for j in plan['jobs']}):

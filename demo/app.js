@@ -5,10 +5,11 @@ const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', awq:'AWQ 
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
-const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。']};
+const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
 let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
 let gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
+let uploadCaps=null,assetRows=[],assetFiles=[],assetBusy=false,assetPaused=false,assetRequest=null,assetsRefreshing=false;
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
 function readableError(message){
   const text=String(message);
@@ -20,7 +21,8 @@ function readableError(message){
   if(/Failed to fetch|NetworkError|fetch failed/.test(text))return '暂时无法连接评测服务，请检查服务是否运行后重试。';
   return text;
 }
-function notice(message=''){
+function notice(message='',kind='error'){
+  $('notice').classList.toggle('info',!!message&&kind==='info');
   const friendly=readableError(message);$('notice').replaceChildren(document.createTextNode(friendly));$('notice').hidden=!message;
   if(friendly!==String(message)){const details=node('details');details.append(node('summary','查看原始信息'),node('p',String(message)));$('notice').append(details);}
 }
@@ -112,12 +114,190 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
 function selection(){
   const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value)};
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
+  const weights={};
+  for(const select of $('weight-sources').querySelectorAll('select'))if(select.value)(weights[select.dataset.model]??={})[select.dataset.suite]=select.value;
+  if(Object.keys(weights).length)body.weights=weights;
   return body;
+}
+
+function fileSize(bytes){return bytes>=2**30?`${(bytes/2**30).toFixed(2)} GiB`:bytes>=2**20?`${(bytes/2**20).toFixed(1)} MiB`:bytes>=1024?`${(bytes/1024).toFixed(1)} KiB`:`${bytes} 字节`;}
+function assetStep(stage){
+  const ids=['asset-step-select','asset-step-upload','asset-step-use'];
+  ids.forEach((id,index)=>{const el=$(id);el.classList.toggle('done',index<stage);if(index===stage)el.setAttribute('aria-current','step');else el.removeAttribute('aria-current');});
+}
+function useAsset(row){
+  if(assetBusy||row.status!=='ready'||row.kind!=='checkpoint')return;
+  const model=[...$('models').querySelectorAll('input')].find(input=>input.value===row.family&&!input.disabled);
+  const suites=[...$('suites').querySelectorAll('input')].filter(input=>row.suites.includes(input.value)&&!input.disabled);
+  if(!model||!suites.length){notice('当前评测配置未启用这套权重对应的模型或任务集合，请联系管理员检查配置。');return;}
+  for(const input of $('models').querySelectorAll('input'))input.checked=input===model;
+  for(const input of $('suites').querySelectorAll('input'))input.checked=suites.includes(input);
+  renderWeightSources();
+  for(const select of $('weight-sources').querySelectorAll('select'))select.value=row.id;
+  $('weight-details').open=true;location.hash='create';showView();preview();
+  notice('已选用“'+row.name+'”。请确认量化方法、任务集合与显卡，再点击“开始评测”；当前尚未启动任务。','info');
+  window.scrollTo(0,0);
+}
+function assetUseButton(row){const button=node('button','用于评测');button.type='button';button.disabled=assetBusy;button.onclick=()=>useAsset(row);return button;}
+function showAssetOutcome(row){
+  $('asset-outcome').hidden=false;
+  $('asset-outcome-title').textContent=row.status==='ready'?'权重已保存，可进入评测配置':row.status==='pending'?'文件已保存，等待接口适配':'文件已保存，需要补齐内容';
+  $('asset-outcome-message').textContent=row.status==='ready'?'“'+row.name+'”已通过文件结构检查。点击下方按钮即可带入配置；模型加载与任务运行仍需验证。':(row.messages||[]).join('；')||'请查看文件库中的检查结果。';
+  $('asset-outcome-actions').replaceChildren(...(row.status==='ready'?[assetUseButton(row)]:[]));
+  assetStep(row.status==='ready'?2:1);
+}
+function renderAssetQuota(data){
+  const used=Number.isFinite(data.reserved_bytes)?data.reserved_bytes:null;
+  $('asset-storage-limit').textContent=(used===null?`上传额度 ${fileSize(data.limit_bytes)}`:`可用额度 ${fileSize(data.available_bytes)} / ${fileSize(data.limit_bytes)}，已保存及预留 ${fileSize(used)}。`)+` 每批最多 ${data.max_files} 个文件。未完成上传也预留额度；取消后释放。这是上传额度，不是服务器剩余磁盘。`;
+}
+function renderWeightSources(){
+  const previous={};for(const el of $('weight-sources').querySelectorAll('select'))previous[el.dataset.model+'.'+el.dataset.suite]=el.value;
+  const {models,suites}=selection(),rows=[];
+  for(const model of models)for(const suite of suites){
+    const wrap=node('div',undefined,'weight-row'),id=`weight-${model}-${suite}`,label=node('label',`${modelNames[model]} · ${suiteNames[suite]}`),select=node('select');
+    label.htmlFor=id;select.id=id;select.dataset.model=model;select.dataset.suite=suite;
+    select.add(new Option('服务器默认权重',''));
+    for(const asset of assetRows.filter(a=>a.status==='ready'&&a.kind==='checkpoint'&&a.family===model&&a.suites.includes(suite)))select.add(new Option(asset.name,asset.id));
+    const old=previous[model+'.'+suite];if([...select.options].some(o=>o.value===old))select.value=old;
+    wrap.append(label,select);rows.push(wrap);
+  }
+  $('weight-sources').replaceChildren(...rows);
+}
+function renderAssetLibrary(){
+  const list=$('asset-library-list');list.replaceChildren();
+  $('asset-total').textContent=assetRows.length;
+  if(!assetRows.length){list.append(node('p',uploadCaps?.enabled?'尚未上传文件。':'演示版不接收文件；请在真实工作台上传。','empty'));return;}
+  const statuses={uploading:'尚未完成',ready:'可选用',pending:'待适配',incomplete:'待补齐'};
+  const kinds={checkpoint:'模型权重',model_code:'模型代码',quant_code:'量化代码'};
+  const search=$('asset-search').value.trim().toLowerCase(),filter=$('asset-filter').value;
+  const rows=assetRows.filter(row=>{
+    const matches=filter==='all'||filter==='ready'&&row.status==='ready'||filter==='attention'&&row.status!=='ready'||filter===row.kind;
+    return matches&&[row.name,row.family,modelNames[row.family]||'自定义模型',...(row.suites||[]).map(s=>suiteNames[s]||s)].join(' ').toLowerCase().includes(search);
+  });
+  if(!rows.length){list.append(node('p','没有符合筛选条件的文件。','empty'));return;}
+  for(const row of rows){
+    const article=node('article',undefined,'asset-record'),head=node('div',undefined,'section-head'),title=node('div');
+    article.dataset.assetId=row.id;
+    title.append(node('h3',row.name),node('p',`${kinds[row.kind]} · ${modelNames[row.family]||'自定义模型'} · ${row.file_count} 个文件 · ${fileSize(row.total_bytes)}`,'hint'));
+    head.append(title,node('span',statuses[row.status]||row.status,`badge ${row.status==='ready'?'complete':row.status==='uploading'?'planned':row.status==='pending'?'pending':'blocked'}`));article.append(head);
+    for(const message of row.messages||[])article.append(node('p',message,'hint'));
+    if(row.kind==='checkpoint'&&row.suites.length)article.append(node('p','适用集合：'+row.suites.map(s=>suiteNames[s]).join('、'),'hint'));
+    if(row.status==='ready'){
+      article.append(node('p','文件检查通过，尚不代表模型已通过运行验证。','hint'));
+      article.append(assetUseButton(row));
+    }
+    if(['uploading','pending','incomplete'].includes(row.status)){
+      if(row.status==='uploading')article.append(node('p','重新选择相同文件并点击上传，可在本浏览器继续。取消可释放预留空间。','hint'));
+      const cancel=node('button',row.status==='uploading'?'取消这次上传':'删除未接入文件','text-button');cancel.type='button';cancel.disabled=assetBusy;
+      cancel.onclick=async()=>{cancel.disabled=true;try{await api(`assets/${row.id}/cancel`,{});await refreshAssets();}catch(e){notice(e.message);cancel.disabled=false;}};article.append(cancel);
+    }
+    if(row.sha256){const detail=node('details',undefined,'technical');detail.append(node('summary','完整性校验'),node('code',row.sha256));article.append(detail);}
+    const files=node('details',undefined,'technical');files.append(node('summary','查看文件清单'));
+    const content=node('div');files.append(content);
+    files.ontoggle=async()=>{
+      if(!files.open||files.dataset.loaded)return;files.dataset.loaded='loading';content.replaceChildren(node('p','正在读取…','hint'));
+      try{
+        const detail=await api('assets/'+row.id),ul=node('ul',undefined,'asset-file-list');
+        for(const file of detail.files)ul.append(node('li',file.path+' · '+(row.status==='uploading'?fileSize(file.uploaded)+' / ':'')+fileSize(file.size)));
+        content.replaceChildren(ul);files.dataset.loaded='yes';
+      }catch(e){content.replaceChildren(node('p',readableError(e.message),'error'));delete files.dataset.loaded;}
+    };article.append(files);
+    list.append(article);
+  }
+}
+async function refreshAssets(){
+  if(!uploadCaps?.enabled){renderAssetLibrary();return;}
+  if(assetsRefreshing)return;assetsRefreshing=true;$('asset-refresh').disabled=true;
+  try{const data=await api('assets');assetRows=data.assets;renderAssetQuota(data);renderAssetLibrary();renderWeightSources();$('weight-source-status').textContent='只列出与模型和任务集合匹配的完整权重。';await preview();}
+  catch(e){$('weight-source-status').textContent='暂时无法读取已上传文件，请在“模型与文件”刷新。';notice(e.message);}
+  finally{assetsRefreshing=false;$('asset-refresh').disabled=false;}
+}
+function assetGuidance(){
+  const kind=$('asset-kind').value,family=$('asset-family').value;
+  $('asset-suite-field').hidden=kind!=='checkpoint';
+  $('asset-guidance').textContent=kind!=='checkpoint'?'可上传代码目录、脚本或压缩包。仅保存，不自动安装依赖、解压或执行；完成适配后才能运行。':family==='custom'?'可以保存新架构的权重，但需先接入模型接口，上传后不会直接加入可运行模型。':family==='fastwam'?'选择一个 .pt/.pth/.ckpt 权重，并同时选择对应的 dataset_stats.json 归一化文件。':'请选择完整权重目录，包含 safetensors 主权重、配置、分词器和归一化文件；VLA-Adapter 还需动作头和状态投影权重。';
+}
+function restoreUploadForm(){
+  try{
+    const saved=JSON.parse(localStorage.getItem('embodiq-upload')||'null');if(!saved)return;
+    const metadata=JSON.parse(saved.fingerprint)[0];
+    $('asset-name').value=metadata.name;
+    if([...$('asset-kind').options].some(o=>o.value===metadata.kind))$('asset-kind').value=metadata.kind;
+    if([...$('asset-family').options].some(o=>o.value===metadata.family))$('asset-family').value=metadata.family;
+    for(const input of $('asset-suites').querySelectorAll('input'))input.checked=metadata.suites.includes(input.value);
+    $('asset-progress-text').textContent='有一批文件尚未确认完成。重新选择未修改的同一批文件，可继续上传或确认检查结果。';
+  }catch(e){}
+}
+function chooseAssetFiles(input){
+  $('asset-outcome').hidden=true;assetStep(0);
+  const picked=[...input.files],directory=input.id==='asset-folder';
+  assetFiles=picked.map(file=>({file,path:directory?file.webkitRelativePath.split('/').slice(1).join('/'):file.name})).sort((a,b)=>a.path.localeCompare(b.path));
+  $(directory?'asset-files':'asset-folder').value='';
+  $('asset-file-summary').textContent=assetFiles.length?`${assetFiles.length} 个文件 · ${fileSize(assetFiles.reduce((s,r)=>s+r.file.size,0))}`:'尚未选择文件。';
+  $('asset-file-list').replaceChildren(...assetFiles.slice(0,100).map(r=>node('li',`${r.path} · ${fileSize(r.file.size)}`)));
+  if(assetFiles.length>100)$('asset-file-list').append(node('li',`另有 ${assetFiles.length-100} 个文件。`));
+  $('asset-upload').disabled=!assetFiles.length||!uploadCaps?.enabled;
+  if(!$('asset-name').value&&picked.length)$('asset-name').value=directory?picked[0].webkitRelativePath.split('/')[0]:picked[0].name;
+}
+function uploadState(busy){
+  assetBusy=busy;for(const el of $('asset-form').querySelectorAll('input,select'))el.disabled=busy;
+  $('asset-upload').disabled=busy||!assetFiles.length||!uploadCaps?.enabled;$('asset-stop').hidden=!busy;
+  for(const el of $('asset-library-list').querySelectorAll('button'))el.disabled=busy;
+}
+async function uploadChunk(id,index,offset,blob){
+  const controller=new AbortController();assetRequest=controller;
+  const timeout=setTimeout(()=>controller.abort(),120000);
+  try{
+    const res=await fetch(`/api/assets/${id}/files/${index}?offset=${offset}`,{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Embodiq-Token':token},body:blob,signal:controller.signal});
+    const data=await res.json();if(!res.ok)throw new Error(data.error||'上传失败');return data.uploaded;
+  }finally{clearTimeout(timeout);if(assetRequest===controller)assetRequest=null;}
+}
+async function uploadAsset(event){
+  event.preventDefault();if(assetBusy||!assetFiles.length||!uploadCaps?.enabled||!$('asset-form').reportValidity())return;
+  const metadata={name:$('asset-name').value,kind:$('asset-kind').value,family:$('asset-family').value,suites:[...$('asset-suites').querySelectorAll('input:checked')].map(el=>el.value),files:assetFiles.map(r=>({path:r.path,size:r.file.size}))};
+  if(metadata.kind==='checkpoint'&&!metadata.suites.length){notice('请至少选择一个权重适用的任务集合。');return;}
+  const fingerprint=JSON.stringify([metadata,assetFiles.map(r=>r.file.lastModified)]);
+  let saved;try{saved=JSON.parse(localStorage.getItem('embodiq-upload')||'null');}catch(e){}
+  uploadState(true);assetStep(1);$('asset-outcome').hidden=true;assetPaused=false;notice();$('asset-progress').hidden=false;$('asset-progress').value=0;$('asset-progress-text').textContent='正在准备上传…';
+  try{
+    let record;
+    if(saved?.fingerprint===fingerprint){try{const previous=await api(`assets/${saved.id}`);if(['uploading','ready','pending','incomplete'].includes(previous.status))record=previous;}catch(e){}}
+    if(!record){record=await api('assets',metadata);try{localStorage.setItem('embodiq-upload',JSON.stringify({id:record.id,fingerprint}));}catch(e){}}
+    let uploaded=record.files.reduce((s,r)=>s+r.uploaded,0),total=metadata.files.reduce((s,r)=>s+r.size,0);
+    const update=(text)=>{$('asset-progress').value=total?uploaded/total:0;$('asset-progress-text').textContent=text||`${(total?uploaded/total*100:0).toFixed(1)}% · ${fileSize(uploaded)} / ${fileSize(total)}`;};update();
+    for(let index=0;index<assetFiles.length;index++){
+      const file=assetFiles[index].file;let offset=record.files[index].uploaded,retries=0;
+      const fileLabel=`文件 ${index+1} / ${assetFiles.length} · ${assetFiles[index].path}`;
+      while(offset<file.size){
+        if(assetPaused)throw new Error('上传已暂停。保持文件不变，再次点击上传即可继续。');
+        const previous=offset;
+        try{offset=await uploadChunk(record.id,index,offset,file.slice(offset,offset+uploadCaps.chunk_bytes));retries=0;}
+        catch(e){
+          if(assetPaused)throw new Error('上传已暂停。保持文件不变，再次点击上传即可继续。');
+          if(++retries>3)throw e;
+          update('连接中断，正在读取已保存的进度…');
+          await new Promise(resolve=>setTimeout(resolve,800*retries));
+          offset=(await api(`assets/${record.id}`)).files[index].uploaded;
+        }
+        uploaded+=offset-previous;update(`${(total?uploaded/total*100:0).toFixed(1)}% · ${fileSize(uploaded)} / ${fileSize(total)} · ${fileLabel}`);
+      }
+    }
+    if(assetPaused)throw new Error('上传已暂停，可再次点击继续。');
+    $('asset-stop').hidden=true;update('上传完成，正在检查文件并计算完整性校验值…');
+    const result=await api(`assets/${record.id}/complete`,{});
+    try{localStorage.removeItem('embodiq-upload');}catch(e){}
+    $('asset-progress').value=1;$('asset-progress-text').textContent=result.status==='ready'?'文件检查通过。可在“新建评测 → 权重来源”选择。':result.status==='pending'?'文件已保存，待完成模型或量化接口适配。':'文件已保存，但内容不完整，请查看下方缺失项后重新上传完整目录。';
+    assetRows=[result,...assetRows.filter(row=>row.id!==result.id)];showAssetOutcome(result);
+  }catch(e){$('asset-progress-text').textContent=assetPaused?'上传已暂停，重新点击上传可继续。':'上传未完成：'+readableError(e.message);}
+  finally{uploadState(false);for(const button of $('asset-outcome-actions').querySelectorAll('button'))button.disabled=false;await refreshAssets();}
 }
 async function preview(){
   const revision=++previewRevision;const body=selection();$('submit').disabled=true;
   const summary=$('selection-summary');summary.replaceChildren();
   for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${body.gpu}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
+  const sources=Object.entries(body.weights||{}).flatMap(([model,suites])=>Object.entries(suites).map(([suite,id])=>`${modelNames[model]} · ${suiteNames[suite]}：${assetRows.find(row=>row.id===id)?.name||'已上传权重'}`));
+  summary.append(node('dt','权重来源'),node('dd',sources.length?sources.join('；'):'服务器默认权重'));
+  if(sources.length<body.models.length*body.suites.length&&sources.length)summary.lastChild.append(node('small','其他组合使用服务器默认权重。'));
   $('profile-note').textContent='每个集合包含 10 项任务，每项重复 50 回合。';
   const missing=[['models','模型'],['methods','量化方法'],['suites','任务集合']].find(([key])=>!body[key].length);
   if(missing){$('estimate').textContent=`请至少选择一个${missing[1]}。`;return;}
@@ -152,6 +332,7 @@ function renderStatus(data){
   $('phase').textContent=data.stop_requested&&data.active?'正在停止':phases[data.phase]||'状态待确认';
   $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpu!==undefined?' · 显卡 '+data.gpu:''}`;
   $('run-id').textContent=data.run_id;$('count').textContent=data.source==='archive'?`共 ${data.n_episodes.toLocaleString('en-US')} 回合`:`已完成 ${data.completed} / ${data.total} 阶段`;
+  if(data.source!=='archive')$('run-meta').textContent+=' · 权重：'+(data.weight_sources?.length?data.weight_sources.map(row=>`${modelNames[row.model]||row.model} / ${suiteNames[row.suite]||row.suite}：${row.name}`).join('；'):'服务器默认权重');
   $('progress').hidden=data.source==='archive';$('progress').max=data.total||1;$('progress').value=data.completed;
   $('cancel').disabled=!data.active||data.stop_requested;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
   $('reasons').textContent=data.reasons.map(readableError).join('\n')||(data.phase==='interrupted'?'执行进程已退出。点击“继续评测”后，将检查已完成结果并恢复运行。':'');
@@ -198,14 +379,23 @@ async function refresh(){
 }
 function showView(){
   const requested=location.hash.slice(1),view=pageInfo[requested]?requested:'tasks';
+  if(view!=='create'&&$('notice').classList.contains('info'))notice();
   for(const name of Object.keys(pageInfo))$(`view-${name}`).hidden=name!==view;
   for(const link of document.querySelectorAll('nav a')){if(link.hash==='#'+view)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
   $('page-name').textContent=pageInfo[view][0];$('page-title').textContent=pageInfo[view][0];$('page-description').textContent=pageInfo[view][1];$('new-link').hidden=view==='create';
   document.title=`${pageInfo[view][0]} · EmbodiQ`;
   if(view==='create')refreshGpuMemory();
+  if(view==='assets'&&uploadCaps)refreshAssets();
 }
 window.addEventListener('hashchange',showView);showView();
-$('create-form').addEventListener('input',preview);
+$('create-form').addEventListener('input',event=>{if(event.target.name==='models'||event.target.name==='suites')renderWeightSources();preview();});
+$('asset-kind').onchange=assetGuidance;$('asset-family').onchange=assetGuidance;
+$('asset-folder').onchange=()=>chooseAssetFiles($('asset-folder'));
+$('asset-files').onchange=()=>chooseAssetFiles($('asset-files'));
+$('asset-form').addEventListener('submit',uploadAsset);
+$('asset-stop').onclick=()=>{assetPaused=true;assetRequest?.abort();};
+$('asset-refresh').onclick=refreshAssets;
+$('asset-search').oninput=renderAssetLibrary;$('asset-filter').onchange=renderAssetLibrary;
 $('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();refreshGpuMemory();});
 $('refresh-gpus').onclick=refreshGpuList;
 $('refresh-gpu-memory').onclick=()=>refreshGpuMemory(true);
@@ -519,6 +709,10 @@ $('load-report').onclick=async()=>{
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;
     choices('models',caps.models,modelNames);choices('methods',Object.keys(caps.methods),methodNames,x=>caps.methods[x]==='ready');choices('suites',caps.suites,suiteNames);
+    choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);uploadCaps=caps.uploads||{enabled:false};
+    if(uploadCaps.enabled)renderAssetQuota(uploadCaps);else $('asset-storage-limit').textContent='只读演示不接收文件。请在真实工作台使用上传功能。';
+    if(!uploadCaps.enabled){for(const el of $('asset-form').querySelectorAll('input,select,button'))el.disabled=true;}
+    if(uploadCaps.enabled)restoreUploadForm();renderWeightSources();assetGuidance();if(uploadCaps.enabled)await refreshAssets();else renderAssetLibrary();
     await refreshGpuList();await refresh();setInterval(refresh,3000);setInterval(()=>refreshGpuMemory(),3000);
   }catch(e){notice('页面初始化失败：'+e.message);}
 })();

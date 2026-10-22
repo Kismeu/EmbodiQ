@@ -1,4 +1,4 @@
-"""Loopback-only HTTP API. Controllers survive HTTP restarts via inherited locks."""
+"""Local HTTP API, optionally shared through an authenticated HTTPS tunnel."""
 from __future__ import annotations
 
 import contextlib
@@ -16,6 +16,8 @@ from urllib.parse import parse_qs, urlsplit
 from embodiq import pipeline as p
 from embodiq.config import build_plan
 from embodiq.web.resources import GPUMemoryMonitor
+from embodiq.web.access import public_origin
+from embodiq.web.assets import AssetError, AssetStore, CHUNK_BYTES
 
 STATIC = Path(__file__).parent / 'static'
 ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv; charset=utf-8',
@@ -43,6 +45,7 @@ class Workbench:
         self.token = secrets.token_urlsafe(32)
         self.mutex = threading.Lock()
         self.memory_monitor = GPUMemoryMonitor()
+        self.assets = AssetStore(self.root.parent / 'uploads')
 
     def path(self, run_id):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,100}', run_id):
@@ -60,11 +63,12 @@ class Workbench:
         cfg = p.prepare_config(self.config)
         caps = p.capabilities()
         caps.update(models=list(cfg['models']), suites=cfg['benchmark']['suites'],
-                    csrf_token=self.token, default_gpu=0, runs_root=str(self.root))
+                    csrf_token=self.token, default_gpu=0, runs_root=str(self.root),
+                    uploads=self.assets.capabilities())
         return caps
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -80,6 +84,7 @@ class Workbench:
                                    **{k: body[k] for k in ('models', 'methods', 'suites')})
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(400, str(exc)) from exc
+        self.assets.apply(cfg, body.get('weights', {}))
         return cfg, gpu, wait
 
     def preview(self, body):
@@ -134,6 +139,10 @@ class Workbench:
         return {'run_id': run_id, 'phase': phase, 'saved_phase': state['phase'], 'active': active,
                 'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'),
                 'models': list(cfg['models']), 'methods': cfg['enabled_methods'],
+                'weight_sources': [{'model': family, 'suite': suite, 'asset_id': asset_id,
+                                    'name': cfg.get('uploaded_assets', {}).get(asset_id, {}).get('name', asset_id)}
+                                   for family, suites in cfg.get('uploaded_weight_sources', {}).items()
+                                   for suite, asset_id in suites.items()],
                 'suites': cfg['benchmark']['suites'], 'reasons': state.get('reasons', []),
                 'stop_requested': (path / 'STOP_REQUESTED').exists(),
                 'completed': sum(j['status'] == 'complete' for j in state['jobs']),
@@ -215,23 +224,38 @@ class Workbench:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
-    def __init__(self, address, app):
+    def __init__(self, address, app, *, access=None, allow_unauthenticated=False):
         self.app = app
+        self.access = access
+        self.allow_unauthenticated = allow_unauthenticated
+        self.public_origin = None
         super().__init__(address, Handler)
+
+    def set_public_origin(self, origin):
+        if self.access is None and not self.allow_unauthenticated:
+            raise ValueError('启用公网访问前必须设置访问口令或明确启用免登录模式')
+        self.public_origin = public_origin(origin)
 
 
 class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(15)
+
     def log_message(self, fmt, *args):
         # Do not log CSRF tokens or request bodies.
         sys.stderr.write(f'{self.address_string()} {fmt % args}\n')
 
-    def reply(self, code, value, mime='application/json; charset=utf-8'):
+    def reply(self, code, value, mime='application/json; charset=utf-8', headers=None):
         payload = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
         self.send_response(code)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(payload)))
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        for name, content in (headers or {}).items():
+            self.send_header(name, content)
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'")
         self.end_headers()
         self.wfile.write(payload)
@@ -246,8 +270,17 @@ class Handler(BaseHTTPRequestHandler):
         try:
             port = self.server.server_port
             allowed_hosts = {f'127.0.0.1:{port}', f'localhost:{port}'}
+            allowed_origins = {f'http://{host}' for host in allowed_hosts}
+            shared_origin = getattr(self.server, 'public_origin', None)
+            if shared_origin:
+                allowed_hosts.add(urlsplit(shared_origin).netloc)
+                allowed_origins.add(shared_origin)
             if self.headers.get('Host') not in allowed_hosts:
                 raise APIError(403, '仅接受本地工作台请求')
+            access = getattr(self.server, 'access', None)
+            if access is not None and not access.accepts(self.headers.get('Authorization')):
+                return self.reply(401, {'error': '请使用工作台访问账号和口令登录'},
+                                  headers={'WWW-Authenticate': 'Basic realm="EmbodiQ", charset="UTF-8"'})
             app = self.server.app
             url = urlsplit(self.path)
             route = url.path.strip('/').split('/')
@@ -256,13 +289,27 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('X-Embodiq-Token') != app.token:
                     raise APIError(403, '页面会话已失效，请刷新页面')
                 origin = self.headers.get('Origin')
-                if origin and origin not in {f'http://{host}' for host in allowed_hosts}:
+                if origin and origin not in allowed_origins:
                     raise APIError(403, '请求来源无效')
+                if self.headers.get('Transfer-Encoding'):
+                    raise APIError(400, '请明确指定请求长度')
+                if len(route) == 5 and route[:2] == ['api', 'assets'] and route[3] == 'files':
+                    if self.headers.get('Content-Type', '').split(';')[0] != 'application/octet-stream':
+                        raise APIError(415, '上传分片请使用 application/octet-stream')
+                    query = parse_qs(url.query, keep_blank_values=True)
+                    if set(query) != {'offset'} or len(query['offset']) != 1 or not re.fullmatch(r'[0-9]{1,15}', query['offset'][0]) or not re.fullmatch(r'[0-9]{1,4}', route[4]):
+                        raise APIError(400, '上传分片位置无效')
+                    length = int(self.headers.get('Content-Length', '0'))
+                    if not 0 < length <= CHUNK_BYTES:
+                        raise APIError(413, '上传分片不可超过 4 MiB')
+                    self.connection.settimeout(90)
+                    return self.reply(200, app.assets.append(route[2], int(route[4]), int(query['offset'][0]), self.rfile, length))
                 if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                     raise APIError(415, '请使用 application/json')
                 length = int(self.headers.get('Content-Length', '0'))
-                if not 0 < length <= 16384:
-                    raise APIError(400, '请求体需为 1–16384 字节')
+                limit = 1024 * 1024 if route == ['api', 'assets'] else 16384
+                if not 0 < length <= limit:
+                    raise APIError(400, f'请求体需为 1–{limit} 字节')
                 self.connection.settimeout(10)
                 body = json.loads(self.rfile.read(length))
             if not post and url.path in {'/', '/app.js', '/style.css'}:
@@ -272,6 +319,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
+            if route == ['api', 'assets']:
+                return self.reply(201 if post else 200, app.assets.create(body) if post else app.assets.listing())
+            if len(route) == 3 and route[:2] == ['api', 'assets'] and not post:
+                return self.reply(200, app.assets.describe(app.assets.read(route[2]), details=True))
+            if len(route) == 4 and route[:2] == ['api', 'assets'] and post:
+                if route[3] == 'complete':
+                    return self.reply(200, app.assets.complete(route[2]))
+                if route[3] == 'cancel':
+                    return self.reply(200, app.assets.cancel(route[2]))
             if route == ['api', 'gpus'] and not post:
                 return self.reply(200, app.memory_monitor.devices())
             if route == ['api', 'gpu-memory'] and not post:
@@ -304,6 +360,10 @@ class Handler(BaseHTTPRequestHandler):
             raise APIError(404, '接口不存在')
         except APIError as exc:
             self.reply(exc.status, {'error': exc.message})
+        except AssetError as exc:
+            self.reply(exc.status, {'error': str(exc)})
+        except RuntimeError as exc:
+            self.reply(409, {'error': '文件正在处理，请稍后重试' if 'lock_busy' in str(exc) else str(exc)})
         except (ValueError, KeyError, TypeError) as exc:
             self.reply(400, {'error': str(exc)})
         except (OSError, subprocess.SubprocessError) as exc:
