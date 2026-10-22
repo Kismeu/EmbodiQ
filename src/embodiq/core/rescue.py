@@ -11,15 +11,27 @@ Searching t over the quantized run's query boundaries gives
 * ``recoverable_to_end``      -- it succeeds even from the last query: the
   quantized policy never made an unrecoverable error, it ran out of time
   (dithering, re-grasping);
-* ``critical_point``          -- the latest rescuable boundary t* and the next,
-  unrecoverable one t*': quantization committed the decisive error within
-  [t*, t*').
+* ``critical_point``          -- the point of no return: the latest rescuable
+  boundary t* and the next one t*', from which no later takeover succeeds.
+  Quantization committed the decisive error within [t*, t*').
+
+Rescuability is NOT monotone in t. On a real LIBERO episode (VLA-Adapter RTN,
+libero_goal task 0) takeovers succeeded at 0-32, failed at 40-56, succeeded
+again at 64-88 and failed from 96 on: some intermediate states are hard for
+the reference itself without the task being lost. Bisection, which assumes
+monotonicity, returned 32/40 there. So the search runs backward from the end
+for the latest rescuable boundary, and earlier failing takeovers are reported
+separately as ``transient`` windows -- diagnostic, not the verdict.
+
+``mode="backward"`` samples every ``stride``-th boundary from the end, refines
+below the first failing sample above the latest rescuable one, and also tests
+the coarse samples below t* so transient windows show up at that resolution. A
+rescuable window narrower than the stride above t* can be missed.
+``mode="scan"`` tests every ``stride``-th boundary (stride 1: all) and is
+exhaustive at stride 1.
 
 Takeover happens only at query boundaries, where the quantized policy also
 re-planned, so the reference never inherits half of someone else's chunk.
-
-Bisection assumes rescuability is monotone in t (earlier is never harder).
-That is plausible, not guaranteed; ``mode="scan"`` measures it.
 
 numpy-only, like the rest of core: env, policies and torch are passed in.
 """
@@ -57,11 +69,29 @@ def query_boundaries(trace: dict) -> list[int]:
     return sorted({t0 + int(t) for t in np.asarray(trace["query_t"]).ravel()})
 
 
-def search(run: Callable[[int], bool], boundaries: list[int], *, mode: str = "bisect",
-           stride: int = 1) -> dict:
-    """Locate the critical point given ``run(t) -> rescued?``. Pure; ``run`` is memoized."""
-    if mode not in ("bisect", "scan"):
-        raise ValueError("mode must be bisect or scan")
+def _windows(tried: dict[int, bool], below: int) -> list[list[int]]:
+    """Maximal runs of consecutive tested failures before ``below``, as [first, last] steps."""
+    out: list[list[int]] = []
+    for t in sorted(t for t in tried if t < below):
+        if not tried[t]:
+            if out and out[-1][2]:
+                out[-1][1] = t
+            else:
+                out.append([t, t, True])
+        elif out:
+            out[-1][2] = False
+    return [[a, b] for a, b, _ in out]
+
+
+def search(run: Callable[[int], bool], boundaries: list[int], *, mode: str = "backward",
+           stride: Optional[int] = None) -> dict:
+    """Locate the point of no return given ``run(t) -> rescued?``. Pure; ``run`` is memoized.
+
+    ``stride`` defaults to 4 for backward and 1 (exhaustive) for scan.
+    """
+    if mode not in ("backward", "scan"):
+        raise ValueError("mode must be backward or scan")
+    stride = max(1, stride if stride is not None else (4 if mode == "backward" else 1))
     if not boundaries:
         raise ValueError("no query boundaries")
     tried: dict[int, bool] = {}
@@ -78,22 +108,38 @@ def search(run: Callable[[int], bool], boundaries: list[int], *, mode: str = "bi
         out["category"] = "recoverable_to_end"
     else:
         out["category"] = "critical_point"
-        if mode == "bisect":
-            lo, hi = 0, len(boundaries) - 1  # invariant: ok(lo), not ok(hi)
-            while hi - lo > 1:
-                mid = (lo + hi) // 2
-                if ok(boundaries[mid]):
-                    lo = mid
-                else:
-                    hi = mid
+        last = len(boundaries) - 1
+        if mode == "backward":
+            # coarse, from the end: first sample (going back) that is rescuable
+            samples = list(range(last, -1, -stride))
+            if samples[-1] != 0:
+                samples.append(0)
+            hi = last
+            for i in samples:
+                if ok(boundaries[i]):
+                    lo = i
+                    break
+                hi = i
+            # refine: latest rescuable strictly below the failing sample hi
+            for i in range(hi - 1, lo, -1):
+                if ok(boundaries[i]):
+                    lo = i
+                    break
+            # the coarse samples below t* too: a few takeovers that expose transient
+            # windows (at coarse resolution) and make monotonic_on_tested meaningful
+            for i in samples:
+                if i < lo:
+                    ok(boundaries[i])
+            hi = lo + 1  # tested and failing: either refined above, or the coarse sample
         else:
-            idx = sorted(set(range(0, len(boundaries), max(1, stride))) | {len(boundaries) - 1})
-            results = [ok(boundaries[i]) for i in idx]
-            first_lost = next(k for k, r in enumerate(results) if not r)
-            lo, hi = idx[first_lost - 1], idx[first_lost]
-            # monotone iff nothing after the first loss is rescuable again
-            out["monotonic"] = not any(results[first_lost:])
+            for i in sorted(set(range(0, last + 1, stride)) | {last}):
+                ok(boundaries[i])
+            lo = max(i for i, t in enumerate(boundaries) if tried.get(t))
+            hi = min(i for i, t in enumerate(boundaries) if i > lo and t in tried)
         out["t_star"], out["t_lost"] = boundaries[lo], boundaries[hi]
+        out["transient"] = _windows(tried, boundaries[lo])
+        out["first_loss"] = out["transient"][0][0] if out["transient"] else out["t_lost"]
+        out["monotonic_on_tested"] = not out["transient"]
     out["tried"] = [{"t": t, "rescued": r} for t, r in sorted(tried.items())]
     return out
 
@@ -208,6 +254,8 @@ def summarize(rows: list[dict]) -> dict:
             "gripper_flip_rate": (sum(flips) / len(flips)) if flips else None,
             "action_mean_abs_err_median": float(np.median(errs)) if errs else None,
             "takeovers_per_episode": float(np.mean([len(r["tried"]) for r in sel])) if sel else None,
+            # episodes whose reference also failed from some state before t*
+            "with_transient_window": sum(bool(r.get("transient")) for r in crit),
         }
     return out
 

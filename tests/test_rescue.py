@@ -80,9 +80,10 @@ def test_critical_point_brackets_the_breaking_action(tmp_path):
     out = rescue(trace, Scripted(lambda t: 0.0))
     assert out["category"] == "critical_point"
     assert (out["t_star"], out["t_lost"]) == (40, 48)  # boundaries are multiples of 8
-    assert len(out["tried"]) <= 6  # 0, last, then bisection over 10 boundaries
+    assert out["transient"] == [] and out["monotonic_on_tested"]
+    assert len(out["tried"]) <= 7  # last, coarse 40, refine 64/56/48, coarse below: 8, 0
     scan = rescue(trace, Scripted(lambda t: 0.0), mode="scan")
-    assert (scan["t_star"], scan["t_lost"]) == (40, 48) and scan["monotonic"]
+    assert (scan["t_star"], scan["t_lost"]) == (40, 48) and scan["monotonic_on_tested"]
 
 
 def test_categories(tmp_path):
@@ -101,12 +102,37 @@ def test_takeover_keeps_the_original_budget(tmp_path):
     assert tk.status == "timeout" and tk.env_steps == 80 and tk.first_executed == 8
 
 
-def test_bisect_on_non_monotone_outcomes_still_brackets_a_loss():
+# The outcome pattern measured on a real LIBERO episode (VLA-Adapter RTN, libero_goal task 0):
+# rescuable 0-32, not 40-56, rescuable again 64-88, never from 96 on.
+REAL = {t: (t <= 32 or 64 <= t <= 88) for t in range(0, 400, 8)}
+
+
+def test_backward_search_finds_the_point_of_no_return_not_the_first_loss():
+    boundaries = sorted(REAL)
+    out = search(lambda t: REAL[t], boundaries)
+    assert (out["t_star"], out["t_lost"]) == (88, 96)
+    # coarse samples below t* hit 40, inside the transient window
+    assert out["first_loss"] == 40 and not out["monotonic_on_tested"]
+    assert out["transient"] == [[40, 40]]
+    assert len(out["tried"]) <= 16  # vs 50 for an exhaustive scan
+    scan = search(lambda t: REAL[t], boundaries, mode="scan")
+    assert (scan["t_star"], scan["t_lost"]) == (88, 96)
+    assert scan["transient"] == [[40, 56]] and len(scan["tried"]) == 50
+
+
+def test_backward_search_on_other_shapes():
     outcome = {0: True, 8: True, 16: False, 24: True, 32: False}
     out = search(lambda t: outcome[t], [0, 8, 16, 24, 32])
-    assert outcome[out["t_star"]] and not outcome[out["t_lost"]]
+    # 16 lies between coarse samples (32, 0) and is not probed by backward; scan sees it
+    assert (out["t_star"], out["t_lost"], out["transient"]) == (24, 32, [])
     scan = search(lambda t: outcome[t], [0, 8, 16, 24, 32], mode="scan")
-    assert scan["monotonic"] is False and (scan["t_star"], scan["t_lost"]) == (8, 16)
+    assert (scan["t_star"], scan["transient"], scan["monotonic_on_tested"]) == (24, [[16, 16]], False)
+    # coarse stride larger than the episode still refines to the exact boundary
+    late = {t: t <= 56 for t in range(0, 80, 8)}
+    out = search(lambda t: late[t], sorted(late), stride=100)
+    assert (out["t_star"], out["t_lost"]) == (56, 64)
+    with pytest.raises(ValueError):
+        search(lambda t: True, [0, 8], mode="bisect")
 
 
 def test_phase_and_diagnosis(tmp_path):

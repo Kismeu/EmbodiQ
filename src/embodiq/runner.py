@@ -199,7 +199,7 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
     return cmd, env
 
 
-def rescue_command(job: dict, *, rollout: Path, gpu: int, mode: str = "bisect", stride: int = 1,
+def rescue_command(job: dict, *, rollout: Path, gpu: int, mode: str = "backward", stride: int | None = None,
                    tasks: str = "", record_branch: bool = False) -> tuple[list[str], dict]:
     """Differential rescue over one quantized rollout, in the job's own environment.
 
@@ -210,7 +210,7 @@ def rescue_command(job: dict, *, rollout: Path, gpu: int, mode: str = "bisect", 
     ckpt = _resolve_checkpoint(job)
     cmd = [_python_for_job(job), "-m", "embodiq.entry.rescue", "--rollout", str(rollout),
            "--suite", job["suite"], "--model", job["model"], "--repo-root", str(job["repo_root"]),
-           "--mode", mode, "--stride", str(stride), "--gpu", "0"]
+           "--mode", mode, "--gpu", "0"] + (["--stride", str(stride)] if stride else [])
     if ckpt is not None:
         cmd += ["--checkpoint", str(ckpt)]
     if job.get("dataset_stats"):

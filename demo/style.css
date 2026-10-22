@@ -394,6 +394,7 @@ td.good{color:var(--good)}td.bad{color:var(--bad)}
 .episode-error{white-space:pre-wrap;font-family:var(--mono);font-size:12px;background:var(--bad-soft);color:var(--bad);padding:10px;border-radius:var(--radius-sm)}
 @media(max-width:680px){.episode-tools label,.episode-tools label:first-child{width:100%}}
 .viz-critical{fill:var(--bad-soft)}
+.viz-transient{fill:var(--warn-soft)}
 .viz-rescue-ok{stroke:var(--good);stroke-width:1.5}
 .viz-rescue-lost{stroke:var(--bad);stroke-width:1.5}
 .episode-rescue{background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;font-size:13px;color:var(--ink-2);margin:4px 0 12px}

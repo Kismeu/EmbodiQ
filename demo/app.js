@@ -800,7 +800,8 @@ function renderEpisodeCharts(){
     svg.append(svgNode('line',{x1:pad.l,y1:H-pad.b,x2:W-pad.r,y2:H-pad.b,class:'viz-axis'}));
     const rescue=main.rescue;
     if(rescue?.t_star!=null){
-      svg.append(svgNode('rect',{x:x(rescue.t_star),y:pad.t,width:Math.max(2,x(rescue.t_lost)-x(rescue.t_star)),height:H-pad.t-pad.b,class:'viz-critical'}));
+      for(const [a,b] of rescue.transient||[])svg.append(svgNode('rect',{x:x(a),y:pad.t,width:Math.max(4,x(b)-x(a)),height:H-pad.t-pad.b,class:'viz-transient'}));
+      svg.append(svgNode('rect',{x:x(rescue.t_star),y:pad.t,width:Math.max(6,x(rescue.t_lost)-x(rescue.t_star)),height:H-pad.t-pad.b,class:'viz-critical'}));
       for(const [t,cls] of [[rescue.t_star,'viz-rescue-ok'],[rescue.t_lost,'viz-rescue-lost']])svg.append(svgNode('line',{x1:x(t),y1:pad.t,x2:x(t),y2:H-pad.b,class:cls}));
     }
     if(d===6)for(const f of main.gripper_flips)svg.append(svgNode('line',{x1:x(f),y1:pad.t,x2:x(f),y2:H-pad.b,class:'viz-flip'}));
@@ -823,12 +824,14 @@ function renderRescue(rescue,steps){
   let text;
   if(rescue.category==='critical_point'){
     const mae=rescue.action_vs_reference?.mean_abs_err;
-    text=`原始精度在第 ${rescue.t_star} 步接管仍能完成任务，从第 ${rescue.t_lost} 步起无法挽回（共 ${steps} 步；阴影区间即关键失败点）。当时处于“${phaseNames[rescue.phase]||rescue.phase}”阶段`
-      +(rescue.gripper_flip?'，两模型夹爪方向不一致':'')+(finite(mae)?`，动作平均误差 ${metric(mae,4)}`:'')+'。';
+    const windows=(rescue.transient||[]).map(([a,b])=>a===b?`第 ${a} 步`:`第 ${a}–${b} 步`).join('、');
+    text=`原始精度最晚在第 ${rescue.t_star} 步接管仍能完成任务，从第 ${rescue.t_lost} 步起无论何时接管都无法挽回（共 ${steps} 步；红色阴影即不可逆点）。当时处于“${phaseNames[rescue.phase]||rescue.phase}”阶段`
+      +(rescue.gripper_flip?'，两模型夹爪方向不一致':'')+(finite(mae)?`，动作平均误差 ${metric(mae,4)}`:'')+'。'
+      +(windows?` 此前${windows}接管也会失败，但之后仍可挽回（黄色阴影，暂时不可挽回区间）。`:'');
   }else if(rescue.category==='recoverable_to_end')text='原始精度在任一查询点接管都能完成任务：量化模型没有犯下不可挽回的错误，而是没能在时限内完成。';
   else text='原始精度从第 0 步开始也无法完成，此失败不归因于量化。';
   el.append(node('span',' '+text));
-  el.append(node('span',` 共接管 ${rescue.tried.length} 次（${rescue.mode==='scan'?'逐点扫描':'二分搜索'}）。`,'muted'));
+  el.append(node('span',` 共接管 ${rescue.tried.length} 次（${rescue.mode==='scan'?'逐点扫描':'自后向前搜索'}）。`,'muted'));
 }
 function moveEpisodeCursor(seconds){
   if(!episodeView)return;const t=Math.round(seconds*episodeView.fps);

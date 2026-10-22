@@ -2,7 +2,7 @@
 
     python -m embodiq.entry.rescue --rollout <quantized evaluator --out dir> \
         --suite libero_goal --model vla_adapter --repo-root ... --checkpoint ... \
-        [--tasks 0,3] [--mode bisect|scan --stride 1] [--record-branch]
+        [--tasks 0,3] [--mode backward|scan --stride 4] [--record-branch]
 
 Loads only the reference (FP16) policy: the quantized actions come from the
 recorded traces. Writes ``<rollout>/rescue/<suite>/task<T>_ep<E>.json`` and
@@ -65,8 +65,9 @@ def main(argv=None) -> int:
     ap.add_argument("--fastwam-mode", default="first_frame", choices=("first_frame", "idm"))
     ap.add_argument("--tasks", default="", help="comma-separated task ids; default all")
     ap.add_argument("--episodes", default="", help="comma-separated episode ids; default all failed")
-    ap.add_argument("--mode", default="bisect", choices=("bisect", "scan"))
-    ap.add_argument("--stride", type=int, default=1, help="scan: test every k-th boundary")
+    ap.add_argument("--mode", default="backward", choices=("backward", "scan"))
+    ap.add_argument("--stride", type=int, default=None,
+                    help="boundaries between samples (default: 4 for backward, 1 for scan)")
     ap.add_argument("--record-branch", action="store_true",
                     help="record the reference policy's takeover at t* (video + exact trace)")
     ap.add_argument("--gpu", type=int, default=0, help="for the record only; select with CUDA_VISIBLE_DEVICES")
@@ -168,7 +169,9 @@ def main(argv=None) -> int:
             os.replace(tmp, out)
             results.append(row)
             print(f"[rescue] {args.suite} task {task_id} ep {ep_idx}: {found['category']}"
-                  + (f", t*={t_star}, lost by {found['t_lost']} of {ep['env_steps']}" if t_star is not None else "")
+                  + (f", t*={t_star}, lost by {found['t_lost']} of {ep['env_steps']}"
+                     + (f", transient {found['transient']}" if found['transient'] else "")
+                     if t_star is not None else "")
                   + f" ({len(runs)} takeovers, {row['seconds']} s)", flush=True)
     finally:
         for env in envs.values():

@@ -290,7 +290,7 @@ class Workbench:
         flips = [int(i) for i in np.nonzero(np.diff(gripper))[0] + 1] if len(actions) > 1 else []
         if rescue is not None:
             diagnosis = rescue.get('diagnosis') or {}
-            rescue = {**{k: rescue.get(k) for k in ('category', 't_star', 't_lost', 'mode', 'tried')},
+            rescue = {**{k: rescue.get(k) for k in ('category', 't_star', 't_lost', 'mode', 'tried', 'transient')},
                       'phase': diagnosis.get('phase'), 'gripper_flip': diagnosis.get('gripper_flip'),
                       'action_vs_reference': diagnosis.get('action_vs_reference'),
                       'has_branch_video': bool((rescue.get('branch') or {}).get('video'))}
