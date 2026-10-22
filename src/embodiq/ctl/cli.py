@@ -51,6 +51,18 @@ def _parser() -> argparse.ArgumentParser:
     resume_run.add_argument('path')
     resume_run.add_argument('--gpu', type=int, default=0)
     resume_run.add_argument('--wait-seconds', type=float, default=0)
+    rescue = sub.add_parser('rescue', help='差分测试：在量化失败回合中由原始精度接管，定位关键失败点')
+    rescue.add_argument('path', help='一键评测运行目录（需开启诊断录制）')
+    rescue.add_argument('--model', required=True, choices=('openvla', 'vla_adapter', 'fastwam'))
+    rescue.add_argument('--method', default='rtn', choices=('rtn', 'awq', 'hsa'))
+    rescue.add_argument('--suite', required=True)
+    rescue.add_argument('--gpu', type=int, default=0)
+    rescue.add_argument('--tasks', default='', help='逗号分隔的任务编号，默认全部')
+    rescue.add_argument('--mode', default='bisect', choices=('bisect', 'scan'))
+    rescue.add_argument('--stride', type=int, default=1)
+    rescue.add_argument('--record-branch', action='store_true', help='录制关键点处原始精度接管的分支')
+    rescue.add_argument('--allow-shared-gpu', action='store_true', help='显卡上有其他进程时仍然运行')
+    rescue.add_argument('--dry-run', action='store_true')
 
     doctor = sub.add_parser("doctor", help="运行模型环境预检")
     doctor.add_argument("--family", required=True,
@@ -124,6 +136,30 @@ def main(argv: list[str] | None = None) -> int:
         from embodiq.web.server import serve
         serve(args.config, args.runs_root, args.port)
         return 0
+    if args.command == 'rescue':
+        import subprocess
+        from pathlib import Path
+        from embodiq.pipeline import gpu_processes, read
+        from embodiq.runner import rescue_command
+        root = Path(args.path)
+        plan = read(root / 'plan.json')
+        job = next((j for j in plan['jobs'] if (j['model'], j['quant'], j['suite']) == (args.model, args.method, args.suite)), None)
+        if job is None:
+            raise ValueError(f'run has no {args.model}/{args.method}/{args.suite} rollout')
+        if plan['config'].get('record', 'off') == 'off':
+            raise ValueError('run was not recorded; launch with --record failures to enable rescue')
+        cmd, env = rescue_command(job, rollout=root / 'results' / args.method / args.model / args.suite,
+                                  gpu=args.gpu, mode=args.mode, stride=args.stride, tasks=args.tasks,
+                                  record_branch=args.record_branch)
+        if args.dry_run:
+            print(json.dumps({'command': cmd}, ensure_ascii=False, indent=2))
+            return 0
+        others = gpu_processes(args.gpu)
+        if others and not args.allow_shared_gpu:
+            print(f'GPU {args.gpu} is used by {len(others)} other process(es); choose an idle GPU '
+                  f'or pass --allow-shared-gpu', file=sys.stderr)
+            return 2
+        return subprocess.run(cmd, env=env, check=False).returncode
     if args.command in {'capabilities', 'launch', 'resume-run'}:
         from embodiq.pipeline import (capabilities, prepare_config, create_pipeline, execute_pipeline)
         if args.command == 'capabilities':

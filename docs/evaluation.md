@@ -50,6 +50,25 @@
 
 `python tools/replay_episode.py <轨迹.npz> --suite <集合> --task <T>` 从回合起点重跑稳定期和记录的动作，不加载模型，逐步核对仿真状态；在 LIBERO 上可逐位复现。`--from-step t` 精确到达第 t 步。直接恢复中途的仿真状态并不等价，因为它不包含机械臂控制器的内部目标。录制在闭环中进行，会增加回合总时长，但不影响资源专测给出的耗时与显存。
 
+## 差分测试：定位量化的关键失败点
+
+对量化模型失败、且有录制的回合，在第 t 步精确恢复状态，交由同一权重的原始精度模型接管剩余步数（总预算与原回合一致），看它能否完成任务。接管只发生在量化模型的查询边界。对 t 二分得到三类结论：
+
+| 结论 | 含义 |
+| :--- | :--- |
+| 存在关键失败点 | 第 t\* 步接管仍可完成，第 t\*′ 步起无法挽回：决定性错误发生在 [t\*, t\*′) |
+| 始终可挽回（拖延型） | 任一查询点接管都能完成：量化模型没犯不可挽回的错，只是超时 |
+| 非量化引入 | 原始精度从第 0 步开始也无法完成 |
+
+同时记录关键点处两模型的动作差异、夹爪方向是否一致，以及所处阶段（接近目标 / 夹持搬运 / 松开之后）。
+
+```bash
+embodiq launch configs/stage_fp16_rtn.json --models vla_adapter --suites libero_goal --record failures
+embodiq rescue results/platform/<运行编号> --model vla_adapter --method rtn --suite libero_goal --gpu 0 [--record-branch]
+```
+
+结果写入量化回合目录下的 `rescue/<集合>/task<T>_ep<E>.json` 与 `rescue/summary_<集合>.json`，并显示在 Web “回合回看”中。只加载原始精度一个模型，量化动作取自录制。二分假设“越早接管越容易挽回”，可用 `--mode scan` 逐点检验；`--record-branch` 录下关键点处的接管分支，可单独精确回放。
+
 ## 展示结果
 
 以下为交互演示所用的已完成评测结果。原始精度采用 BF16；RTN 使用 4 位权重、每组 128 个权重。FastWAM 使用首帧模式。

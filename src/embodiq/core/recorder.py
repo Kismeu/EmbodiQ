@@ -103,7 +103,11 @@ class EpisodeRecorder:
     # -- per-episode hooks (called by core.rollout.run_episode) -------------
     def begin(self, env: Any, *, suite: str, task_id: int, episode_idx: int,
               initial_state: Any = None, settle_steps: int = 0, dummy_action: Any = None,
-              seed: Optional[int] = None) -> None:
+              seed: Optional[int] = None, prefix_actions: Any = None,
+              stem: Optional[Path] = None, meta: Optional[dict] = None) -> None:
+        """``prefix_actions``: for a branch that starts mid-episode (core.rescue),
+        the parent's executed actions before the branch point, so the trace
+        alone replays exactly. ``stem``/``meta`` place and label such a branch."""
         self._env = env
         self.start = {} if initial_state is None else {
             "initial_state": np.asarray(initial_state, dtype=np.float64),
@@ -112,8 +116,11 @@ class EpisodeRecorder:
             # -1: the env was not reseeded per episode, so replay keeps its construction seed
             "seed": np.int64(-1 if seed is None else seed),
         }
+        if prefix_actions is not None:
+            self.start["prefix_actions"] = np.asarray(prefix_actions, dtype=np.float32).reshape(-1, 7)
+        self.meta = meta or {}
         self.suite, self.task_id, self.episode_idx = suite, task_id, episode_idx
-        self.stem = self._stem(suite, task_id, episode_idx)
+        self.stem = stem or self._stem(suite, task_id, episode_idx)
         (self.root / self.stem).parent.mkdir(parents=True, exist_ok=True)
         self._tmp_video = self.root / self.stem.parent / f".{self.stem.name}.{os.getpid()}.mp4"
         self._writer = None
@@ -185,7 +192,7 @@ class EpisodeRecorder:
             np.savez_compressed(f, **arrays)
         os.replace(tmp, trace)
         out.update(trace=str(self.stem.with_suffix(".npz")), trace_sha256=_sha256(trace),
-                   status=rec.status.value, env_steps=rec.env_steps)
+                   status=rec.status.value, env_steps=rec.env_steps, **self.meta)
         return out
 
     def abort(self) -> None:
@@ -198,3 +205,46 @@ class EpisodeRecorder:
         tmp = getattr(self, "_tmp_video", None)
         if tmp is not None:
             tmp.unlink(missing_ok=True)
+
+
+def trace_actions(trace: dict) -> np.ndarray:
+    """Every executed action from the episode start: a branch's prefix, then its own."""
+    own = np.asarray(trace["actions"], dtype=np.float32).reshape(-1, 7)
+    prefix = trace.get("prefix_actions")
+    return own if prefix is None else np.concatenate([np.asarray(prefix).reshape(-1, 7), own])
+
+
+def trace_t0(trace: dict) -> int:
+    """Absolute step at which a trace's own actions (and sim_states) begin."""
+    prefix = trace.get("prefix_actions")
+    return 0 if prefix is None else int(np.asarray(prefix).reshape(-1, 7).shape[0])
+
+
+def restore(env: Any, trace: dict, step: int = 0, *, seed: int = 0, on_step=None):
+    """Bring ``env`` to the state after ``step`` executed actions; returns (obs, exact).
+
+    Exact when the trace carries its start (embodiq/episode_trace/2): the settle
+    phase and the recorded actions are re-executed, which reproduces a LIBERO
+    episode bit-exactly. Older traces only allow restoring the recorded MuJoCo
+    state, which omits the OSC controller goal and drifts from there.
+    ``on_step(t, obs)`` runs after settling (t=0) and after each re-executed action.
+    """
+    exact = "initial_state" in trace
+    recorded_seed = int(trace["seed"]) if exact else -1
+    env.seed(recorded_seed if recorded_seed >= 0 else seed)
+    env.reset()
+    if not exact:
+        return env.set_init_state(trace["sim_states"][step]), False
+    obs = env.set_init_state(trace["initial_state"])
+    for _ in range(int(trace["settle_steps"])):
+        obs, _r, _d, _i = env.step(np.asarray(trace["settle_action"]).tolist())
+    if on_step is not None:
+        on_step(0, obs)
+    actions = trace_actions(trace)
+    if step > len(actions):
+        raise ValueError(f"step {step} beyond the {len(actions)} recorded actions")
+    for t in range(step):
+        obs, _r, _d, _i = env.step(actions[t].tolist())
+        if on_step is not None:
+            on_step(t + 1, obs)
+    return obs, True

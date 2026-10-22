@@ -122,6 +122,36 @@ def _versions() -> dict:
     return out
 
 
+def policy_class(model: str, repo: Path):
+    """Put the model's source checkout on the path and import its Policy class.
+
+    Both Prismatic repositories export experiments/prismatic. A worker may load
+    only one repository, and must reject already-imported conflicting modules.
+    """
+    for name in ("experiments", "prismatic"):
+        module = sys.modules.get(name)
+        paths = list(getattr(module, "__path__", [])) if module else []
+        if paths and any(not Path(p).resolve().is_relative_to(repo.resolve()) for p in paths):
+            raise ValueError(f"{name} already imported from another repo; start a fresh worker")
+    sys.path.insert(0, str(repo.resolve()))
+    if model == "openvla":
+        from embodiq.backends.openvla.policy import OpenVLAPolicy
+        return OpenVLAPolicy
+    if model == "fastwam":
+        from embodiq.backends.fastwam.policy import FastWAMPolicy
+        return FastWAMPolicy
+    from embodiq.backends.adapter.policy import VLAAdapterPolicy
+    return VLAAdapterPolicy
+
+
+def env_factory(model: str):
+    if model == "fastwam":
+        from embodiq.backends.fastwam.env import FastWAMEnvFactory
+        return FastWAMEnvFactory()
+    from embodiq.backends.prismatic_env import PrismaticEnvFactory
+    return PrismaticEnvFactory()
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", choices=("vla_adapter", "openvla", "fastwam"), default="vla_adapter")
@@ -171,26 +201,16 @@ def main(argv: list[str] | None = None) -> int:
     repo = args.repo_root or EMB_ROOT / {"openvla": "OpenVLA", "vla_adapter": "VLA-Adapter", "fastwam": "FastWAM"}[args.model]
     if not repo.is_dir():
         ap.error(f"model source directory does not exist: {repo}")
-    # Both repositories export experiments/prismatic. A worker may load only
-    # one repository, and must reject already-imported conflicting modules.
-    for name in ("experiments", "prismatic"):
-        module = sys.modules.get(name)
-        paths = list(getattr(module, "__path__", [])) if module else []
-        if paths and any(not Path(p).resolve().is_relative_to(repo.resolve()) for p in paths):
-            ap.error(f"{name} already imported from another repo; start a fresh worker")
-    sys.path.insert(0, str(repo.resolve()))
-    if args.model == "openvla":
-        from embodiq.backends.openvla.policy import OpenVLAPolicy as PolicyClass
-    elif args.model == "fastwam":
+    if args.model == "fastwam":
         if args.quant in ("rtn-llm", "rtn-all"):
             ap.error("rtn-llm/rtn-all are Prismatic-scope presets; FastWAM uses "
                      "--quant rtn with its own video_dit/action_dit range")
         if args.dataset_stats is None or not args.dataset_stats.is_file():
             ap.error("FastWAM requires an existing --dataset-stats JSON")
-        from embodiq.backends.fastwam.policy import FastWAMPolicy as PolicyClass
-    else:
-        from embodiq.backends.adapter.policy import VLAAdapterPolicy as PolicyClass
-    from embodiq.backends.prismatic_env import PrismaticEnvFactory
+    try:
+        PolicyClass = policy_class(args.model, repo)
+    except ValueError as exc:
+        ap.error(str(exc))
     from embodiq.core.protocol import PROTOCOLS
     from embodiq.core.recorder import EpisodeRecorder
     from embodiq.core.result import TaskResult
@@ -269,11 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         source_hash.update(str(path.relative_to(PKG_ROOT)).encode())
         source_hash.update(path.read_bytes())
 
-    if args.model == "fastwam":
-        from embodiq.backends.fastwam.env import FastWAMEnvFactory
-        factory = FastWAMEnvFactory()
-    else:
-        factory = PrismaticEnvFactory()
+    factory = env_factory(args.model)
     task_ids = ([int(t) for t in args.tasks.split(",") if t != ""]
                 or list(range(factory.n_tasks(args.suite))))
     args.out.mkdir(parents=True, exist_ok=True)

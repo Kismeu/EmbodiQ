@@ -145,23 +145,11 @@ def _run_episode(
     )
 
     def fail(status: EpisodeStatus, exc: BaseException) -> EpisodeRecord:
-        rec.status = status
-        rec.error = {
-            "type": type(exc).__name__,
-            "msg": str(exc)[:512],
-            "traceback": "".join(traceback.format_exception(exc))[-4096:],
-        }
-        return rec
+        return _fail(rec, status, exc)
 
     try:
         if protocol.reseed_each_episode:
-            import random
-            random.seed(seed)
-            np.random.seed(seed)
-            import torch
-            torch.manual_seed(seed)
-            if torch.cuda.is_available():
-                torch.cuda.manual_seed_all(seed)
+            reseed(seed)
             env.seed(seed)
         env.reset()
         obs = env.set_init_state(initial_state)
@@ -187,9 +175,35 @@ def _run_episode(
         _reraise_fatal(exc)
         return fail(EpisodeStatus.ENV_ERROR, exc)
 
+    return continue_episode(env, policy, obs, rec, t0=0, max_steps=max_steps, replan=replan,
+                            task_description=task_description, accumulator=accumulator,
+                            obs_sink=obs_sink, frame_sink=frame_sink, recorder=recorder)
+
+
+def continue_episode(
+    env: Any,
+    policy: Policy,
+    obs: dict,
+    rec: EpisodeRecord,
+    *,
+    t0: int,
+    max_steps: int,
+    replan: int,
+    task_description: str,
+    accumulator: Optional[LatencyAccumulator] = None,
+    obs_sink: Optional[Callable[[Observation], None]] = None,
+    frame_sink: Optional[Callable[[np.ndarray], None]] = None,
+    recorder: Any = None,
+) -> EpisodeRecord:
+    """The closed loop from an already-settled state at step ``t0``.
+
+    ``max_steps`` is the episode's total budget, so a policy taking over at
+    ``t0`` (core.rescue) gets exactly the steps the original episode had left.
+    ``rec.env_steps`` is the absolute step at which the episode ended.
+    """
     pending: list[np.ndarray] = []
     env_time = 0.0
-    t = 0
+    t = t0
     if recorder is not None:
         recorder.observe(obs, proprio_of(obs))
     while t < max_steps:
@@ -202,7 +216,7 @@ def _run_episode(
             except BaseException as exc:  # noqa: BLE001
                 _reraise_fatal(exc)
                 rec.env_steps, rec.env_step_s_total = t, env_time
-                return fail(EpisodeStatus.POLICY_ERROR, exc)
+                return _fail(rec, EpisodeStatus.POLICY_ERROR, exc)
 
             n = min(chunk.num_valid, replan, chunk.actions.shape[0])
             pending = [chunk.actions[i] for i in range(n)]
@@ -217,13 +231,13 @@ def _run_episode(
         if recorder is not None:
             recorder.on_action(action)
         try:
-            t0 = time.perf_counter()
+            start = time.perf_counter()
             obs, _reward, done, _info = env.step(action.tolist())
-            env_time += time.perf_counter() - t0
+            env_time += time.perf_counter() - start
         except BaseException as exc:  # noqa: BLE001
             _reraise_fatal(exc)
             rec.env_steps, rec.env_step_s_total = t, env_time
-            return fail(EpisodeStatus.ENV_ERROR, exc)
+            return _fail(rec, EpisodeStatus.ENV_ERROR, exc)
 
         t += 1
         # Recording sits inside the step loop but outside env_time: it is
@@ -239,7 +253,28 @@ def _run_episode(
     rec.env_steps = t
     rec.env_step_s_total = env_time
     if accumulator is not None:
-        accumulator.add_env_steps(t, env_time)
+        accumulator.add_env_steps(t - t0, env_time)
+    return rec
+
+
+def reseed(seed: int) -> None:
+    """Python, NumPy, torch and CUDA RNGs, as unified.v2+ do before every episode."""
+    import random
+    random.seed(seed)
+    np.random.seed(seed)
+    import torch
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+
+
+def _fail(rec: EpisodeRecord, status: EpisodeStatus, exc: BaseException) -> EpisodeRecord:
+    rec.status = status
+    rec.error = {
+        "type": type(exc).__name__,
+        "msg": str(exc)[:512],
+        "traceback": "".join(traceback.format_exception(exc))[-4096:],
+    }
     return rec
 
 

@@ -23,7 +23,7 @@ from embodiq.web.assets import AssetError, AssetStore, CHUNK_BYTES
 STATIC = Path(__file__).parent / 'static'
 ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv; charset=utf-8',
              'tradeoffs.png': 'image/png', 'tradeoffs.svg': 'image/svg+xml'}
-RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}\.(mp4|npz)')
+RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
 
@@ -241,7 +241,18 @@ class Workbench:
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
                 'n': len(rows), 'episodes': rows}
 
-    def _recording(self, run_id, model, method, suite, task, ep, kind):
+    @staticmethod
+    def _rescue_for(base, suite, task, ep, recording):
+        """The differential-rescue result for this episode; None if absent or made from another trace."""
+        path = base / 'rescue' / suite / f'task{task}_ep{ep}.json'
+        if not recording or path.is_symlink() or not path.is_file():
+            return None
+        rescue = p.read(path)
+        if rescue.get('source', {}).get('trace_sha256') != recording.get('trace_sha256'):
+            return None
+        return rescue
+
+    def _recording(self, run_id, model, method, suite, task, ep, kind, *, takeover=False):
         root = self.path(run_id)
         job = self._job(root, model, method, suite)
         base = rollout_root(root, job)
@@ -253,6 +264,9 @@ class Workbench:
         if entry is None:
             raise APIError(404, '找不到该回合')
         recording = (entry.get('aux') or {}).get('recording')
+        rescue = self._rescue_for(base, suite, task, ep, recording)
+        if takeover:
+            recording = rescue and rescue.get('branch')
         rel = recording and recording.get(kind)
         if not rel:
             raise APIError(404, '该回合没有录制')
@@ -263,10 +277,10 @@ class Workbench:
             raise APIError(404, '录制文件不存在')
         if p.digest(target) != recording.get(f'{kind}_sha256'):
             raise APIError(409, '录制文件已变更')
-        return d, entry, recording, target
+        return d, entry, recording, target, rescue
 
     def episode(self, run_id, model, method, suite, task, ep):
-        d, entry, recording, trace = self._recording(run_id, model, method, suite, task, ep, 'trace')
+        d, entry, recording, trace, rescue = self._recording(run_id, model, method, suite, task, ep, 'trace')
         import numpy as np
         with np.load(trace, allow_pickle=False) as z:
             actions = z['actions']
@@ -274,7 +288,14 @@ class Workbench:
         stride = max(1, -(-len(actions) // MAX_TRACE_POINTS))
         gripper = np.sign(actions[:, 6]) if len(actions) else actions
         flips = [int(i) for i in np.nonzero(np.diff(gripper))[0] + 1] if len(actions) > 1 else []
+        if rescue is not None:
+            diagnosis = rescue.get('diagnosis') or {}
+            rescue = {**{k: rescue.get(k) for k in ('category', 't_star', 't_lost', 'mode', 'tried')},
+                      'phase': diagnosis.get('phase'), 'gripper_flip': diagnosis.get('gripper_flip'),
+                      'action_vs_reference': diagnosis.get('action_vs_reference'),
+                      'has_branch_video': bool((rescue.get('branch') or {}).get('video'))}
         return {'model': model, 'method': method, 'suite': suite, 'task_id': task, 'episode_idx': ep,
+                'rescue': rescue,
                 'task_description': d.get('task_description', ''), 'status': entry['status'],
                 'env_steps': entry.get('env_steps'), 'seed': entry.get('seed'), 'error': entry.get('error'),
                 'fps': recording.get('fps'), 'has_video': bool(recording.get('video')),
@@ -282,8 +303,8 @@ class Workbench:
                 'gripper_flips': flips, 'query_t': query_t.tolist(),
                 'query_ms': (latency * 1000).round(3).tolist(), 'num_valid': num_valid.tolist()}
 
-    def episode_video(self, run_id, model, method, suite, task, ep):
-        return self._recording(run_id, model, method, suite, task, ep, 'video')[3]
+    def episode_video(self, run_id, model, method, suite, task, ep, *, takeover=False):
+        return self._recording(run_id, model, method, suite, task, ep, 'video', takeover=takeover)[3]
 
     def report(self, run_id, artifact=None):
         root = self.path(run_id)
@@ -478,8 +499,9 @@ class Handler(BaseHTTPRequestHandler):
                 args = (route[2], route[4], route[5], route[6], int(route[7]), int(route[8]))
                 if len(route) == 9:
                     return self.reply(200, app.episode(*args))
-                if route[9] == 'video':
-                    return self.stream_file(app.episode_video(*args), 'video/mp4')
+                if route[9] in ('video', 'takeover-video'):
+                    return self.stream_file(app.episode_video(*args, takeover=route[9] == 'takeover-video'),
+                                            'video/mp4')
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
                 return self.reply(200, app.episodes(route[2], parse_qs(url.query, keep_blank_values=True)))

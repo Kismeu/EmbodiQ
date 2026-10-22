@@ -107,3 +107,31 @@ def test_record_mode_flows_from_request_to_plan(app):  # noqa: F811
     assert app.preview(body())['record'] == 'off'
     with pytest.raises(APIError):
         app.preview(body(record='sometimes'))
+
+
+def test_rescue_result_and_takeover_video(app, http, tmp_path, backend):  # noqa: F811
+    import shutil
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    result = next(base.rglob('*_task0_results.json'))
+    recording = json.loads(result.read_text())['episodes'][0]['aux']['recording']
+    branch = stem.with_name('ep000_takeover0012')
+    shutil.copy(base / stem.with_suffix('.mp4'), base / branch.with_suffix('.mp4'))
+    rescue_path = base / 'rescue' / job['suite'] / 'task0_ep0.json'
+    rescue_path.parent.mkdir(parents=True)
+    doc = {'source': {'trace_sha256': recording['trace_sha256']}, 'category': 'critical_point',
+           't_star': 12, 't_lost': 16, 'mode': 'bisect', 'tried': [{'t': 0, 'rescued': True}],
+           'diagnosis': {'phase': 'holding', 'gripper_flip': True},
+           'branch': {'video': str(branch.with_suffix('.mp4')),
+                      'video_sha256': p.digest(base / branch.with_suffix('.mp4'))}}
+    rescue_path.write_text(json.dumps(doc))
+    detail = app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert detail['rescue']['t_star'] == 12 and detail['rescue']['phase'] == 'holding'
+    assert detail['rescue']['has_branch_video']
+    status, data = http(f"/api/runs/{run_id}/episodes/{job['model']}/rtn/{job['suite']}/0/0/takeover-video")
+    assert status == 200 and data == (base / branch.with_suffix('.mp4')).read_bytes()
+    # a rescue computed from a different trace is not shown
+    doc['source']['trace_sha256'] = 'other'
+    rescue_path.write_text(json.dumps(doc))
+    assert app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)['rescue'] is None
+    with pytest.raises(APIError):
+        app.episode_video(run_id, job['model'], 'rtn', job['suite'], 0, 0, takeover=True)

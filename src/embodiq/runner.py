@@ -199,6 +199,31 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
     return cmd, env
 
 
+def rescue_command(job: dict, *, rollout: Path, gpu: int, mode: str = "bisect", stride: int = 1,
+                   tasks: str = "", record_branch: bool = False) -> tuple[list[str], dict]:
+    """Differential rescue over one quantized rollout, in the job's own environment.
+
+    The reference is the same checkpoint at full precision: RTN/AWQ/HSA are all
+    applied in-process at load, so the job's checkpoint is the FP16 one.
+    """
+    _, env = command_for_job(job, output=rollout, gpu=gpu)
+    ckpt = _resolve_checkpoint(job)
+    cmd = [_python_for_job(job), "-m", "embodiq.entry.rescue", "--rollout", str(rollout),
+           "--suite", job["suite"], "--model", job["model"], "--repo-root", str(job["repo_root"]),
+           "--mode", mode, "--stride", str(stride), "--gpu", "0"]
+    if ckpt is not None:
+        cmd += ["--checkpoint", str(ckpt)]
+    if job.get("dataset_stats"):
+        cmd += ["--dataset-stats", str(job["dataset_stats"])]
+    if job["model"] == "fastwam":
+        cmd += ["--fastwam-mode", job.get("fastwam_mode", "first_frame")]
+    if tasks:
+        cmd += ["--tasks", tasks]
+    if record_branch:
+        cmd += ["--record-branch"]
+    return cmd, env
+
+
 def execute_job(run_path: str | Path, job_id: str, *, gpu: int = 0, resume: bool = False) -> int:
     import subprocess
     run_dir = Path(run_path)

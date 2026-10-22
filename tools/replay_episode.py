@@ -12,7 +12,7 @@ recorded state; on a real LIBERO episode this is bit-exact.
 ``--from-step t`` reaches step t the same way (the prefix is re-executed, not
 skipped), so the state handed on at t is exact. That is the branching point for
 running a different policy -- e.g. the FP16 reference -- from the moment a
-quantized policy went wrong; ``restore`` exposes it to other tools.
+quantized policy went wrong; ``core.recorder.restore`` exposes it to other tools.
 
 Why not restore the recorded state at t directly: MuJoCo state does not include
 the OSC controller's internal goal, so relative actions drift from there
@@ -39,7 +39,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from embodiq.core.recorder import view_frame  # noqa: E402
+from embodiq.core.recorder import restore, trace_actions, trace_t0, view_frame  # noqa: E402
 
 
 def make_env(suite: str, task_id: int, resolution: int):
@@ -53,36 +53,14 @@ def make_env(suite: str, task_id: int, resolution: int):
     return env, task.language
 
 
-def restore(env, trace: dict, step: int = 0, *, seed: int = 0, on_step=None):
-    """Bring ``env`` to the state after ``step`` recorded actions; returns (obs, exact).
-
-    ``on_step(t, obs)`` is called after settling (t=0) and after each prefix action.
-    """
-    exact = "initial_state" in trace
-    recorded_seed = int(trace["seed"]) if exact else -1
-    env.seed(recorded_seed if recorded_seed >= 0 else seed)
-    env.reset()
-    if not exact:
-        return env.set_init_state(trace["sim_states"][step]), False
-    obs = env.set_init_state(trace["initial_state"])
-    for _ in range(int(trace["settle_steps"])):
-        obs, _r, _d, _i = env.step(trace["settle_action"].tolist())
-    if on_step is not None:
-        on_step(0, obs)
-    for t in range(step):
-        obs, _r, _d, _i = env.step(trace["actions"][t].tolist())
-        if on_step is not None:
-            on_step(t + 1, obs)
-    return obs, True
-
-
 def replay(trace_path: Path, suite: str, task_id: int, *, from_step: int = 0, resolution: int = 256,
            seed: int = 0, video: Path | None = None, fps: int = 20) -> dict:
     with np.load(trace_path, allow_pickle=False) as z:
         trace = {k: z[k] for k in z.files}
     if "sim_states" not in trace:
         raise ValueError(f"{trace_path} has no sim_states; it was recorded without state capture")
-    actions, states = trace["actions"], trace["sim_states"]
+    # Absolute steps throughout: a branch trace's own states begin at t0.
+    actions, states, t0 = trace_actions(trace), trace["sim_states"], trace_t0(trace)
     if not 0 <= from_step <= len(actions):
         raise ValueError(f"--from-step must be in [0, {len(actions)}]")
     env, language = make_env(suite, task_id, resolution)
@@ -90,8 +68,8 @@ def replay(trace_path: Path, suite: str, task_id: int, *, from_step: int = 0, re
     deviation = []
 
     def check(t, _obs):
-        if t < len(states):
-            deviation.append(float(np.abs(env.get_sim_state() - states[t]).max()))
+        if t0 <= t < t0 + len(states):
+            deviation.append(float(np.abs(env.get_sim_state() - states[t - t0]).max()))
 
     try:
         obs, exact = restore(env, trace, from_step, seed=seed, on_step=check)

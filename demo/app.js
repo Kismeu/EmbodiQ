@@ -713,6 +713,8 @@ $('load-report').onclick=async()=>{
 // -- Episode review: recorded failures, video + per-dimension action traces --
 const actionDims=['Δx','Δy','Δz','Δroll','Δpitch','Δyaw','夹爪'];
 const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模型出错',env_error:'环境出错'};
+const rescueNames={critical_point:'存在关键失败点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
+const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
 let episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null;
 function setEpisodeRuns(options){
   const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
@@ -765,6 +767,13 @@ function renderEpisode(row,main,ref){
     else figure.append(node('p','该回合没有视频。','empty'));
     figure.append(cap);videos.append(figure);
   }
+  const rescue=main.rescue;
+  if(rescue?.has_branch_video){
+    const figure=node('figure'),cap=node('figcaption');cap.append(node('strong','原始精度接管'),node('span',` · 自第 ${rescue.t_star} 步起，同一状态`));
+    const v=node('video');v.controls=true;v.preload='metadata';v.muted=true;v.playsInline=true;v.src=`/api/${episodePath(row)}/takeover-video`;
+    figure.append(v,cap);videos.append(figure);
+  }
+  renderRescue(rescue,main.env_steps);
   $('episode-sync').textContent=ref?'两段视频从同一初始状态开始，播放与拖动保持同步；左侧为所选方法，右侧为原始精度。':'未找到原始精度在同一初始状态的录制，仅显示所选方法。';
   if(players.length===2){const [a,b]=players;let lock=false;const mirror=(from,to)=>{if(lock)return;lock=true;if(Math.abs(to.currentTime-from.currentTime)>.08)to.currentTime=Math.min(from.currentTime,to.duration||from.currentTime);if(from.paused!==to.paused)(from.paused?to.pause():to.play().catch(()=>{}));lock=false;};
     for(const [x,y] of [[a,b],[b,a]])for(const ev of ['play','pause','seeked'])x.addEventListener(ev,()=>mirror(x,y));}
@@ -789,6 +798,11 @@ function renderEpisodeCharts(){
     svg.append(svgNode('text',{x:pad.l,y:13,class:'viz-row-label'},actionDims[d]));
     for(const v of [lo,hi])svg.append(svgNode('text',{x:pad.l-4,y:y(v)+4,class:'viz-tick','text-anchor':'end'},Math.abs(v)>=10?v.toFixed(0):v.toFixed(2)));
     svg.append(svgNode('line',{x1:pad.l,y1:H-pad.b,x2:W-pad.r,y2:H-pad.b,class:'viz-axis'}));
+    const rescue=main.rescue;
+    if(rescue?.t_star!=null){
+      svg.append(svgNode('rect',{x:x(rescue.t_star),y:pad.t,width:Math.max(2,x(rescue.t_lost)-x(rescue.t_star)),height:H-pad.t-pad.b,class:'viz-critical'}));
+      for(const [t,cls] of [[rescue.t_star,'viz-rescue-ok'],[rescue.t_lost,'viz-rescue-lost']])svg.append(svgNode('line',{x1:x(t),y1:pad.t,x2:x(t),y2:H-pad.b,class:cls}));
+    }
     if(d===6)for(const f of main.gripper_flips)svg.append(svgNode('line',{x1:x(f),y1:pad.t,x2:x(f),y2:H-pad.b,class:'viz-flip'}));
     // reference first, so the selected method's line draws on top
     for(const [s,cls] of series.slice().reverse())
@@ -802,6 +816,19 @@ function renderEpisodeCharts(){
       moveEpisodeCursor(t/episodeView.fps);});
     svg.append(hit);wrap.append(svg);
   }
+}
+function renderRescue(rescue,steps){
+  const el=$('episode-rescue');el.replaceChildren();el.hidden=!rescue;if(!rescue)return;
+  el.append(node('strong',`差分测试：${rescueNames[rescue.category]||rescue.category}`));
+  let text;
+  if(rescue.category==='critical_point'){
+    const mae=rescue.action_vs_reference?.mean_abs_err;
+    text=`原始精度在第 ${rescue.t_star} 步接管仍能完成任务，从第 ${rescue.t_lost} 步起无法挽回（共 ${steps} 步；阴影区间即关键失败点）。当时处于“${phaseNames[rescue.phase]||rescue.phase}”阶段`
+      +(rescue.gripper_flip?'，两模型夹爪方向不一致':'')+(finite(mae)?`，动作平均误差 ${metric(mae,4)}`:'')+'。';
+  }else if(rescue.category==='recoverable_to_end')text='原始精度在任一查询点接管都能完成任务：量化模型没有犯下不可挽回的错误，而是没能在时限内完成。';
+  else text='原始精度从第 0 步开始也无法完成，此失败不归因于量化。';
+  el.append(node('span',' '+text));
+  el.append(node('span',` 共接管 ${rescue.tried.length} 次（${rescue.mode==='scan'?'逐点扫描':'二分搜索'}）。`,'muted'));
 }
 function moveEpisodeCursor(seconds){
   if(!episodeView)return;const t=Math.round(seconds*episodeView.fps);
