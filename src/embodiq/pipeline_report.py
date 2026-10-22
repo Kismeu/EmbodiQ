@@ -367,10 +367,16 @@ def plot(doc, out):
     import matplotlib
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout='constrained')
+    panels = [('steady_nvml_gib', 'Steady-state NVML peak (GiB)'),
+              ('per_action_ms', 'Inference cost per action step (ms)')]
+    if any(r.get('energy_per_action_mj') is not None for r in doc['aggregates']):
+        panels.append(('energy_per_action_mj', 'Energy per action (mJ, board power)'))
+    fig, axes = plt.subplots(1, len(panels), figsize=(5 * len(panels), 4), layout='constrained')
     colors = {'openvla': '#3567a7', 'vla_adapter': '#c36b27', 'fastwam': '#21866b'}
     for r in doc['aggregates']:
-        for ax, key in zip(axes, ('steady_nvml_gib', 'per_action_ms')):
+        for ax, (key, _) in zip(axes, panels):
+            if r.get(key) is None:
+                continue
             ax.scatter(r[key], r['selected_suites_success_rate'] * 100,
                        color=colors[r['model']], marker='o' if r['method'] == 'fp16' else 's',
                        label=f'{r["model"]} / {r["method"]}')
@@ -378,9 +384,9 @@ def plot(doc, out):
         ax.set_ylabel('Selected-suite mean success (%)')
         ax.set_ylim(-3, 103)
         ax.grid(alpha=.2)
-    axes[0].set_xlabel('Steady-state NVML peak (GiB)')
-    axes[1].set_xlabel('Inference cost per action step (ms)')
-    axes[1].legend(fontsize=7)
+    for ax, (_, label) in zip(axes, panels):
+        ax.set_xlabel(label)
+    axes[-1].legend(fontsize=7)
     fig.suptitle('Managed evaluation')
     for ext in ('png', 'svg'):
         fig.savefig(out / f'tradeoffs.{ext}', dpi=160)

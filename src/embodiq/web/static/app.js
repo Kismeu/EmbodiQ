@@ -533,7 +533,8 @@ function pairedBars(title,description,rows,key,format,unit){
   }
   return section;
 }
-const tradeoffMetrics={steady_nvml_gib:{label:'峰值显存',axis:'运行峰值显存（GiB）',unit:'GiB',digits:2},query_ms:{label:'查询耗时',axis:'平均查询耗时（ms）',unit:'ms',digits:1}};
+const tradeoffMetrics={steady_nvml_gib:{label:'峰值显存',axis:'运行峰值显存（GiB）',unit:'GiB',digits:2,file:'memory'},query_ms:{label:'查询耗时',axis:'平均查询耗时（ms）',unit:'ms',digits:1,file:'latency'},energy_per_action_mj:{label:'每动作能耗',axis:'每动作能耗（mJ）',unit:'mJ',digits:0,file:'energy'}};
+const tradeoffNotes={query_ms:'查询耗时用于同一模型量化前后比较；不同模型一次输出的动作数量不同，不能据此直接判断控制速度。',energy_per_action_mj:'每动作能耗为固定输入资源测试中的整卡功耗积分，仅在独占显卡时有效；它同时反映功耗与耗时，量化后更快不一定更省电。'};
 const changeNote='成功率变化为两次成功率的直接差值：如 90% → 87%，显示 −3%；显存与耗时变化为相对原始精度的变化比例。';
 function resourceChange(label,quant,base){
   const delta=relative(quant,base);if(!finite(delta))return null;
@@ -555,7 +556,7 @@ function comparisonConclusions(rows,successKey){
         parts.push(Math.abs(delta)<1e-8?`成功率均为 ${percent(base[successKey])}`:
           `成功率从 ${percent(base[successKey])} ${delta>0?'升至':'降至'} ${percent(quant[successKey])}（${Math.abs(delta)<.005?'差值小于 0.01%':`${delta>0?'+':'−'}${Math.abs(delta).toFixed(2)}%`}）`);
       }
-      for(const [key,label] of [['steady_nvml_gib','峰值显存'],['query_ms','查询耗时']]){
+      for(const [key,label] of [['steady_nvml_gib','峰值显存'],['query_ms','查询耗时'],['energy_per_action_mj','每动作能耗']]){
         const text=resourceChange(label,quant[key],base[key]);if(text)parts.push(text);
       }
       if(!parts.length)parts.push('可对比的指标不足');
@@ -614,7 +615,7 @@ function tradeoffPanel(rows,successKey){
     const button=node('button',info.label);button.type='button';button.setAttribute('aria-pressed',String(tradeoffMetric===key));button.onclick=()=>{tradeoffMetric=key;renderReport();$('report').querySelector('.tradeoff-controls button[aria-pressed="true"]')?.focus();};buttons.append(button);
   }
   controls.append(buttons);section.append(controls,tradeoffFigure(rows,successKey,tradeoffMetric));
-  if(tradeoffMetric==='query_ms')section.append(node('p','查询耗时用于同一模型量化前后比较；不同模型一次输出的动作数量不同，不能据此直接判断控制速度。','hint'));
+  if(tradeoffNotes[tradeoffMetric])section.append(node('p',tradeoffNotes[tradeoffMetric],'hint'));
   const download=node('button','下载当前权衡图（SVG）','text-button');download.type='button';download.disabled=!section.querySelector('svg');download.onclick=()=>downloadTradeoffChart(rows,successKey);section.append(download);
   return section;
 }
@@ -649,9 +650,9 @@ function downloadTradeoffChart(rows,successKey){
   doc.append(svgNode('text',{x:32,y:57,class:'viz-tick'},reportSuite==='all'?'当前所选任务集合均值':suiteNames[reportSuite]));
   doc.append(svgNode('circle',{cx:40,cy:80,r:6,class:'viz-base'}),svgNode('text',{x:54,y:84,class:'viz-tick'},'原始精度（BF16）'),svgNode('circle',{cx:196,cy:80,r:5,class:'viz-quant'}),svgNode('text',{x:210,y:84,class:'viz-tick'},'RTN 四位量化 · 箭头由原始精度指向 RTN'));
   chart.setAttribute('x',32);chart.setAttribute('y',100);chart.setAttribute('width',width-64);chart.setAttribute('height',380);doc.append(chart);
-  doc.append(svgNode('text',{x:32,y:508,class:'viz-tick'},tradeoffMetric==='query_ms'?'查询耗时用于同一模型量化前后比较；不同模型一次输出的动作数量不同。':'左上方表示成功率更高、资源占用更低。缺失指标不绘入图中。'));
+  doc.append(svgNode('text',{x:32,y:508,class:'viz-tick'},tradeoffNotes[tradeoffMetric]||'左上方表示成功率更高、资源占用更低。缺失指标不绘入图中。'));
   const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(doc)],{type:'image/svg+xml'}));
-  const link=node('a');link.href=url;link.download=`tradeoff-${tradeoffMetric==='query_ms'?'latency':'memory'}.svg`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  const link=node('a');link.href=url;link.download=`tradeoff-${tradeoffMetrics[tradeoffMetric].file}.svg`;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function renderReport(){
   if(!reportData)return;const data=reportData,container=$('report');container.replaceChildren();tip.hidden=true;reportWidth=chartWidth();
