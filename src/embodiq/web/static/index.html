@@ -61,24 +61,34 @@
 </section>
 <section id="view-episodes" class="view" hidden aria-label="回合回看">
 <div class="panel episodes"><div class="section-head"><h2>回合列表 <span id="episode-total" class="total">0</span></h2><button id="load-episodes" type="button">读取回合</button></div>
+<p class="view-intro">在这里查看每个回合（一次完整的任务尝试）的结果。开启了诊断录制的回合可以回放视频、查看机械臂每一步的动作，并分析失败是从哪一步开始无法挽回的。</p>
 <div class="list-tools episode-tools"><label for="episode-run">选择实验<select id="episode-run"><option value="">暂无实验</option></select></label>
 <label for="episode-model">模型<select id="episode-model"></select></label><label for="episode-method">方法<select id="episode-method"></select></label><label for="episode-suite">任务集合<select id="episode-suite"></select></label>
-<label for="episode-status">结果<select id="episode-status"><option value="failed">失败回合</option><option value="">全部回合</option><option value="success">成功回合</option></select></label>
-<label for="episode-rescue-filter">差分结论<select id="episode-rescue-filter"><option value="">全部</option><option value="critical_point">存在不可逆点</option><option value="recoverable_to_end">拖延型</option><option value="not_quantization_induced">非量化引入</option><option value="none">尚未分析</option></select></label>
+<label for="episode-status">结果<select id="episode-status"><option value="failed">只看失败回合</option><option value="">全部回合</option><option value="success">只看成功回合</option></select></label>
+<label for="episode-rescue-filter">归因结论<select id="episode-rescue-filter"><option value="">全部</option><option value="critical_point">存在不可逆点</option><option value="recoverable_to_end">拖延型</option><option value="not_quantization_induced">非量化引入</option><option value="none">尚未分析</option></select></label>
 <label class="check"><input id="episode-recorded" type="checkbox" checked>仅显示有录制的回合</label></div>
-<section id="rescue-summary" class="rescue-summary" aria-labelledby="rescue-summary-title" hidden><h3 id="rescue-summary-title">差分测试汇总</h3><div id="rescue-summary-table"></div><p class="hint">“不可逆点位置”为最晚可挽回步占回合步数的比例（中位数）；“阶段”统计存在不可逆点的回合。已分析数少于失败回合数时，汇总尚不完整。</p></section>
-<section id="rescue-runner" class="rescue-runner" aria-labelledby="rescue-runner-title" hidden><h3 id="rescue-runner-title">运行差分测试</h3>
+<section id="episode-overview" class="episode-overview" aria-labelledby="episode-overview-title" hidden><h3 id="episode-overview-title">回合结果概览</h3><div id="episode-overview-table"></div></section>
+<section id="rescue-summary" class="rescue-summary" aria-labelledby="rescue-summary-title" hidden><h3 id="rescue-summary-title">失败归因汇总</h3><p class="hint">失败归因：在量化模型失败的回合里，从中途把控制权交给同一权重的原始精度模型，看任务还能否完成，从而找出量化模型从哪一步起把任务“做砸了”。</p><div id="rescue-summary-table"></div><p class="hint">“不可逆点位置”为最晚可挽回步占回合步数的比例（中位数）；“阶段”统计存在不可逆点的回合。已分析数少于失败回合数时，汇总尚不完整。</p></section>
+<section id="rescue-runner" class="rescue-runner" aria-labelledby="rescue-runner-title" hidden><h3 id="rescue-runner-title">运行失败归因</h3>
+<p class="hint">做什么：对所选量化方法的每个有录制的失败回合，反复在不同步数处让原始精度模型接管，定位不可逆点。需要什么：一张空闲显卡（只加载原始精度模型，约 5 GB 显存）。多久：每个回合约 2–3 分钟。</p>
 <div class="list-tools rescue-tools"><label for="rescue-combo">分析对象<select id="rescue-combo"></select></label><label for="rescue-gpu">显卡<select id="rescue-gpu"></select></label>
-<label for="rescue-mode">搜索方式<select id="rescue-mode"><option value="backward">自后向前（推荐）</option><option value="scan">逐点扫描（全量、较慢）</option></select></label>
-<label class="check"><input id="rescue-branch" type="checkbox" checked>录制接管分支</label><button id="rescue-start" type="button" class="primary">开始分析</button></div>
-<p class="hint">只加载原始精度模型，在量化模型有录制的失败回合上逐个接管；需要一张空闲显卡。每个回合约 2–3 分钟，已分析的回合会实时出现在上方汇总与列表中。</p>
-<div class="table-wrap"><table class="run-table"><thead><tr><th>分析对象</th><th>状态</th><th>进度</th><th>开始</th><th>结束</th><th>操作</th></tr></thead><tbody id="rescue-jobs"></tbody></table></div>
-<details id="rescue-log-details" class="technical" hidden><summary>分析日志 <span id="rescue-log-key"></span></summary><pre id="rescue-log" tabindex="0" aria-label="差分测试日志"></pre></details></section>
-<p id="episode-hint" class="hint">读取后点击任一有录制的回合，查看视频与逐步动作。评测时需在“新建评测”中开启诊断录制。</p>
-<div class="table-wrap"><table class="run-table"><thead><tr><th>任务</th><th>回合</th><th>结果</th><th>执行步数</th><th>查询次数</th><th>差分结论</th><th>录制</th></tr></thead><tbody id="episode-rows"></tbody></table></div></div>
+<label for="rescue-mode">搜索方式<select id="rescue-mode"><option value="backward">自后向前（推荐，约 16 次接管）</option><option value="scan">逐点扫描（全部查询点，较慢）</option></select></label>
+<label class="check"><input id="rescue-branch" type="checkbox" checked>录制接管过程的视频</label><button id="rescue-start" type="button" class="primary">开始分析</button></div>
+<div class="table-wrap"><table class="run-table"><thead><tr><th>分析对象</th><th>状态</th><th>进度（已分析 / 失败回合）</th><th>开始</th><th>结束</th><th>操作</th></tr></thead><tbody id="rescue-jobs"></tbody></table></div>
+<details id="rescue-log-details" class="technical" hidden><summary>分析日志 <span id="rescue-log-key"></span></summary><pre id="rescue-log" tabindex="0" aria-label="失败归因日志"></pre></details></section>
+<p id="episode-hint" class="hint">读取后点击任一有录制的回合，查看视频与逐步动作。</p>
+<div class="table-wrap"><table class="run-table"><thead><tr><th>任务</th><th>回合</th><th>结果</th><th>执行步数</th><th>模型调用次数</th><th>归因结论</th><th>回看</th></tr></thead><tbody id="episode-rows"></tbody></table></div></div>
 <section id="episode-detail" class="panel episode-detail" aria-labelledby="episode-title" hidden><div class="section-head"><h2 id="episode-title">回合详情</h2><span id="episode-meta" class="muted"></span></div>
-<p id="episode-task" class="episode-task"></p><div id="episode-videos" class="episode-videos"></div><p id="episode-sync" class="hint"></p><p id="episode-rescue" class="episode-rescue" hidden></p>
-<div class="chart-heading"><h3>逐步动作</h3><div id="episode-legend" class="chart-legend"></div></div><p class="hint">每个小图对应一个动作维度，纵线为当前视频帧；竖向虚线标记夹爪开合切换。</p><div id="episode-charts" class="episode-charts"></div>
+<p id="episode-task" class="episode-task"></p>
+<div class="episode-block"><h3><span class="step-no">1</span>这一回合发生了什么</h3><div id="episode-summary" class="episode-summary"></div></div>
+<div class="episode-block"><h3><span class="step-no">2</span>事件时间轴</h3><p class="hint">横轴是执行步数（机械臂每执行一个动作为 1 步）。点击任意位置或标记，下方视频与曲线都会跳到那一步。</p>
+<div class="episode-transport"><button id="episode-play" type="button" class="primary">播放</button><span id="episode-step" class="episode-step">第 0 步</span>
+<label for="episode-speed" class="inline-label">速度<select id="episode-speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select></label></div>
+<div id="episode-timeline" class="episode-timeline"></div><div id="episode-timeline-legend" class="timeline-legend"></div></div>
+<div class="episode-block"><h3><span class="step-no">3</span>视频对照</h3><p id="episode-sync" class="hint"></p><div id="episode-videos" class="episode-videos"></div></div>
+<div class="episode-block" id="episode-rescue-block" hidden><h3><span class="step-no">4</span>失败归因结论</h3><div id="episode-rescue" class="episode-rescue"></div></div>
+<div class="episode-block"><h3><span class="step-no" id="episode-charts-no">5</span>机械臂动作指令</h3><p class="hint">模型每一步输出给机械臂末端的运动指令：移动和转动是相对上一步的增量（无单位的归一化值），夹爪 +1 表示闭合、−1 表示张开。</p>
+<div id="episode-legend" class="line-legend"></div><label class="check"><input id="episode-show-rot" type="checkbox">显示转动维度</label><div id="episode-charts" class="episode-charts"></div></div>
 <p id="episode-latency" class="hint"></p><pre id="episode-error" class="episode-error" hidden></pre></section>
 </section>
 <section id="view-assets" class="view" hidden aria-label="模型与文件">

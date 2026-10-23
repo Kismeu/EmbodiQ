@@ -221,17 +221,31 @@ class Workbench:
             raise APIError(400, '回合状态无效')
         rescue_filter = query.get('rescue', [None])[0]
         if rescue_filter is not None and rescue_filter not in RESCUE_FILTERS:
-            raise APIError(400, '差分结论筛选无效')
+            raise APIError(400, '归因结论筛选无效')
         recorded_only = query.get('recorded', ['0'])[0] == '1'
-        rows = []
+        rows, counts = [], []
         for job in p.read(root / 'plan.json')['jobs']:
             if any(filters.get(k) not in (None, job[j]) for k, j in (('model', 'model'), ('method', 'quant'), ('suite', 'suite'))):
                 continue
             base = rollout_root(root, job)
+            # outcome counts for this model x method x suite, independent of status/recording/rescue filters,
+            # so an empty filtered list can be told apart from "nothing failed"
+            count = {'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                     'total': 0, 'success': 0, 'failed': 0, 'invalid': 0, 'failed_recorded': 0}
+            counts.append(count)
             for path in rollout_records(root, job):
                 d = p.read(path)
                 for ep in d['episodes']:
                     status = ep['status']
+                    recorded_ep = bool((ep.get('aux') or {}).get('recording'))
+                    count['total'] += 1
+                    if status == 'success':
+                        count['success'] += 1
+                    elif status == 'env_error':
+                        count['invalid'] += 1
+                    else:
+                        count['failed'] += 1
+                        count['failed_recorded'] += recorded_ep
                     if 'status' in filters and not (status == filters['status'] or (filters['status'] == 'failed' and status != 'success')):
                         continue
                     recording = (ep.get('aux') or {}).get('recording')
@@ -252,7 +266,7 @@ class Workbench:
                                  'recorded': bool(recording), 'has_video': bool(recording and recording.get('video'))})
         rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
-                'n': len(rows), 'episodes': rows}
+                'n': len(rows), 'episodes': rows, 'counts': counts}
 
     def rescue_summary(self, run_id):
         """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
@@ -423,7 +437,9 @@ class Workbench:
             rescue = {**{k: rescue.get(k) for k in ('category', 't_star', 't_lost', 'mode', 'tried', 'transient')},
                       'phase': diagnosis.get('phase'), 'gripper_flip': diagnosis.get('gripper_flip'),
                       'action_vs_reference': diagnosis.get('action_vs_reference'),
-                      'has_branch_video': bool((rescue.get('branch') or {}).get('video'))}
+                      'has_branch_video': bool((rescue.get('branch') or {}).get('video')),
+                      'branch_steps': (rescue.get('branch') or {}).get('env_steps'),
+                      'branch_status': (rescue.get('branch') or {}).get('status')}
         return {'model': model, 'method': method, 'suite': suite, 'task_id': task, 'episode_idx': ep,
                 'rescue': rescue,
                 'task_description': d.get('task_description', ''), 'status': entry['status'],

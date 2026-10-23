@@ -50,6 +50,10 @@ def test_list_filters_and_marks_recordings(app, tmp_path, backend):  # noqa: F81
     assert everything['n'] == 2 * 10 * 50
     failed = app.episodes(run_id, {'status': ['failed']})
     assert failed['n'] == 1 and failed['episodes'][0]['recorded'] and failed['episodes'][0]['has_video']
+    # outcome counts ignore the filters, so an empty list can say "nothing failed"
+    counts = {c['method']: c for c in failed['counts']}
+    assert (counts['rtn']['total'], counts['rtn']['failed'], counts['rtn']['failed_recorded']) == (500, 1, 1)
+    assert (counts['fp16']['success'], counts['fp16']['failed']) == (500, 0)
     assert app.episodes(run_id, {'recorded': ['1'], 'method': ['fp16']})['n'] == 0
     with pytest.raises(APIError):
         app.episodes(run_id, {'status': ['exploded']})
