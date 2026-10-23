@@ -53,6 +53,20 @@ def failed_episodes(rollout: Path, suite: str, tasks: set[int] | None, episodes:
             yield path, d, ep, recording
 
 
+def already_done(rollout: Path, suite: str, row, record_branch: bool) -> bool:
+    _path, d, ep, recording = row
+    out = rollout / "rescue" / suite / f"task{d['task_id']}_ep{ep['episode_idx']}.json"
+    try:
+        done = json.loads(out.read_text())
+    except (OSError, ValueError):
+        return False
+    if done.get("source", {}).get("trace_sha256") != recording["trace_sha256"]:
+        return False
+    if record_branch and ("reference" not in done or (done.get("t_star") is not None and "branch" not in done)):
+        return False
+    return True
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--rollout", type=Path, required=True, help="quantized evaluator --out directory")
@@ -71,11 +85,21 @@ def main(argv=None) -> int:
     ap.add_argument("--record-branch", action="store_true",
                     help="record the reference policy's takeover at t* (video + exact trace)")
     ap.add_argument("--gpu", type=int, default=0, help="for the record only; select with CUDA_VISIBLE_DEVICES")
+    ap.add_argument("--redo", action="store_true",
+                    help="re-analyse episodes that already have a result for their current trace")
     args = ap.parse_args(argv)
     parse = lambda text: {int(x) for x in text.split(",") if x != ""} or None  # noqa: E731
     tasks, episodes = parse(args.tasks), parse(args.episodes)
 
     rows = list(failed_episodes(args.rollout, args.suite, tasks, episodes))
+    if not args.redo:
+        # An interrupted analysis resumes: keep results made from the current trace that
+        # already have what this invocation would record.
+        todo = [r for r in rows if not already_done(args.rollout, args.suite, r, args.record_branch)]
+        if len(todo) < len(rows):
+            print(f"[rescue] {len(rows) - len(todo)} of {len(rows)} already analysed; "
+                  f"continuing with {len(todo)} (--redo to repeat)", flush=True)
+        rows = todo
     if not rows:
         print(f"[rescue] no recorded failures under {args.rollout / args.suite}", flush=True)
         return 0

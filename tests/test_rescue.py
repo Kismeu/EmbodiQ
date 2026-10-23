@@ -181,3 +181,19 @@ def test_summary_counts():
     assert s["categories"] == {"not_quantization_induced": 0, "recoverable_to_end": 1, "critical_point": 2}
     assert s["t_star_fraction_median"] == pytest.approx(.5) and s["gripper_flip_rate"] == .5
     assert s["phases"] == {"approach": 1, "holding": 1, "released": 0}
+
+
+def test_resume_skips_episodes_already_analysed_from_the_current_trace(tmp_path):
+    import json
+    from embodiq.entry.rescue import already_done
+    row = (None, {'task_id': 3}, {'episode_idx': 7}, {'trace_sha256': 'abc'})
+    out = tmp_path / 'rescue/libero_goal/task3_ep7.json'
+    assert not already_done(tmp_path, 'libero_goal', row, True)
+    out.parent.mkdir(parents=True)
+    out.write_text(json.dumps({'source': {'trace_sha256': 'abc'}, 't_star': 40}))
+    assert already_done(tmp_path, 'libero_goal', row, False)
+    assert not already_done(tmp_path, 'libero_goal', row, True)  # recordings wanted but missing
+    out.write_text(json.dumps({'source': {'trace_sha256': 'abc'}, 't_star': 40, 'branch': {}, 'reference': {}}))
+    assert already_done(tmp_path, 'libero_goal', row, True)
+    out.write_text(json.dumps({'source': {'trace_sha256': 'old'}, 't_star': 40, 'branch': {}, 'reference': {}}))
+    assert not already_done(tmp_path, 'libero_goal', row, True)  # made from another trace
