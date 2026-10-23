@@ -163,6 +163,21 @@ def main(argv=None) -> int:
                     row["branch"] = branch.recording
             else:
                 row["diagnosis"] = {}
+            if args.record_branch and 0 in runs:
+                # Takeover at step 0 is the reference policy's whole episode from the same start:
+                # the side-by-side comparison, which "record failures" never keeps when FP16 succeeds.
+                stem = Path(recording["trace"]).with_suffix("")
+                stem = stem.with_name(f"{stem.name}_reference")
+                rec = EpisodeRecorder(args.rollout, "all")
+                reference = takeover(env, policy, trace, 0, **common, recorder=rec, recorder_kwargs=dict(
+                    suite=args.suite, task_id=task_id, episode_idx=ep_idx, stem=stem,
+                    initial_state=trace["initial_state"], settle_steps=int(trace["settle_steps"]),
+                    dummy_action=trace["settle_action"],
+                    seed=int(trace["seed"]) if int(trace["seed"]) >= 0 else None,
+                    meta={"reference_of": recording["trace_sha256"], "branch_step": 0}))
+                if reference.success != runs[0].success:
+                    raise RuntimeError(f"reference run not reproducible: {runs[0].status} then {reference.status}")
+                row["reference"] = reference.recording
             out = out_dir / f"task{task_id}_ep{ep_idx}.json"
             tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
             tmp.write_text(json.dumps(row, indent=1, ensure_ascii=False))

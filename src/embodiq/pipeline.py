@@ -172,7 +172,10 @@ def _source_files(plan):
     return {p.resolve() for p in files if '__pycache__' not in p.parts}
 
 
-HASH_CACHE = ROOT / 'results' / '.hash_cache.json'
+# Machine-wide state; the environment overrides let a test run (and its child
+# controllers) stay out of the locks and cache a real evaluation is using.
+HASH_CACHE = Path(os.environ.get('EMBODIQ_HASH_CACHE') or ROOT / 'results' / '.hash_cache.json')
+GPU_LOCKS = Path(os.environ.get('EMBODIQ_GPU_LOCKS_DIR') or ROOT / 'results' / '.gpu_locks')
 
 
 class HashCache:
@@ -472,7 +475,7 @@ def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
                         gpu_lock = contextlib.ExitStack()
                         gpu_fd = None
                         if current['stage'] != 'report':
-                            gpu_fd = gpu_lock.enter_context(lock(ROOT / 'results/.gpu_locks' / f'gpu{gpu}.lock'))
+                            gpu_fd = gpu_lock.enter_context(lock(GPU_LOCKS / f'gpu{gpu}.lock'))
                             active = gpu_processes(gpu)
                             if active:
                                 raise RuntimeError(f'gpu_busy:{gpu}: {active}')

@@ -58,7 +58,7 @@ def stage_progress(job, plan_job, now=None):
     return out
 
 
-RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
+RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4}|_reference)?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
 NAME_MAX = 60
@@ -507,7 +507,9 @@ class Workbench:
             return None
         return rescue
 
-    def _recording(self, run_id, model, method, suite, task, ep, kind, *, takeover=False):
+    def _recording(self, run_id, model, method, suite, task, ep, kind, *, source=None):
+        """A recording of this episode: its own (source None), or the failure attribution's
+        takeover at t* ('branch') or full reference episode ('reference')."""
         root = self.path(run_id)
         job = self._job(root, model, method, suite)
         base = rollout_root(root, job)
@@ -520,8 +522,8 @@ class Workbench:
             raise APIError(404, '找不到该回合')
         recording = (entry.get('aux') or {}).get('recording')
         rescue = self._rescue_for(base, suite, task, ep, recording)
-        if takeover:
-            recording = rescue and rescue.get('branch')
+        if source:
+            recording = rescue and rescue.get(source)
         rel = recording and recording.get(kind)
         if not rel:
             raise APIError(404, '该回合没有录制')
@@ -534,8 +536,8 @@ class Workbench:
             raise APIError(409, '录制文件已变更')
         return d, entry, recording, target, rescue
 
-    def episode(self, run_id, model, method, suite, task, ep):
-        d, entry, recording, trace, rescue = self._recording(run_id, model, method, suite, task, ep, 'trace')
+    @staticmethod
+    def _trace_summary(trace, recording):
         import numpy as np
         with np.load(trace, allow_pickle=False) as z:
             actions = z['actions']
@@ -543,6 +545,21 @@ class Workbench:
         stride = max(1, -(-len(actions) // MAX_TRACE_POINTS))
         gripper = np.sign(actions[:, 6]) if len(actions) else actions
         flips = [int(i) for i in np.nonzero(np.diff(gripper))[0] + 1] if len(actions) > 1 else []
+        return {'fps': recording.get('fps'), 'has_video': bool(recording.get('video')),
+                'stride': stride, 'actions': actions[::stride].round(5).tolist(),
+                'gripper_flips': flips, 'query_t': query_t.tolist(),
+                'query_ms': (latency * 1000).round(3).tolist(), 'num_valid': num_valid.tolist()}
+
+    def episode_reference(self, run_id, model, method, suite, task, ep):
+        """The reference model's full episode recorded by the failure attribution, shaped like episode()."""
+        d, entry, recording, trace, _ = self._recording(run_id, model, method, suite, task, ep, 'trace', source='reference')
+        return {'model': model, 'method': 'fp16', 'suite': suite, 'task_id': task, 'episode_idx': ep,
+                'source': 'reference', 'status': recording.get('status'), 'env_steps': recording.get('env_steps'),
+                'seed': entry.get('seed'), **self._trace_summary(trace, recording)}
+
+    def episode(self, run_id, model, method, suite, task, ep):
+        d, entry, recording, trace, rescue = self._recording(run_id, model, method, suite, task, ep, 'trace')
+        summary = self._trace_summary(trace, recording)
         if rescue is not None:
             diagnosis = rescue.get('diagnosis') or {}
             rescue = {**{k: rescue.get(k) for k in ('category', 't_star', 't_lost', 'mode', 'tried', 'transient')},
@@ -550,18 +567,16 @@ class Workbench:
                       'action_vs_reference': diagnosis.get('action_vs_reference'),
                       'has_branch_video': bool((rescue.get('branch') or {}).get('video')),
                       'branch_steps': (rescue.get('branch') or {}).get('env_steps'),
-                      'branch_status': (rescue.get('branch') or {}).get('status')}
+                      'branch_status': (rescue.get('branch') or {}).get('status'),
+                      'has_reference': bool((rescue.get('reference') or {}).get('trace'))}
         return {'model': model, 'method': method, 'suite': suite, 'task_id': task, 'episode_idx': ep,
                 'rescue': rescue,
                 'task_description': d.get('task_description', ''), 'status': entry['status'],
                 'env_steps': entry.get('env_steps'), 'seed': entry.get('seed'), 'error': entry.get('error'),
-                'fps': recording.get('fps'), 'has_video': bool(recording.get('video')),
-                'stride': stride, 'actions': actions[::stride].round(5).tolist(),
-                'gripper_flips': flips, 'query_t': query_t.tolist(),
-                'query_ms': (latency * 1000).round(3).tolist(), 'num_valid': num_valid.tolist()}
+                **summary}
 
-    def episode_video(self, run_id, model, method, suite, task, ep, *, takeover=False):
-        return self._recording(run_id, model, method, suite, task, ep, 'video', takeover=takeover)[3]
+    def episode_video(self, run_id, model, method, suite, task, ep, *, source=None):
+        return self._recording(run_id, model, method, suite, task, ep, 'video', source=source)[3]
 
     def report(self, run_id, artifact=None):
         root = self.path(run_id)
@@ -756,9 +771,11 @@ class Handler(BaseHTTPRequestHandler):
                 args = (route[2], route[4], route[5], route[6], int(route[7]), int(route[8]))
                 if len(route) == 9:
                     return self.reply(200, app.episode(*args))
-                if route[9] in ('video', 'takeover-video'):
-                    return self.stream_file(app.episode_video(*args, takeover=route[9] == 'takeover-video'),
-                                            'video/mp4')
+                videos = {'video': None, 'takeover-video': 'branch', 'reference-video': 'reference'}
+                if route[9] in videos:
+                    return self.stream_file(app.episode_video(*args, source=videos[route[9]]), 'video/mp4')
+                if route[9] == 'reference':
+                    return self.reply(200, app.episode_reference(*args))
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue' and post:
                 return self.reply(202, app.rescue_start(route[2], body))

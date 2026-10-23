@@ -908,8 +908,12 @@ async function openEpisode(row){
   const revision=++episodeRevision;notice();
   try{
     const main=await api(episodePath(row));let ref=null;
-    // FP16 reference on the same initial state, when this run recorded it too.
-    if(row.method!=='fp16')ref=await api(episodePath(row,'fp16')).catch(()=>null);
+    // FP16 on the same initial state: this run's own recording if it kept one ("record failures"
+    // keeps only failures), otherwise the full reference episode recorded by the failure attribution.
+    if(row.method!=='fp16'){
+      ref=await api(episodePath(row,'fp16')).catch(()=>null);
+      if(!ref&&main.rescue?.has_reference)ref=await api(`${episodePath(row)}/reference`).catch(()=>null);
+    }
     if(revision!==episodeRevision)return;renderEpisode(row,main,ref);
   }catch(e){notice(e.message);}
 }
@@ -938,7 +942,7 @@ function renderEpisode(row,main,ref){
   const media=[];
   const add=(label,status,offset,last,src,note)=>media.push({label,status,offset,last,src,note});
   if(main.has_video)add(methodLabel(row.method),main.status,0,main.env_steps,`/api/${episodePath(row)}/video`);
-  if(ref?.has_video)add('原始精度',ref.status,0,ref.env_steps,`/api/${episodePath(row,'fp16')}/video`);
+  if(ref?.has_video)add('原始精度',ref.status,0,ref.env_steps,ref.source==='reference'?`/api/${episodePath(row)}/reference-video`:`/api/${episodePath(row,'fp16')}/video`);
   if(r?.has_branch_video&&r.branch_steps!=null)add('原始精度接管',r.branch_status,r.t_star,r.branch_steps,`/api/${episodePath(row)}/takeover-video`);
   const videos=$('episode-videos');videos.replaceChildren();
   for(const m of media){

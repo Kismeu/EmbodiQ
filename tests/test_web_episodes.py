@@ -120,17 +120,29 @@ def test_rescue_result_and_takeover_video(app, http, tmp_path, backend):  # noqa
     recording = json.loads(result.read_text())['episodes'][0]['aux']['recording']
     branch = stem.with_name('ep000_takeover0012')
     shutil.copy(base / stem.with_suffix('.mp4'), base / branch.with_suffix('.mp4'))
+    reference = stem.with_name('ep000_reference')
+    for ext in ('.mp4', '.npz'):
+        shutil.copy(base / stem.with_suffix(ext), base / reference.with_suffix(ext))
     rescue_path = base / 'rescue' / job['suite'] / 'task0_ep0.json'
     rescue_path.parent.mkdir(parents=True)
     doc = {'source': {'trace_sha256': recording['trace_sha256']}, 'category': 'critical_point',
            't_star': 12, 't_lost': 16, 'mode': 'bisect', 'tried': [{'t': 0, 'rescued': True}],
            'diagnosis': {'phase': 'holding', 'gripper_flip': True},
            'branch': {'video': str(branch.with_suffix('.mp4')),
-                      'video_sha256': p.digest(base / branch.with_suffix('.mp4'))}}
+                      'video_sha256': p.digest(base / branch.with_suffix('.mp4'))},
+           'reference': {'video': str(reference.with_suffix('.mp4')), 'trace': str(reference.with_suffix('.npz')),
+                         'video_sha256': p.digest(base / reference.with_suffix('.mp4')),
+                         'trace_sha256': p.digest(base / reference.with_suffix('.npz')),
+                         'fps': 20, 'status': 'success', 'env_steps': 30}}
     rescue_path.write_text(json.dumps(doc))
     detail = app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)
     assert detail['rescue']['t_star'] == 12 and detail['rescue']['phase'] == 'holding'
-    assert detail['rescue']['has_branch_video']
+    assert detail['rescue']['has_branch_video'] and detail['rescue']['has_reference']
+    # the attribution's full FP16 episode stands in for an FP16 recording "record failures" never kept
+    ref = app.episode_reference(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert (ref['source'], ref['method'], ref['status'], ref['env_steps'], len(ref['actions'])) == ('reference', 'fp16', 'success', 30, 30)
+    status, data = http(f"/api/runs/{run_id}/episodes/{job['model']}/rtn/{job['suite']}/0/0/reference-video")
+    assert status == 200 and data == (base / reference.with_suffix('.mp4')).read_bytes()
     status, data = http(f"/api/runs/{run_id}/episodes/{job['model']}/rtn/{job['suite']}/0/0/takeover-video")
     assert status == 200 and data == (base / branch.with_suffix('.mp4')).read_bytes()
     # a rescue computed from a different trace is not shown
@@ -138,7 +150,7 @@ def test_rescue_result_and_takeover_video(app, http, tmp_path, backend):  # noqa
     rescue_path.write_text(json.dumps(doc))
     assert app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)['rescue'] is None
     with pytest.raises(APIError):
-        app.episode_video(run_id, job['model'], 'rtn', job['suite'], 0, 0, takeover=True)
+        app.episode_video(run_id, job['model'], 'rtn', job['suite'], 0, 0, source='branch')
 
 
 def test_rescue_filter_and_summary(app, tmp_path, backend):  # noqa: F811
