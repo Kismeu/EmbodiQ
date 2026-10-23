@@ -23,6 +23,41 @@ from embodiq.web.assets import AssetError, AssetStore, CHUNK_BYTES
 STATIC = Path(__file__).parent / 'static'
 ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv; charset=utf-8',
              'tradeoffs.png': 'image/png', 'tradeoffs.svg': 'image/svg+xml'}
+EPISODE_LINE = re.compile(r'\] task (\d+) episode (\d+)/(\d+) status=')
+SKIPPED_LINE = re.compile(r'\] task (\d+): already done, skipping')
+LOG_SCAN_BYTES = 4 << 20
+
+
+def stage_progress(job, plan_job, now=None):
+    """What a running stage is doing, from its own log: loading the model or which episode.
+
+    The evaluator prints "model loaded in Xs" once and one line per finished
+    episode; tasks finished before a resume print "already done, skipping".
+    """
+    import time
+    out = {'elapsed_s': (now or time.time()) - job['started'] if job.get('started') else None}
+    log = Path(job.get('log') or '')
+    text = ''
+    if log.is_file():
+        with log.open('rb') as f:
+            size = f.seek(0, 2)
+            f.seek(max(0, size - LOG_SCAN_BYTES))
+            text = f.read().decode('utf-8', errors='replace')
+    if job.get('stage') != 'rollout' or plan_job is None:
+        out['state'] = 'running'
+        return out
+    trials, tasks = plan_job['trials'], len(plan_job['task_ids'])
+    episodes = EPISODE_LINE.findall(text)
+    skipped = {t for t in SKIPPED_LINE.findall(text)}
+    out.update(episodes_total=trials * tasks, tasks_total=tasks,
+               episodes_done=len(skipped) * trials + len(episodes),
+               state='running' if episodes or skipped or 'model loaded in' in text else 'loading')
+    if episodes:
+        out['task'] = int(episodes[-1][0])
+        out['tasks_started'] = len({t for t, _, _ in episodes} | skipped)
+    return out
+
+
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
@@ -156,8 +191,17 @@ class Workbench:
                 'stop_requested': (path / 'STOP_REQUESTED').exists(),
                 'completed': sum(j['status'] == 'complete' for j in state['jobs']),
                 'total': len(state['jobs']),
-                'jobs': [{k: j[k] for k in ('job_id', 'stage', 'status', 'attempts', 'error') if k in j}
+                'preflight': state.get('preflight') if state['phase'] == 'preflight' else None,
+                'jobs': [{**{k: j[k] for k in ('job_id', 'stage', 'status', 'attempts', 'error') if k in j},
+                          **({'progress': stage_progress(j, self._plan_job(plan, j))} if j['status'] == 'running' and active else {})}
                          for j in state['jobs']]}
+
+    @staticmethod
+    def _plan_job(plan, stage):
+        job = stage.get('job')
+        if not job:
+            return None
+        return next((j for j in plan['jobs'] if (j['model'], j['quant'], j['suite']) == (job['model'], job['quant'], job['suite'])), None)
 
     def runs(self):
         rows, errors = [], []

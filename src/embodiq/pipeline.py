@@ -172,8 +172,71 @@ def _source_files(plan):
     return {p.resolve() for p in files if '__pycache__' not in p.parts}
 
 
-def bind_inputs(root, plan, *, stop=lambda: False):
-    """Rehash real inputs on launch/resume; never trust path-only identity."""
+HASH_CACHE = ROOT / 'results' / '.hash_cache.json'
+
+
+class HashCache:
+    """SHA-256 of large inputs, reused while a file is provably the same file.
+
+    The key is the real path; a hit also needs the same size, mtime_ns and
+    inode, the test git and rsync use to skip unchanged files. It turns the
+    multi-minute rehash of ~100 GB of checkpoints on every launch/resume into a
+    stat per file. A file rewritten in place with its mtime restored would be
+    missed, so ``EMBODIQ_REHASH=1`` forces full hashing (and refreshes the
+    cache) for a run that must not rely on it.
+
+    Files modified within the last ``RACY_S`` seconds are hashed but not
+    cached: a same-size rewrite inside one timestamp tick would otherwise keep
+    its old mtime and hit a stale entry (git's "racily clean" case).
+    """
+
+    RACY_S = 2.0
+
+    def __init__(self, path=None):
+        self.path = Path(path or HASH_CACHE)
+        self.force = os.environ.get('EMBODIQ_REHASH') == '1'
+        try:
+            self.entries = json.loads(self.path.read_text())
+        except (OSError, ValueError):
+            self.entries = {}
+        self.dirty = {}
+
+    def digest(self, path):
+        """(sha256, from_cache)"""
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        key = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'ino': st.st_ino}
+        hit = self.entries.get(real)
+        if not self.force and hit and all(hit.get(k) == v for k, v in key.items()):
+            return hit['sha256'], True
+        value = digest(real)
+        if time.time_ns() - st.st_mtime_ns >= self.RACY_S * 1e9:
+            self.entries[real] = self.dirty[real] = {**key, 'sha256': value}
+        return value, False
+
+    def save(self):
+        """Merge new entries into the file under a lock; concurrent runs may share it."""
+        if not self.dirty:
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with open(self.path.with_suffix('.lock'), 'a+') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                current = json.loads(self.path.read_text())
+            except (OSError, ValueError):
+                current = {}
+            current.update(self.dirty)
+            _atomic(self.path, current)
+        self.dirty = {}
+
+
+def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None):
+    """Hash real inputs on launch/resume; never trust path-only identity.
+
+    ``progress(done_bytes, total_bytes, cached_bytes, files_done, files_total)``
+    is called as files are verified, so a launch can show where it is.
+    """
+    cache = cache or HashCache()
     manifest = read(plan['resource_inputs_source'])
     actual = hashlib.sha256(json.dumps(manifest['tasks'], sort_keys=True).encode()).hexdigest()
     if manifest.get('manifest_sha256') != actual:
@@ -207,28 +270,41 @@ def bind_inputs(root, plan, *, stop=lambda: False):
         files.update(weights)
         if job.get('dataset_stats'):
             files.add(Path(job['dataset_stats']))
+    # Observations and initial states have recorded hashes to check against;
+    # they are verified in the single hashing pass below, not hashed twice.
+    expected = {}
     selected_suites = set(plan['config']['benchmark']['suites'])
     for task in manifest['tasks']:
         if task['suite'] in selected_suites:
             for row in task['observations']:
                 p = ROOT / row['path']
-                if digest(p) != row['sha256']:
-                    raise ValueError(f'resource observation changed: {p}')
+                expected[p] = (row['sha256'], f'resource observation changed: {p}')
                 files.add(p)
     episodes = read(plan['episode_source'])
     for task in episodes['tasks']:
         if task['suite'] in selected_suites:
             p = Path(task['initial_state_path'])
-            if digest(p) != task['initial_state_file_sha256']:
-                raise ValueError(f'initial states changed: {p}')
+            expected[p] = (task['initial_state_file_sha256'], f'initial states changed: {p}')
             files.add(p)
+    ordered = sorted(files)
+    sizes = {p: p.stat().st_size for p in ordered}
+    total, done, cached = sum(sizes.values()), 0, 0
     hashes = {}
-    for p in sorted(files):
-        if stop():
-            raise InterruptedError('stop requested during input hashing')
-        hashes[str(p)] = digest(p)
-        if p in uploaded_hashes and hashes[str(p)] != uploaded_hashes[p]:
-            raise ValueError(f'uploaded checkpoint file changed: {p.name}; upload a new checkpoint')
+    try:
+        for i, p in enumerate(ordered):
+            if stop():
+                raise InterruptedError('stop requested during input hashing')
+            hashes[str(p)], hit = cache.digest(p)
+            done += sizes[p]
+            cached += sizes[p] if hit else 0
+            if progress is not None:
+                progress(done, total, cached, i + 1, len(ordered))
+            if p in expected and hashes[str(p)] != expected[p][0]:
+                raise ValueError(expected[p][1])
+            if p in uploaded_hashes and hashes[str(p)] != uploaded_hashes[p]:
+                raise ValueError(f'uploaded checkpoint file changed: {p.name}; upload a new checkpoint')
+    finally:
+        cache.save()
     envs = {}
     code = "import importlib.metadata as m,json,sys; print(json.dumps({'python':sys.version,'packages':sorted((d.metadata.get('Name',''),d.version) for d in m.distributions())}))"
     for binary in sorted({j['python'] for j in plan['jobs']}):
@@ -359,7 +435,16 @@ def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
             state.pop('reasons', None)
             save()
             print(f'[{state["run_id"]}] verifying checkpoint, input and source hashes', flush=True)
-            identity = bind_inputs(root, plan, stop=stop)
+            last_save = [0.0]
+
+            def hashing(done, total, cached, files_done, files_total):
+                state['preflight'] = {'done_bytes': done, 'total_bytes': total, 'cached_bytes': cached,
+                                      'files_done': files_done, 'files_total': files_total}
+                now = time.monotonic()
+                if now - last_save[0] >= 2 or files_done == files_total:
+                    last_save[0] = now
+                    save()
+            identity = bind_inputs(root, plan, stop=stop, progress=hashing)
             if state.get('input_identity_sha256') not in (None, identity):
                 raise ValueError('input identity file changed')
             state['input_identity_sha256'] = identity
@@ -400,8 +485,9 @@ def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
                         save()
                         time.sleep(min(2, max(.1, deadline - time.monotonic())))
                 with gpu_lock:
-                    current.update(status='running', attempts=current['attempts'] + 1)
+                    current.update(status='running', attempts=current['attempts'] + 1, started=time.time())
                     current.pop('error', None)
+                    state.pop('preflight', None)
                     state['phase'] = 'running'
                     log = root / 'logs' / f'{current["job_id"]}.log'
                     log.parent.mkdir(exist_ok=True)

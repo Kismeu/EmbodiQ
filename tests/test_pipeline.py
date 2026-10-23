@@ -344,3 +344,52 @@ def test_obsolete_run_cannot_resume_model_execution(tmp_path, backend, monkeypat
     monkeypatch.setattr(p, 'run_child', lambda *a, **k: pytest.fail('unsupported protocol started'))
     with pytest.raises(ValueError, match='formal'):
         p.execute_pipeline(root, resume=True)
+
+
+def test_hash_cache_hits_until_the_file_changes(tmp_path, monkeypatch):
+    import os
+    f = tmp_path / 'weights.bin'
+    f.write_bytes(b'a' * 1000)
+    cache = p.HashCache(tmp_path / 'cache.json')
+    assert cache.digest(f)[1] is False and cache.digest(f)[1] is False  # just written: never cached
+    old = f.stat().st_mtime_ns - 10**10
+    os.utime(f, ns=(old, old))
+    first, hit = cache.digest(f)
+    assert not hit and first == p.digest(f)
+    cache.save()
+    again = p.HashCache(tmp_path / 'cache.json')
+    assert again.digest(f) == (first, True)
+    f.write_bytes(b'b' * 1000)  # same size, new content: a recent mtime is never a hit
+    changed, hit = again.digest(f)
+    assert not hit and changed == p.digest(f) != first
+    older = old - 10**9  # a different old mtime (restoring the cached one exactly is the documented blind spot)
+    os.utime(f, ns=(older, older))
+    assert again.digest(f) == (changed, False)  # cached now, under the rewritten content
+    assert again.digest(f) == (changed, True)
+    monkeypatch.setenv('EMBODIQ_REHASH', '1')
+    assert p.HashCache(tmp_path / 'cache.json').digest(f)[1] is False
+
+
+def test_input_binding_reports_progress_and_reuses_cache(tmp_path, monkeypatch):
+    cfg = config(tmp_path)
+    resource = tmp_path / 'inputs.json'
+    write(resource, {'tasks': [], 'manifest_sha256': hashlib.sha256(b'[]').hexdigest()})
+    cfg['resource']['fixed_input_manifest'] = str(resource)
+    root, _ = p.create_pipeline(cfg, tmp_path / 'runs')
+    plan = p.read(root / 'plan.json')
+    frozen = tmp_path / 'episodes.json'
+    write(frozen, {'tasks': []})
+    plan['episode_source'] = str(frozen)
+    monkeypatch.setattr(p, '_source_files', lambda plan: set())
+    seen = []
+    p.bind_inputs(root, plan, progress=lambda *a: seen.append(a))
+    done, total, cached, files_done, files_total = seen[-1]
+    assert done == total > 0 and cached == 0 and files_done == files_total
+    assert [s[0] for s in seen] == sorted(s[0] for s in seen)  # monotonic
+    import os
+    for f in (f for f in tmp_path.rglob('*') if f.is_file()):  # old enough to be cached on the next pass
+        os.utime(f, ns=(f.stat().st_mtime_ns - 10**10,) * 2)
+    p.bind_inputs(root, plan)
+    seen.clear()
+    p.bind_inputs(root, plan, progress=lambda *a: seen.append(a))
+    assert seen[-1][2] == seen[-1][1]  # a later launch: everything from the cache

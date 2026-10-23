@@ -453,3 +453,5 @@ td.job-complete{color:var(--good)}td.job-failed,td.job-interrupted{color:var(--b
 .rescue-facts{display:grid;grid-template-columns:max-content 1fr;gap:6px 14px;margin:0;font-size:13px}
 .rescue-facts dt{color:var(--muted)}.rescue-facts dd{margin:0;color:var(--ink)}
 .help-icon{margin-left:4px;color:var(--muted);cursor:help;font-weight:400}.help-icon:focus{outline:2px solid var(--accent);border-radius:50%}
+.live-progress{margin:6px 0 0;font-size:13px;color:var(--accent-ink)}
+.stage-progress{display:block;font-size:12px;color:var(--accent-ink);margin-top:2px}

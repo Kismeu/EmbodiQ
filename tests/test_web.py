@@ -226,3 +226,20 @@ def test_default_profile_is_formal_and_old_records_are_hidden(http, app):
     assert http(f'/api/runs/{root.name}')[0] == 404
     assert http(f'/api/runs/{root.name}/report')[0] == 404
     assert (root / 'run.json').exists()
+
+
+def test_stage_progress_reads_loading_and_episode_lines(tmp_path):
+    from embodiq.web.server import stage_progress
+    log = tmp_path / 'stage.log'
+    job = {'stage': 'rollout', 'log': str(log), 'started': 100.0}
+    plan_job = {'trials': 50, 'task_ids': list(range(10))}
+    log.write_text('{"command": []}\nGym has been unmaintained\n')
+    assert stage_progress(job, plan_job, now=180.0) == {
+        'elapsed_s': 80.0, 'episodes_total': 500, 'tasks_total': 10, 'episodes_done': 0, 'state': 'loading'}
+    log.write_text('[libero_spatial/fp16] model loaded in 76.2s\n'
+                   '[libero_spatial] task 0: already done, skipping\n'
+                   '[libero_spatial] task 1 episode 1/50 status=success successes=1 errors=0\n'
+                   '[libero_spatial] task 1 episode 2/50 status=timeout successes=1 errors=0\n')
+    got = stage_progress(job, plan_job, now=200.0)
+    assert (got['state'], got['episodes_done'], got['task'], got['tasks_started']) == ('running', 52, 1, 2)
+    assert stage_progress({'stage': 'resource', 'started': 1.0}, None, now=3.0) == {'elapsed_s': 2.0, 'state': 'running'}

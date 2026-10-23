@@ -327,13 +327,33 @@ function selectRun(id){
   const run=allRuns.find(x=>x.run_id===id);if(run)renderStatus(run);renderRunList();
   if($('log-details').open)logs().catch(e=>notice(e.message));
 }
+const gb=bytes=>(bytes/2**30).toFixed(1);
+function duration(seconds){if(!finite(seconds))return '';const s=Math.max(0,Math.round(seconds)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);
+  return h?`${h} 小时 ${m} 分`:m?`${m} 分 ${s%60} 秒`:`${s} 秒`;}
+function stageProgressText(job){
+  const p=job.progress;if(!p)return '';
+  const spent=p.elapsed_s!=null?`已用 ${duration(p.elapsed_s)}`:'';
+  if(p.state==='loading')return `正在加载模型与仿真环境（${spent||'刚开始'}）`;
+  if(p.episodes_total)return `回合 ${p.episodes_done.toLocaleString('en-US')} / ${p.episodes_total.toLocaleString('en-US')}${p.tasks_started?` · 第 ${p.tasks_started} / ${p.tasks_total} 项任务`:''}${spent?` · ${spent}`:''}`;
+  return spent?`运行中 · ${spent}`:'运行中';
+}
 function renderStatus(data){
   state=data;$('runs').value=current;$('report-run').value=current;
   $('phase').textContent=data.stop_requested&&data.active?'正在停止':phases[data.phase]||'状态待确认';
   $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpu!==undefined?' · 显卡 '+data.gpu:''}`;
   $('run-id').textContent=data.run_id;$('count').textContent=data.source==='archive'?`共 ${data.n_episodes.toLocaleString('en-US')} 回合`:`已完成 ${data.completed} / ${data.total} 阶段`;
   if(data.source!=='archive')$('run-meta').textContent+=' · 权重：'+(data.weight_sources?.length?data.weight_sources.map(row=>`${modelNames[row.model]||row.model} / ${suiteNames[row.suite]||row.suite}：${row.name}`).join('；'):'服务器默认权重');
-  $('progress').hidden=data.source==='archive';$('progress').max=data.total||1;$('progress').value=data.completed;
+  $('progress').hidden=data.source==='archive';
+  const running=data.jobs.find(j=>j.status==='running'&&j.progress),live=$('live-progress');
+  if(data.phase==='preflight'&&data.preflight){
+    const f=data.preflight;$('progress').max=f.total_bytes||1;$('progress').value=f.done_bytes;
+    live.textContent=`正在校验模型与输入：${gb(f.done_bytes)} / ${gb(f.total_bytes)} GB · 第 ${f.files_done} / ${f.files_total} 个文件${f.cached_bytes?`（其中 ${gb(f.cached_bytes)} GB 与上次相同，无需重算）`:''}。首次校验大模型权重可能需要几分钟，之后会快很多。`;
+  }else{
+    const fraction=running?.progress?.episodes_total?running.progress.episodes_done/running.progress.episodes_total:0;
+    $('progress').max=(data.total||1)*100;$('progress').value=Math.round((data.completed+fraction)*100);
+    live.textContent=running?`当前：${stageLabel(running)} · ${stageProgressText(running)}`:'';
+  }
+  live.hidden=!live.textContent;
   $('cancel').disabled=!data.active||data.stop_requested;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
   $('reasons').textContent=data.reasons.map(readableError).join('\n')||(data.phase==='interrupted'?'执行进程已退出。点击“继续评测”后，将检查已完成结果并恢复运行。':'');
   const signature=JSON.stringify(data.jobs);
@@ -342,6 +362,7 @@ function renderStatus(data){
     $('stages').replaceChildren(...data.jobs.map(job=>{const li=node('li'),name=stageName(job),left=node('div'),right=node('div',undefined,'stage-right');
       left.append(node('span',name.title,'stage-heading'),node('span',name.context,'stage-context'));
       right.append(node('span',job.attempts?`已执行 ${job.attempts} 次`:'尚未执行','stage-attempt'),node('span',phases[job.status]||'已中断',`badge ${job.status}`));
+      if(job.progress)left.append(node('span',stageProgressText(job),'stage-progress'));
       if(job.error)left.append(node('span',readableError(job.error),'error'));li.append(left,right);return li;}));
   }
   const selected=$('log-stage').value;
