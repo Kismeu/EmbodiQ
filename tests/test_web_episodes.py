@@ -216,3 +216,14 @@ def test_rescue_job_start_preconditions_and_states(app, tmp_path, backend, monke
         app.rescue_cancel(run_id, key)  # not running
     with pytest.raises(APIError):
         app.rescue_log(run_id, '../../plan')
+
+
+def test_preview_estimates_time_and_flags_large_runs(app):
+    from test_web import body
+    from embodiq.web.server import SECONDS_PER_EPISODE, STAGE_OVERHEAD_S
+    small = app.preview(body())  # 500 OpenVLA episodes: few episodes, but many hours
+    assert small['episodes'] == 500
+    assert small['estimated_seconds'] == 500 * SECONDS_PER_EPISODE['openvla'] + 2 * STAGE_OVERHEAD_S
+    assert small['large']  # > 2 h
+    big = app.preview(dict(body(), suites=['libero_spatial', 'libero_object', 'libero_goal', 'libero_10'], methods=['fp16', 'rtn']))
+    assert big['episodes'] == 4000 and big['large'] and big['estimated_seconds'] > small['estimated_seconds']

@@ -7,7 +7,7 @@ const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_o
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
 const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],episodes:['回合回看','播放失败回合，逐步对照量化模型与原始精度的动作。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
 let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
-let gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
+let lastPreview=null,gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
 let uploadCaps=null,assetRows=[],assetFiles=[],assetBusy=false,assetPaused=false,assetRequest=null,assetsRefreshing=false;
 function node(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;}
@@ -304,7 +304,11 @@ async function preview(){
   if(body.gpu===null){$('estimate').textContent='请先从列表选择显卡。';return;}
   if(!$('wait').checkValidity()){$('estimate').textContent='请填写有效的等待秒数。';return;}
   try{const data=await api('preview',body);if(revision!==previewRevision)return;
-    $('estimate').textContent=`共 ${data.episodes.toLocaleString('en-US')} 回合，${data.total_stages} 个执行阶段`;$('submit').disabled=submitting;
+    lastPreview=data;
+    $('estimate').replaceChildren(node('span',`共 ${data.episodes.toLocaleString('en-US')} 回合，${data.total_stages} 个执行阶段`),
+      node('small',`粗略预计 ${duration(data.estimated_seconds)}（按以往每回合耗时估算，实际取决于显卡与负载）`,'block'));
+    if(data.large)$('estimate').append(node('small','规模较大，提交前会再次确认。','block warn-text'));
+    $('submit').disabled=submitting;
   }catch(e){if(revision===previewRevision)$('estimate').textContent=readableError(e.message);}
 }
 function stageName(job){
@@ -329,6 +333,7 @@ function selectRun(id){
 }
 const gb=bytes=>(bytes/2**30).toFixed(1);
 function duration(seconds){if(!finite(seconds))return '';const s=Math.max(0,Math.round(seconds)),h=Math.floor(s/3600),m=Math.floor(s%3600/60);
+  if(h>=48)return `约 ${(s/86400).toFixed(1)} 天`;
   return h?`${h} 小时 ${m} 分`:m?`${m} 分 ${s%60} 秒`:`${s} 秒`;}
 function stageProgressText(job){
   const p=job.progress;if(!p)return '';
@@ -424,10 +429,22 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGpu
 $('create-form').addEventListener('submit',async event=>{
   event.preventDefault();if(submitting)return;
   if(selectedGpu()===null||!$('create-form').reportValidity()){await preview();return;}
+  if(lastPreview?.large&&!(await confirmLargeRun(lastPreview)))return;
   submitting=true;$('submit').disabled=true;notice();
   try{const data=await api('runs',selection());current=data.run_id;clearReport();location.hash='tasks';await refresh();}
   catch(e){notice(e.message);}finally{submitting=false;await preview();}
 });
+function confirmLargeRun(data){
+  const dialog=$('confirm-run'),body=$('confirm-run-body'),sel=selection();
+  body.replaceChildren(node('p',`将运行 ${data.episodes.toLocaleString('en-US')} 回合、${data.total_stages} 个执行阶段，粗略预计 ${duration(data.estimated_seconds)}，期间独占显卡 ${data.gpu}。`),
+    node('p',`模型：${sel.models.map(x=>modelNames[x]||x).join('、')}；方法：${sel.methods.map(x=>methodNames[x]||x).join('、')}；任务集合：${sel.suites.map(x=>suiteNames[x]||x).join('、')}。`));
+  return new Promise(resolve=>{
+    const done=ok=>{dialog.close();resolve(ok);};
+    $('confirm-run-ok').onclick=()=>done(true);$('confirm-run-cancel').onclick=()=>done(false);
+    dialog.oncancel=e=>{e.preventDefault();done(false);};
+    dialog.showModal();$('confirm-run-cancel').focus();
+  });
+}
 $('refresh').onclick=refresh;
 $('runs').onchange=()=>selectRun($('runs').value);$('report-run').onchange=()=>selectRun($('report-run').value);
 $('run-search').oninput=renderRunList;$('run-filter').onchange=renderRunList;

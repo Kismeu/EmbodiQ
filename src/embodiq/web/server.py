@@ -61,6 +61,11 @@ def stage_progress(job, plan_job, now=None):
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
+# Rough wall time per episode, from earlier unified runs on this server, rounded up; plus
+# per-stage overhead (model load, environment set-up, resource bench). Only an estimate.
+SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
+STAGE_OVERHEAD_S = 120
+LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
 RESCUE_FILTERS = {'critical_point', 'recoverable_to_end', 'not_quantization_induced', 'any', 'none'}
 
@@ -134,9 +139,13 @@ class Workbench:
         cfg, gpu, wait = self.selection(body)
         jobs = build_plan(cfg)
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
+        episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
+        seconds = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
+                   + (len(jobs) + resources) * STAGE_OVERHEAD_S)
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
-                'total_stages': len(jobs) + resources + 1,
-                'episodes': sum(len(j['task_ids']) * j['trials'] for j in jobs),
+                'total_stages': len(jobs) + resources + 1, 'episodes': episodes,
+                'estimated_seconds': seconds,
+                'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
                 'gpu': gpu, 'wait_seconds': wait, 'record': cfg['record']}
 
     def start(self, path, gpu, wait, *, resume):
