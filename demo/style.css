@@ -462,3 +462,5 @@ td.job-complete{color:var(--good)}td.job-failed,td.job-interrupted{color:var(--b
 button.danger{color:var(--bad);border-color:var(--bad)}button.danger:hover:not(:disabled){background:var(--bad-soft)}
 #run-dialog input{width:100%;margin-top:4px}
 button.danger-solid{background:var(--bad);border-color:var(--bad);color:#fff}button.danger-solid:hover{filter:brightness(1.08)}
+.tl-mark:focus{outline:none}.tl-mark:focus-visible text{fill:var(--accent-ink);font-weight:600;text-decoration:underline}
+td .text-button+.text-button{margin-left:12px}
