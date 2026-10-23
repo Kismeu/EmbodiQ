@@ -113,6 +113,7 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
 }
 function selection(){
   const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value),record:$('record').value};
+  if($('run-name').value.trim())body.name=$('run-name').value.trim();
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
   const weights={};
   for(const select of $('weight-sources').querySelectorAll('select'))if(select.value)(weights[select.dataset.model]??={})[select.dataset.suite]=select.value;
@@ -321,7 +322,7 @@ function dateLabel(run){
   const match=run.run_id.match(/^(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/);
   return match?`${match[2]}-${match[3]} ${match[4]}:${match[5]}:${match[6]}`:(run.created||'时间未记录');
 }
-function runLabel(run){return `${dateLabel(run)} · ${run.models.map(x=>modelNames[x]||x).join(' / ')} · ${run.source==='archive'?'已完成评测':'正式评测'} · ${run.run_id.slice(-4)}`;}
+function runLabel(run){return run.name?`${run.name} · ${dateLabel(run)} · ${run.run_id.slice(-4)}`:`${dateLabel(run)} · ${run.models.map(x=>modelNames[x]||x).join(' / ')} · ${run.source==='archive'?'已完成评测':'正式评测'} · ${run.run_id.slice(-4)}`;}
 function setOptions(id,options,value){
   const signature=JSON.stringify(options);if($(id).dataset.options!==signature){$(id).replaceChildren(...options.map(([text,v])=>new Option(text,v)));$(id).dataset.options=signature;}$(id).value=value;
 }
@@ -359,7 +360,7 @@ function renderStatus(data){
     live.textContent=running?`当前：${stageLabel(running)} · ${stageProgressText(running)}`:'';
   }
   live.hidden=!live.textContent;
-  $('cancel').disabled=!data.active||data.stop_requested;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
+  $('cancel').disabled=!data.active||data.stop_requested;$('rename-run').disabled=false;$('delete-run').disabled=data.active;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
   $('reasons').textContent=data.reasons.map(readableError).join('\n')||(data.phase==='interrupted'?'执行进程已退出。点击“继续评测”后，将检查已完成结果并恢复运行。':'');
   const signature=JSON.stringify(data.jobs);
   if($('stages').dataset.jobs!==signature){
@@ -376,14 +377,14 @@ function renderStatus(data){
 function renderRunList(){
   const search=$('run-search').value.trim().toLowerCase(),filter=$('run-filter').value;
   const runs=allRuns.filter(run=>{
-    const text=[run.run_id,runLabel(run),...run.methods.map(x=>methodNames[x]||x),...run.suites.map(x=>suiteNames[x]||x)].join(' ').toLowerCase();
+    const text=[run.run_id,run.name||'',runLabel(run),...run.methods.map(x=>methodNames[x]||x),...run.suites.map(x=>suiteNames[x]||x)].join(' ').toLowerCase();
     const matches=filter==='all'||filter==='active'&&run.active||filter==='complete'&&run.phase==='complete'&&!run.active||filter==='attention'&&!run.active&&['blocked','failed','stopped','interrupted'].includes(run.phase);
     return matches&&text.includes(search);
   });
   $('run-total').textContent=allRuns.length;$('run-empty').hidden=!!runs.length;$('run-empty').textContent=allRuns.length?'没有符合筛选条件的实验。':'还没有评测记录。点击“新建评测”开始。';
   const signature=JSON.stringify([runs,current]);if($('run-rows').dataset.rows===signature)return;$('run-rows').dataset.rows=signature;
   $('run-rows').replaceChildren(...runs.map(run=>{const tr=node('tr',undefined,run.run_id===current?'selected':undefined);
-    const title=node('td',run.models.map(x=>modelNames[x]||x).join(' / '));title.append(node('small',`${dateLabel(run)} · ${run.source==='archive'?'已完成评测':'正式评测'} · ${run.run_id.slice(-4)}`));
+    const title=node('td',run.name||run.models.map(x=>modelNames[x]||x).join(' / '));title.append(node('small',`${run.name?run.models.map(x=>modelNames[x]||x).join(' / ')+' · ':''}${dateLabel(run)} · ${run.source==='archive'?'已完成评测':'正式评测'} · ${run.run_id.slice(-4)}`));
     const status=node('td');status.append(node('span',run.stop_requested&&run.active?'正在停止':phases[run.phase]||'状态待确认',`badge ${run.phase}`));
     const action=node('td'),button=node('button','查看详情','text-button');button.type='button';button.onclick=()=>{selectRun(run.run_id);$('monitor-title').scrollIntoView({block:'start'});};action.append(button);
     tr.append(title,node('td',run.methods.map(x=>methodNames[x]||x).join('、')),node('td',run.suites.map(x=>suiteNames[x]||x).join('、')),status,node('td',run.source==='archive'?`${run.n_episodes.toLocaleString('en-US')} 回合`:`${run.completed} / ${run.total} 阶段`),action);return tr;}));
@@ -445,6 +446,34 @@ function confirmLargeRun(data){
     dialog.showModal();$('confirm-run-cancel').focus();
   });
 }
+function runDialog({title,text,label,value='',ok,check,danger=false}){
+  const dialog=$('run-dialog'),input=$('run-dialog-input');
+  $('run-dialog-title').textContent=title;$('run-dialog-text').textContent=text;$('run-dialog-label').textContent=label;
+  $('run-dialog-ok').textContent=ok;$('run-dialog-ok').className=danger?'danger-solid':'primary';$('run-dialog-error').textContent='';input.value=value;
+  return new Promise(resolve=>{
+    const done=v=>{dialog.close();resolve(v);};
+    $('run-dialog-ok').onclick=()=>{const error=check?check(input.value):'';if(error){$('run-dialog-error').textContent=error;return;}done(input.value);};
+    $('run-dialog-cancel').onclick=()=>done(null);dialog.oncancel=e=>{e.preventDefault();done(null);};
+    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('run-dialog-ok').click();}};
+    dialog.showModal();input.focus();input.select();
+  });
+}
+$('rename-run').onclick=async()=>{
+  const run=allRuns.find(r=>r.run_id===current);if(!run)return;
+  const name=await runDialog({title:'重命名评测',text:`评测编号 ${run.run_id}`,label:'新名称（最多 60 字，留空则恢复自动命名）',value:run.name||'',ok:'保存',
+    check:v=>v.trim().length>60?'名称最多 60 个字':''});
+  if(name===null)return;
+  try{await api(`runs/${run.run_id}/rename`,{name:name.trim()});await refresh();}catch(e){notice(e.message);}
+};
+$('delete-run').onclick=async()=>{
+  const run=allRuns.find(r=>r.run_id===current);if(!run)return;
+  const tail=run.run_id.slice(-4);
+  const answer=await runDialog({title:'删除评测',text:`将删除“${runLabel(run)}”的全部结果、日志与录制。删除后不再显示；文件会移到服务器上评测目录下的 .trash 文件夹，可由管理员恢复或清理。`,
+    label:`请输入评测编号末 4 位“${tail}”以确认`,ok:'删除',danger:true,check:v=>v.trim()===tail?'':'输入不一致'});
+  if(answer===null)return;
+  try{await api(`runs/${run.run_id}/delete`,{confirm:run.run_id});current='';clearReport();notice('评测已删除（已移到 .trash）。','info');await refresh();}
+  catch(e){notice(e.message);}
+};
 $('refresh').onclick=refresh;
 $('runs').onchange=()=>selectRun($('runs').value);$('report-run').onchange=()=>selectRun($('report-run').value);
 $('run-search').oninput=renderRunList;$('run-filter').onchange=renderRunList;

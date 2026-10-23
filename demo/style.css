@@ -459,3 +459,6 @@ td.job-complete{color:var(--good)}td.job-failed,td.job-interrupted{color:var(--b
 .confirm-dialog::backdrop{background:rgba(15,17,20,.45)}.confirm-dialog h2{margin:0 0 10px;font-size:17px}.confirm-dialog .actions{justify-content:flex-end;gap:10px;margin-top:14px}
 .block{display:block}.warn-text{color:var(--warn)}
 .estimate small{font-weight:400;color:var(--ink-2);margin-top:4px}
+button.danger{color:var(--bad);border-color:var(--bad)}button.danger:hover:not(:disabled){background:var(--bad-soft)}
+#run-dialog input{width:100%;margin-top:4px}
+button.danger-solid{background:var(--bad);border-color:var(--bad);color:#fff}button.danger-solid:hover{filter:brightness(1.08)}

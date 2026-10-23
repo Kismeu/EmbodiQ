@@ -23,6 +23,8 @@
 <form id="create-form" class="create-layout">
 <div class="panel form-panel">
 <div class="section-head"><h2>评测配置</h2><span class="muted">模型与方法可多选</span></div>
+<label for="run-name">评测名称 <span class="muted">可选</span></label><input id="run-name" type="text" maxlength="60" placeholder="例如：VLA-Adapter 量化对比（任务目标）" autocomplete="off">
+<p class="hint">用于在列表中识别这次评测，之后可在“任务管理”中修改。不填写时按时间与模型自动命名。</p>
 <fieldset><legend>选择模型</legend><div id="models" class="choices model-choices"></div></fieldset>
 <fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化用于比较压缩后的任务表现与资源占用。</p></fieldset>
 <fieldset><legend>任务集合 <span class="muted">LIBERO</span></legend><div id="suites" class="choices suite-choices"></div></fieldset>
@@ -51,7 +53,7 @@
 <section class="panel monitor" aria-labelledby="monitor-title"><div class="section-head"><h2 id="monitor-title">实验详情</h2><a href="#results" class="text-link">查看评测结果</a></div>
 <label for="runs">选择实验</label><select id="runs"><option value="">正在加载…</option></select><p id="run-meta" class="hint">请选择已有实验。</p><details class="run-identity"><summary>实验编号</summary><code id="run-id">—</code></details>
 <div class="run-summary"><strong id="phase">暂无任务</strong><span id="count">0 / 0 阶段</span></div><progress id="progress" value="0" max="1" aria-label="阶段完成进度"></progress><p id="live-progress" class="live-progress" role="status" aria-live="polite" hidden></p>
-<div class="actions"><button id="cancel" type="button" disabled>停止评测</button><button id="resume" type="button" disabled>继续评测</button><span class="hint">继续评测时，使用“新建评测”中的显卡设置。</span></div>
+<div class="actions"><button id="cancel" type="button" disabled>停止评测</button><button id="resume" type="button" disabled>继续评测</button><button id="rename-run" type="button" disabled>重命名</button><button id="delete-run" type="button" class="danger" disabled>删除</button><span class="hint">继续评测时，使用“新建评测”中的显卡设置。</span></div>
 <p id="reasons" class="error" role="status"></p><ol id="stages" class="stages"><li class="empty">选择实验后，这里会显示各阶段的执行情况。</li></ol>
 <details id="log-details" class="technical"><summary>运行日志 <span>排查问题时查看</span></summary><div class="log-heading"><label for="log-stage">日志来源</label><select id="log-stage"><option value="">整体运行日志</option></select></div><pre id="logs" tabindex="0" aria-label="最近运行日志">等待日志…</pre><p class="hint">保留程序原始输出，每 3 秒刷新；日志较长时仅显示末尾部分。</p></details>
 </section></section>
@@ -118,6 +120,9 @@
 <div id="asset-library-list"></div></section>
 </section>
 <footer>量化适配与任务验证<span>当前支持原始精度与四位量化；AWQ、HSA 待接入。</span></footer>
+<dialog id="run-dialog" class="confirm-dialog" aria-labelledby="run-dialog-title"><h2 id="run-dialog-title"></h2><p id="run-dialog-text"></p>
+<label for="run-dialog-input" id="run-dialog-label"></label><input id="run-dialog-input" type="text" maxlength="60" autocomplete="off"><p id="run-dialog-error" class="error" role="alert"></p>
+<div class="actions"><button id="run-dialog-cancel" type="button">取消</button><button id="run-dialog-ok" type="button" class="primary"></button></div></dialog>
 <dialog id="confirm-run" class="confirm-dialog" aria-labelledby="confirm-run-title"><h2 id="confirm-run-title">这是一次大规模评测</h2><div id="confirm-run-body"></div>
 <p class="hint">建议先只选一个模型、一个任务集合试跑（约 500 回合），确认流程正常后再提交完整评测。</p>
 <div class="actions"><button id="confirm-run-cancel" type="button">返回修改</button><button id="confirm-run-ok" type="button" class="primary">仍然开始评测</button></div></dialog>

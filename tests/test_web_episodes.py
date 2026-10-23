@@ -227,3 +227,32 @@ def test_preview_estimates_time_and_flags_large_runs(app):
     assert small['large']  # > 2 h
     big = app.preview(dict(body(), suites=['libero_spatial', 'libero_object', 'libero_goal', 'libero_10'], methods=['fp16', 'rtn']))
     assert big['episodes'] == 4000 and big['large'] and big['estimated_seconds'] > small['estimated_seconds']
+
+
+def test_rename_and_delete_run(app, tmp_path, backend):  # noqa: F811
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    root = app.root / run_id
+    assert app.status(run_id)['name'] == ''
+    assert app.rename(run_id, {'name': '  量化\x07 对比\n第一轮 '})['name'] == '量化 对比 第一轮'
+    assert (root / 'meta.json').is_file() and p.digest(root / 'plan.json')  # plan untouched
+    for bad in ({'name': 'x' * 61}, {'name': 3}, {'title': 'x'}):
+        with pytest.raises(APIError):
+            app.rename(run_id, bad)
+    with pytest.raises(APIError) as exc:
+        app.delete(run_id, {'confirm': run_id[:-1]})
+    assert exc.value.status == 400
+    with p.lock(root / '.controller.lock'):
+        with pytest.raises(APIError) as exc:
+            app.delete(run_id, {'confirm': run_id})
+        assert exc.value.status == 409
+    (root / 'rescue_jobs').mkdir(exist_ok=True)
+    with p.lock(root / 'rescue_jobs/x.y.z.lock'):
+        with pytest.raises(APIError) as exc:
+            app.delete(run_id, {'confirm': run_id})
+        assert exc.value.status == 409
+    out = app.delete(run_id, {'confirm': run_id})
+    assert out['deleted'] and (app.root / '.trash' / run_id / 'run.json').is_file() and not root.exists()
+    assert run_id not in [r['run_id'] for r in app.runs()['runs']]
+    with pytest.raises(APIError) as exc:
+        app.status(run_id)
+    assert exc.value.status == 404

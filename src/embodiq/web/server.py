@@ -61,6 +61,19 @@ def stage_progress(job, plan_job, now=None):
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4})?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
+NAME_MAX = 60
+
+
+def clean_name(value):
+    """A display name: optional, single line, at most NAME_MAX characters."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise APIError(400, '评测名称需为文字')
+    name = ' '.join(''.join(ch if ch.isprintable() else ' ' if ch.isspace() else '' for ch in value).split())
+    if len(name) > NAME_MAX:
+        raise APIError(400, f'评测名称最多 {NAME_MAX} 个字')
+    return name
 # Rough wall time per episode, from earlier unified runs on this server, rounded up; plus
 # per-stage overhead (model load, environment set-up, resource bench). Only an estimate.
 SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
@@ -114,7 +127,7 @@ class Workbench:
         return caps
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights', 'record'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights', 'record', 'name'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -172,10 +185,54 @@ class Workbench:
 
     def create(self, body):
         cfg, gpu, wait = self.selection(body)
+        name = clean_name(body.get('name'))
         with self.mutex:
             path, state = p.create_pipeline(cfg, self.root)
+            if name:
+                self._write_meta(path, name)
             self.start(path, gpu, wait, resume=False)
         return self.status(state['run_id'])
+
+    # A display name lives beside the run, outside plan.json, whose digest the
+    # run's integrity checks depend on; renaming must not invalidate a run.
+    @staticmethod
+    def _write_meta(path, name):
+        from embodiq.runner import _atomic
+        _atomic(path / 'meta.json', {'name': name})
+
+    @staticmethod
+    def _meta(path):
+        try:
+            return p.read(path / 'meta.json')
+        except (OSError, ValueError):
+            return {}
+
+    def rename(self, run_id, body):
+        path = self.path(run_id)
+        if not isinstance(body, dict) or set(body) != {'name'}:
+            raise APIError(400, '请求需包含 name')
+        self._write_meta(path, clean_name(body['name']))
+        return self.status(run_id)
+
+    def delete(self, run_id, body):
+        """Move a finished or stopped run to <runs root>/.trash; refused while anything runs in it."""
+        import shutil
+        import time
+        path = self.path(run_id)
+        if not isinstance(body, dict) or body.get('confirm') != run_id:
+            raise APIError(400, '请确认要删除的评测编号')
+        if busy(path / '.web-dispatch.lock') or busy(path / '.controller.lock'):
+            raise APIError(409, '评测正在运行，请先停止后再删除')
+        if any(busy(lock) for lock in (path / 'rescue_jobs').glob('*.lock')):
+            raise APIError(409, '失败归因分析正在运行，请先停止后再删除')
+        with self.mutex:
+            trash = self.root / '.trash'
+            trash.mkdir(exist_ok=True)
+            target = trash / run_id
+            if target.exists():
+                target = trash / f'{run_id}.{time.strftime("%Y%m%d%H%M%S")}'
+            shutil.move(str(path), str(target))
+        return {'run_id': run_id, 'deleted': True, 'trash': str(target)}
 
     def status(self, run_id):
         path = self.path(run_id)
@@ -188,7 +245,8 @@ class Workbench:
         elif not active and phase in {'running', 'preflight', 'waiting_for_gpu'}:
             phase = 'interrupted'
         cfg = plan['config']
-        return {'run_id': run_id, 'phase': phase, 'saved_phase': state['phase'], 'active': active,
+        return {'run_id': run_id, 'name': self._meta(path).get('name', ''),
+                'phase': phase, 'saved_phase': state['phase'], 'active': active,
                 'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'),
                 'models': list(cfg['models']), 'methods': cfg['enabled_methods'],
                 'weight_sources': [{'model': family, 'suite': suite, 'asset_id': asset_id,
@@ -724,6 +782,10 @@ class Handler(BaseHTTPRequestHandler):
                 if len(route) == 4:
                     if post and action == 'cancel':
                         return self.reply(202, app.cancel(run_id))
+                    if post and action == 'rename':
+                        return self.reply(200, app.rename(run_id, body))
+                    if post and action == 'delete':
+                        return self.reply(200, app.delete(run_id, body))
                     if post and action == 'resume':
                         return self.reply(202, app.resume(run_id, body))
                     if not post and action == 'logs':

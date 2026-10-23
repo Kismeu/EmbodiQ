@@ -109,6 +109,8 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 | `GET /api/runs/{id}/logs?stage={阶段编号}` | 查看整体或分阶段日志 |
 | `POST /api/runs/{id}/cancel` | 停止评测 |
 | `POST /api/runs/{id}/resume` | 恢复评测 |
+| `POST /api/runs/{id}/rename` | 修改评测名称：`{"name": "…"}`（最多 60 字，空字符串恢复自动命名） |
+| `POST /api/runs/{id}/delete` | 删除评测：`{"confirm": "<运行编号>"}`；运行中或失败归因进行中时拒绝；目录移到评测根目录下的 `.trash/` |
 | `GET /api/runs/{id}/report` | 读取通过完整性检查的报告 |
 | `GET /api/runs/{id}/report/{文件名}` | 下载 Markdown、CSV、PNG 或 SVG |
 | `GET /api/runs/{id}/episodes?model=&method=&suite=&status=&recorded=1` | 列出回合，`status=failed` 表示所有未成功回合 |
@@ -134,7 +136,7 @@ nohup embodiq share --config configs/stage_fp16_rtn.json --runs-root results/pla
 }
 ```
 
-`profile` 可省略，固定使用 `formal`。可选 `"record": "off" | "failures" | "all"` 开启诊断录制，默认 `off`。录制文件被修改后，回看接口会拒绝读取。上述请求为 1,000 回合、5 个阶段。恢复请求仅允许指定 `gpu` 与 `wait_seconds`。
+`profile` 可省略，固定使用 `formal`。可选 `"name"` 为评测命名。预览返回 `estimated_seconds`（按以往每回合耗时粗略估计）与 `large`（超过 2,000 回合或 2 小时），页面据此在提交前确认。可选 `"record": "off" | "failures" | "all"` 开启诊断录制，默认 `off`。录制文件被修改后，回看接口会拒绝读取。上述请求为 1,000 回合、5 个阶段。恢复请求仅允许指定 `gpu` 与 `wait_seconds`。
 
 预览和提交时可加 `"weights": {"openvla": {"libero_spatial": "上传记录ID"}}`，按模型和任务集合替换默认权重。仅接受文件检查通过、模型架构及适用集合均匹配的权重。
 
