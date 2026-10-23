@@ -328,7 +328,7 @@ def generate_report(root):
                        '动作步摊销推理耗时不是机器人端到端响应时间。',
                        '功耗为 NVML 整卡功耗，仅在独占显卡时可归因；能耗按固定输入的计时轮次积分。',
                        '动作误差与夹爪一致率为同一固定输入上量化模型相对原始精度的配对比较（不计时轮次），缺少原始精度测量时不报告。',
-                       '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，查询耗时可能高于原始精度。',
+                       '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，单次推理耗时可能高于原始精度。',
                        '权重、输入与源码在启动/恢复时校验，外部文件运行期间必须保持不变。']}
     out = root / 'report'
     out.mkdir(exist_ok=True)
@@ -340,7 +340,7 @@ def generate_report(root):
         writer.writerows(rows)
     title = 'EmbodiQ 评测结果' if doc['formal'] else '评测结果未完成'
     md = [f'# {title}', '', f'本次评测共 {doc["n_episodes"]:,} 回合。', '',
-          '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 查询耗时（毫秒） | P95 查询耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
+          '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 单次推理耗时（毫秒） | P95 单次推理耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
           '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     model_names = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
     method_names = {'fp16': '原始精度', 'rtn': 'RTN'}
@@ -351,7 +351,7 @@ def generate_report(root):
     for r in aggregates:
         md.append(f'| {model_names.get(r["model"], r["model"])} | {method_names.get(r["method"], r["method"])} | {fmt(r["selected_suites_success_rate"],100)} | {fmt(r["delta_pp_vs_fp16"])} | {fmt(r["steady_nvml_gib"])} | {fmt(r["query_ms"])} '
                   f'| {fmt(r["query_p95_ms"])} | {fmt(r["energy_per_action_mj"])} | {fmt(r["bits_per_param_in_scope"])} | {fmt4(r["action_mean_abs_err"])} | {fmt(r["gripper_agreement"],100)} |')
-    md.extend(['', '成功率以百分比表示。查询耗时宜在同一模型内比较；运行峰值与加载峰值分别统计。',
+    md.extend(['', '成功率以百分比表示。单次推理耗时宜在同一模型内比较；运行峰值与加载峰值分别统计。',
                '', '![性能与资源对比](tradeoffs.png)', '', '## 数据说明', '',
                *[f'- {text}' for text in doc['caveats']], '', 'AWQ、HSA 不包含在本次评测中。',
                '', '<details><summary>实验编号</summary>', '', f'`{plan["run_id"]}`', '', '</details>'])

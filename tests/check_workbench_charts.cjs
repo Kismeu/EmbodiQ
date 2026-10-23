@@ -37,7 +37,7 @@ const root=path.resolve(__dirname,'..'),out=fs.mkdtempSync(path.join(os.tmpdir()
   await checkPoints(selected,'steady_nvml_gib','success_rate');
   const conclusions=await page.locator('.comparison-conclusions').innerText();
   assert(conclusions.includes('97.40% 降至 87.60%（−9.80%）'));assert(!conclusions.includes('−3.80%'));
-  await page.getByRole('button',{name:'查询耗时',exact:true}).click();
+  await page.getByRole('button',{name:'单次推理耗时',exact:true}).click();
   await checkPoints(selected,'query_ms','success_rate');
   async function exportChart(button,filename){
    const pending=page.waitForEvent('download');await page.getByRole('button',{name:button,exact:true}).click();
@@ -47,7 +47,7 @@ const root=path.resolve(__dirname,'..'),out=fs.mkdtempSync(path.join(os.tmpdir()
    return svg;
   }
   const exported=await exportChart('下载当前权衡图（SVG）','tradeoff-latency.svg');
-  assert(exported.includes('任务目标'));assert(exported.includes('平均查询耗时'));
+  assert(exported.includes('任务目标'));assert(exported.includes('平均单次推理耗时'));
   await page.getByRole('button',{name:'峰值显存',exact:true}).click();
   await exportChart('下载当前权衡图（SVG）','tradeoff-memory.svg');
   await exportChart('下载成功率对比图（SVG）','success-rates.svg');

@@ -430,9 +430,13 @@ function deltaNode(value,unit,higherIsBetter,digits=1){
   el.title=flat?'与原始精度持平':good?'优于原始精度':'劣于原始精度';return el;
 }
 function relative(quant,base){return finite(quant)&&finite(base)&&base!==0?100*(quant-base)/base:null;}
+const metricHelp={'单次推理耗时':'模型从收到一帧观测（图像、指令、机械臂状态）到输出一组动作所用的时间，不含仿真环境的时间。不同模型一次输出的动作数不同（OpenVLA 1 步、VLA-Adapter 8 步、FastWAM 10 步），跨模型比较请看“每动作推理耗时”。','每动作推理耗时':'单次推理耗时除以这次推理实际执行的动作数，可跨模型比较；它不是机器人完成整个任务的时间。','P95 单次推理耗时':'95% 的推理不超过这个时间，反映偶发的慢推理（控制卡顿）。','每动作能耗':'固定输入测试中整张显卡的耗电量除以输出的动作数，同时受功率和速度影响；量化后更快不一定更省电。只在独占显卡时有效。','平均功耗':'固定输入测试期间整张显卡的平均功率（瓦）。','量化范围比特/参数':'被量化的那部分权重平均每个参数占多少比特，含缩放系数等额外开销；原始 BF16 为 16。','量化范围压缩倍数':'被量化的那部分权重的存储比原来缩小了多少倍。','动作平均绝对误差':'在同一组固定输入上，量化模型输出的动作与原始精度相差多少（7 个动作维度的平均）。越小越接近原始模型。','夹爪一致率':'量化模型与原始精度给出相同夹爪开合指令的比例。夹爪开合是离散动作，一次翻转就可能导致抓取失败。','保真度结论':'按动作误差、夹爪一致率等判断量化是否明显改变了动作：近似无损 / 有损 / 不足以判断。“有损”只说明动作有差别，是否影响任务还要看成功率。','运行峰值显存':'推理期间进程占用的显存峰值，由显卡监测读取。','加载峰值显存':'模型加载期间推理框架分配显存的峰值，与运行峰值统计口径不同，不能相加。','成功率差值':'量化方法成功率减去原始精度成功率；负数表示量化后成功率下降。'};
+// A header whose name (without its unit) has an explanation gets an ⓘ with the text on hover and focus.
+function helpIcon(text){const key=text.replace(/（[^）]*）$/,'').replace(/^(平均|所选集合平均)/,''),help=metricHelp[text.replace(/（[^）]*）$/,'')]||metricHelp[key];
+  if(!help)return null;const i=node('span','ⓘ','help-icon');i.tabIndex=0;i.setAttribute('role','img');i.setAttribute('aria-label',help);i.dataset.tip=help;return i;}
 function table(headers,rows,numericFrom=headers.length){
   const wrap=node('div',undefined,'table-wrap'),el=node('table'),head=node('thead'),heading=node('tr'),body=node('tbody');
-  headers.forEach((text,i)=>heading.append(node('th',text,i>=numericFrom?'num':undefined)));head.append(heading);
+  headers.forEach((text,i)=>{const th=node('th',text,i>=numericFrom?'num':undefined),h=helpIcon(text);if(h)th.append(h);heading.append(th);});head.append(heading);
   for(const cells of rows){const tr=node('tr');cells.forEach((value,i)=>{const td=node('td',undefined,i>=numericFrom?'num':undefined);td.append(value instanceof Node?value:String(value));tr.append(td);});body.append(tr);}
   el.append(head,body);wrap.append(el);return wrap;
 }
@@ -507,7 +511,7 @@ function modelTiles(rows,successKey){
     const main=quant||base,tile=node('section',undefined,'model-tile'),title=node('h3',modelNames[model]||model);
     title.append(node('small',quant&&base?'RTN 相对原始精度':methodShort[main.method]));tile.append(title);
     const metrics=node('div',undefined,'tile-metrics');
-    for(const [label,key,fmt,unit,higher,kind] of [['成功率',successKey,v=>metric(v*100,2),'%',true,'difference'],['峰值显存','steady_nvml_gib',v=>metric(v,1),'GiB',false,'relative'],['查询耗时','query_ms',v=>metric(v,0),'ms',false,'relative']]){
+    for(const [label,key,fmt,unit,higher,kind] of [['成功率',successKey,v=>metric(v*100,2),'%',true,'difference'],['峰值显存','steady_nvml_gib',v=>metric(v,1),'GiB',false,'relative'],['单次推理耗时','query_ms',v=>metric(v,0),'ms',false,'relative']]){
       const cell=node('div'),value=node('strong',fmt(main[key]));if(finite(main[key]))value.append(node('small',unit));cell.append(node('span',label),value);
       if(quant&&base){cell.append(kind==='difference'?deltaNode(finite(quant[key])&&finite(base[key])?(quant[key]-base[key])*100:null,'%',true,2):deltaNode(relative(quant[key],base[key]),'%',higher,0));
         cell.append(node('em',`原始 ${fmt(base[key])}${finite(base[key])?' '+unit:''}`));}
@@ -533,8 +537,8 @@ function pairedBars(title,description,rows,key,format,unit){
   }
   return section;
 }
-const tradeoffMetrics={steady_nvml_gib:{label:'峰值显存',axis:'运行峰值显存（GiB）',unit:'GiB',digits:2,file:'memory'},query_ms:{label:'查询耗时',axis:'平均查询耗时（ms）',unit:'ms',digits:1,file:'latency'},energy_per_action_mj:{label:'每动作能耗',axis:'每动作能耗（mJ）',unit:'mJ',digits:0,file:'energy'}};
-const tradeoffNotes={query_ms:'查询耗时用于同一模型量化前后比较；不同模型一次输出的动作数量不同，不能据此直接判断控制速度。',energy_per_action_mj:'每动作能耗为固定输入资源测试中的整卡功耗积分，仅在独占显卡时有效；它同时反映功耗与耗时，量化后更快不一定更省电。'};
+const tradeoffMetrics={steady_nvml_gib:{label:'峰值显存',axis:'运行峰值显存（GiB）',unit:'GiB',digits:2,file:'memory'},query_ms:{label:'单次推理耗时',axis:'平均单次推理耗时（ms）',unit:'ms',digits:1,file:'latency'},energy_per_action_mj:{label:'每动作能耗',axis:'每动作能耗（mJ）',unit:'mJ',digits:0,file:'energy'}};
+const tradeoffNotes={query_ms:'单次推理耗时用于同一模型量化前后比较；不同模型一次输出的动作数量不同，不能据此直接判断控制速度。',energy_per_action_mj:'每动作能耗为固定输入资源测试中的整卡功耗积分，仅在独占显卡时有效；它同时反映功耗与耗时，量化后更快不一定更省电。'};
 const changeNote='成功率变化为两次成功率的直接差值：如 90% → 87%，显示 −3%；显存与耗时变化为相对原始精度的变化比例。';
 function resourceChange(label,quant,base){
   const delta=relative(quant,base);if(!finite(delta))return null;
@@ -556,7 +560,7 @@ function comparisonConclusions(rows,successKey){
         parts.push(Math.abs(delta)<1e-8?`成功率均为 ${percent(base[successKey])}`:
           `成功率从 ${percent(base[successKey])} ${delta>0?'升至':'降至'} ${percent(quant[successKey])}（${Math.abs(delta)<.005?'差值小于 0.01%':`${delta>0?'+':'−'}${Math.abs(delta).toFixed(2)}%`}）`);
       }
-      for(const [key,label] of [['steady_nvml_gib','峰值显存'],['query_ms','查询耗时'],['energy_per_action_mj','每动作能耗']]){
+      for(const [key,label] of [['steady_nvml_gib','峰值显存'],['query_ms','单次推理耗时'],['energy_per_action_mj','每动作能耗']]){
         const text=resourceChange(label,quant[key],base[key]);if(text)parts.push(text);
       }
       if(!parts.length)parts.push('可对比的指标不足');
@@ -683,21 +687,21 @@ function renderReport(){
   }else{
     container.append(node('p','条形从零开始；组标题旁为 RTN 相对原始精度的变化，越低越好。','chart-description'));
     const charts=node('div',undefined,'chart-grid');
-    charts.append(pairedBars('运行峰值显存','GiB · 越低越节省显存',rows,'steady_nvml_gib',v=>metric(v,2),'GiB'),pairedBars('平均查询耗时','毫秒 / 次 · 越短越好；适合在同一模型内比较',rows,'query_ms',v=>metric(v,1),'ms'));
+    charts.append(pairedBars('运行峰值显存','GiB · 越低越节省显存',rows,'steady_nvml_gib',v=>metric(v,2),'GiB'),pairedBars('平均单次推理耗时','毫秒 / 次 · 越短越好；适合在同一模型内比较',rows,'query_ms',v=>metric(v,1),'ms'));
     container.append(charts);
   }
   container.append(comparisonConclusions(rows,successKey));
   if(reportSuite==='all'){
     container.append(node('h3','模型与方法对比','report-section'));
-    container.append(table(['模型','量化方法','所选集合平均成功率','四集合平均成功率','成功率差值','平均查询耗时（ms）','运行峰值显存（GiB）'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,percent(r.selected_suites_success_rate),percent(r.four_suite_macro_success_rate),r.method==='fp16'?'基准':deltaNode(r.delta_pp_vs_fp16,'%',true,2),metric(r.query_ms,1),metric(r.steady_nvml_gib)]),2));
+    container.append(table(['模型','量化方法','所选集合平均成功率','四集合平均成功率','成功率差值','平均单次推理耗时（ms）','每动作推理耗时（ms）','运行峰值显存（GiB）'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,percent(r.selected_suites_success_rate),percent(r.four_suite_macro_success_rate),r.method==='fp16'?'基准':deltaNode(r.delta_pp_vs_fp16,'%',true,2),metric(r.query_ms,1),metric(r.per_action_ms,1),metric(r.steady_nvml_gib)]),2));
     container.append(node('p','“—”表示当前实验不满足统计条件，或缺少原始精度对照；不表示得分为零。','hint'));
     container.append(node('h3','效率与量化保真度','report-section'));
-    container.append(table(['模型','量化方法','P95 查询耗时（ms）','每动作能耗（mJ）','平均功耗（W）','量化范围比特/参数','量化范围压缩倍数','动作平均绝对误差','夹爪一致率'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,metric(r.query_p95_ms,1),metric(r.energy_per_action_mj,1),metric(r.mean_power_w,0),metric(r.bits_per_param_in_scope),metric(r.compression_in_scope),metric(r.action_mean_abs_err,4),percent(r.gripper_agreement)]),2));
+    container.append(table(['模型','量化方法','P95 单次推理耗时（ms）','每动作能耗（mJ）','平均功耗（W）','量化范围比特/参数','量化范围压缩倍数','动作平均绝对误差','夹爪一致率'],data.aggregates.map(r=>[modelNames[r.model]||r.model,methodNames[r.method]||r.method,metric(r.query_p95_ms,1),metric(r.energy_per_action_mj,1),metric(r.mean_power_w,0),metric(r.bits_per_param_in_scope),metric(r.compression_in_scope),metric(r.action_mean_abs_err,4),percent(r.gripper_agreement)]),2));
     container.append(node('p','动作误差与夹爪一致率是在同一组固定输入上，量化模型相对原始精度的逐输入比较；功耗为整卡功耗，仅在独占显卡时有效。','hint'));
   }
   container.append(node('h3','分集合结果','report-section'));
   const verdictNames={HEADROOM:'有损',NO_HEADROOM:'近似无损',INCONCLUSIVE:'不足以判断'};
-  container.append(table(['模型','量化方法','任务集合','成功率','回合数','平均响应（ms）','运行峰值显存（GiB）','加载峰值显存（GiB）','动作平均绝对误差','夹爪一致率','保真度结论'],cells.map(c=>[modelNames[c.model]||c.model,methodNames[c.method]||c.method,suiteNames[c.suite]||c.suite,percent(c.success_rate),c.n_episodes.toLocaleString('en-US'),metric(c.query_ms),metric(c.steady_nvml_gib,3),metric(c.load_alloc_gib,3),metric(c.action_mean_abs_err,4),percent(c.gripper_agreement),c.fidelity_verdict?verdictNames[c.fidelity_verdict]||c.fidelity_verdict:'—']),3));
+  container.append(table(['模型','量化方法','任务集合','成功率','回合数','单次推理耗时（ms）','运行峰值显存（GiB）','加载峰值显存（GiB）','动作平均绝对误差','夹爪一致率','保真度结论'],cells.map(c=>[modelNames[c.model]||c.model,methodNames[c.method]||c.method,suiteNames[c.suite]||c.suite,percent(c.success_rate),c.n_episodes.toLocaleString('en-US'),metric(c.query_ms),metric(c.steady_nvml_gib,3),metric(c.load_alloc_gib,3),metric(c.action_mean_abs_err,4),percent(c.gripper_agreement),c.fidelity_verdict?verdictNames[c.fidelity_verdict]||c.fidelity_verdict:'—']),3));
   container.append(node('p','运行峰值来自显卡监测，加载峰值来自推理框架，二者统计口径不同。各指标说明见下方“指标怎么看？”。','hint'));
   const links=node('div',undefined,'downloads');for(const [file,text] of [['report.md','下载完整报告'],['cells.csv','下载数据表'],['tradeoffs.svg','下载原始对比图']]){const a=node('a',text);a.href=`/api/runs/${current}/report/${file}`;a.download=file;links.append(a);}container.append(links);
   const chartDownload=node('button','下载成功率对比图（SVG）','text-button');chartDownload.type='button';chartDownload.onclick=()=>downloadSuccessChart(cells,reportSuite);links.append(chartDownload);
