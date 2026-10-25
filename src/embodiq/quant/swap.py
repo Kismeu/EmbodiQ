@@ -140,11 +140,20 @@ def apply_report(
         if verify:
             w_after = (new.weight.detach().float() if isinstance(new, SimQuantLinear)
                        else new.dequantized())
-            rel = float((w_after - w_before).norm() / w_before.norm().clamp(min=1e-12))
+            # AWQ clipping trades weight error for output error on purpose, so a
+            # clipped layer is checked against its clipped, unquantized weight: the
+            # band then still catches a wrong layout or scale, not the intended clip.
+            reference = w_before
+            clip = clips.get(name) if rec.decision != "int8" and not spec.simulated else None
+            if clip is not None:
+                reference = clipped_reference(w_before, input_scales.get(name), clip, rec.group_size)
+            rel = float((w_after - reference).norm() / reference.norm().clamp(min=1e-12))
             ok = band[0] <= rel <= band[1]
             rec.calib_out_rel_err = rel
-            res.checks.append({"name": name, "rel_fro": rel, "band": band, "ok": ok,
-                               "decision": rec.decision})
+            check = {"name": name, "rel_fro": rel, "band": band, "ok": ok, "decision": rec.decision}
+            if clip is not None:
+                check["rel_fro_vs_unclipped"] = float((w_after - w_before).norm() / w_before.norm().clamp(min=1e-12))
+            res.checks.append(check)
             if not ok:
                 raise RuntimeError(
                     f"swap verification failed for {name}: reconstruction error "
@@ -155,6 +164,16 @@ def apply_report(
 
     res.fingerprint_after = param_fingerprint(roots)
     return res
+
+
+def clipped_reference(weight, input_scale, clip_max, group_size):
+    """The weight QuantLinear quantizes when clipping: clamp(W*s) per group, mapped back by 1/s."""
+    w = weight.float()
+    s = input_scale.to(w.device).float().unsqueeze(0) if input_scale is not None else None
+    w_eff = w * s if s is not None else w
+    bounds = clip_max.to(w.device).float().unsqueeze(-1)
+    w_eff = w_eff.reshape(w.shape[0], -1, group_size).clamp(-bounds, bounds).reshape_as(w)
+    return w_eff / s if s is not None else w_eff
 
 
 def assert_no_linear_left_in_scope(roots: Mapping[str, nn.Module], report: QuantReport) -> None:

@@ -18,6 +18,14 @@ def sha_file(p: Path)->str:
   for b in iter(lambda:f.read(8*1024*1024),b''): h.update(b)
  return h.hexdigest()
 
+def clip_layer(name):
+    """AWQ clips every layer except query/key projections, whose error is governed by
+    QK^T (search_clip's contract). A fused ViT `attn.qkv` contains q and k, so it is
+    not clipped either. Earlier versions clipped *only* qkv layers -- the inverse."""
+    leaf = name.rsplit('.', 1)[-1]
+    return leaf not in ('q_proj', 'k_proj', 'qkv')
+
+
 def main():
  ap=argparse.ArgumentParser()
  ap.add_argument('--model',required=True,choices=('vla_adapter','openvla','fastwam'))
@@ -76,7 +84,7 @@ def main():
    clip=None
    if rec.name in caps:
     result=search_input_scale(layer.weight,caps[rec.name],group_size=128); scale=result['scale']
-    if 'qkv' in rec.name:
+    if clip_layer(rec.name):
      clip=search_clip(layer.weight,caps[rec.name]['samples'],scale,group_size=128)['clip_max']
    else:
     # Unreachable Linear leaves cannot have an activation statistic. They are
