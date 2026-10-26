@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const modelNames = {openvla:'OpenVLA', vla_adapter:'VLA-Adapter', fastwam:'FastWAM'};
-const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', awq:'AWQ · 待接入', hsa:'HSA · 待接入'};
+const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', awq:'四位量化（AWQ）', hsa:'HSA · 待接入'};
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
@@ -308,6 +308,7 @@ async function preview(){
     lastPreview=data;
     $('estimate').replaceChildren(node('span',`共 ${data.episodes.toLocaleString('en-US')} 回合，${data.total_stages} 个执行阶段`),
       node('small',`粗略预计 ${duration(data.estimated_seconds)}（按以往每回合耗时估算，实际取决于显卡与负载）`,'block'));
+    if(data.quantize_stages)$('estimate').append(node('small',`含 ${data.quantize_stages} 个 AWQ 量化参数生成阶段，每个约 15 分钟；相同权重与校准数据此前生成过时直接复用。`,'block'));
     if(data.large)$('estimate').append(node('small','规模较大，提交前会再次确认。','block warn-text'));
     $('submit').disabled=submitting;
   }catch(e){if(revision===previewRevision)$('estimate').textContent=readableError(e.message);}
@@ -315,7 +316,7 @@ async function preview(){
 function stageName(job){
   const [kind,model,method,suite]=job.job_id.split('.');
   if(kind==='report')return {title:'生成评测报告',context:'汇总成功率、响应时间和显存'};
-  return {title:kind==='rollout'?'机器人任务评测':kind==='resource'?'速度与显存测量':'执行阶段',context:[modelNames[model]||model,methodNames[method]||method,suiteNames[suite]].filter(Boolean).join(' · ')};
+  return {title:kind==='rollout'?'机器人任务评测':kind==='resource'?'速度与显存测量':kind==='quantize'?'生成 AWQ 量化参数':'执行阶段',context:[modelNames[model]||model,methodNames[method]||method,suiteNames[suite]].filter(Boolean).join(' · ')};
 }
 function stageLabel(job){const name=stageName(job);return `${name.title} · ${name.context}`;}
 function dateLabel(run){
@@ -339,6 +340,12 @@ function duration(seconds){if(!finite(seconds))return '';const s=Math.max(0,Math
 function stageProgressText(job){
   const p=job.progress;if(!p)return '';
   const spent=p.elapsed_s!=null?`已用 ${duration(p.elapsed_s)}`:'';
+  if(job.job_id.startsWith('quantize.')){
+    if(p.state==='reused')return '内容相同的量化参数此前已生成，直接复用';
+    if(p.state==='calibrating')return `采集校准激活：${p.done} / ${p.total} 帧${spent?` · ${spent}`:''}`;
+    if(p.state==='searching')return `逐组搜索缩放：${p.done} / ${p.total} 组${spent?` · ${spent}`:''}`;
+    return `正在加载模型（${spent||'刚开始'}）`;
+  }
   if(p.state==='loading')return `正在加载模型与仿真环境（${spent||'刚开始'}）`;
   if(p.episodes_total)return `回合 ${p.episodes_done.toLocaleString('en-US')} / ${p.episodes_total.toLocaleString('en-US')}${p.tasks_started?` · 第 ${p.tasks_started} / ${p.tasks_total} 项任务`:''}${spent?` · ${spent}`:''}`;
   return spent?`运行中 · ${spent}`:'运行中';

@@ -130,7 +130,7 @@ def preflight_job(job: dict) -> list[str]:
         reasons.append("checkpoint_unresolved")
     elif not checkpoint.exists():
         reasons.append(f"checkpoint_missing:{checkpoint}")
-    if job.get("quant") in {"awq", "hsa"}:
+    if job.get("quant") in {"awq", "hsa"} and not job.get("artifact_generate"):
         artifact = _resolve_artifact(job)
         if artifact is None:
             reasons.append(f"{job['quant']}_artifact_unresolved")

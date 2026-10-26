@@ -398,8 +398,8 @@ def main() -> int:
 
     if args.model is None:
         ap.error("--model is required unless --make-inputs")
-    if args.quant in ("awq", "hsa") and args.quant_artifact is None:
-        ap.error(f"--quant {args.quant} requires --quant-artifact")
+    if args.quant in ("awq", "hsa") and args.quant_artifact is None and args.job_plan is None:
+        ap.error(f"--quant {args.quant} requires --quant-artifact (or a --job-plan naming one per suite)")
     if args.quant not in ("awq", "hsa") and args.quant_artifact is not None:
         ap.error(f"--quant {args.quant} takes no artifact")
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
@@ -417,8 +417,10 @@ def main() -> int:
                 if j['model'] == args.model and j['quant'] == args.quant}
         if not set(suites).issubset(jobs):
             ap.error('job plan is missing a requested model/method/suite')
-        if args.quant not in {'fp16', 'rtn'}:
-            ap.error('managed resource execution currently supports fp16/rtn only')
+        if args.quant not in {'fp16', 'rtn', 'awq'}:
+            ap.error('managed resource execution currently supports fp16/rtn/awq only')
+        if args.quant_artifact is not None:
+            ap.error('with --job-plan the artifact comes from the plan')
         if any(j['fastwam_mode'] != args.fastwam_mode for j in jobs.values()):
             ap.error('temporal mode differs from managed plan')
 
@@ -467,7 +469,8 @@ def main() -> int:
                   f"{sum(len(t['observations']) for t in by_suite[suite])} inputs",
                   flush=True)
             report = bench_suite(
-                args.model, suite, args.quant, args.quant_artifact, args.gpu,
+                args.model, suite, args.quant,
+                Path(jobs[suite]['artifact']) if args.quant in ('awq', 'hsa') and jobs else args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))

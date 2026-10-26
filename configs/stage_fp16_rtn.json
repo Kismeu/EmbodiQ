@@ -71,11 +71,14 @@
     "awq": {
       "method": "awq",
       "enabled": true,
-      "implementation": "public_awq_adapter_pending",
+      "implementation": "awq_reference_port_v2",
       "w_bit": 4,
       "group_size": 128,
-      "calibration_manifest": "calib/observations_training_v1/status.json",
-      "artifact_root": "artifacts/awq_public"
+      "generate": [
+        "vla_adapter"
+      ],
+      "calibration_observations": "calib/observations_training_v1",
+      "artifact_root": "artifacts/awq_reference"
     },
     "hsa": {
       "method": "hsa",

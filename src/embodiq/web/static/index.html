@@ -26,7 +26,7 @@
 <label for="run-name">评测名称 <span class="muted">可选</span></label><input id="run-name" type="text" maxlength="60" placeholder="例如：VLA-Adapter 量化对比（任务目标）" autocomplete="off">
 <p class="hint">用于在列表中识别这次评测，之后可在“任务管理”中修改。不填写时按时间与模型自动命名。</p>
 <fieldset><legend>选择模型</legend><div id="models" class="choices model-choices"></div></fieldset>
-<fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化用于比较压缩后的任务表现与资源占用。</p></fieldset>
+<fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化（RTN、AWQ）用于比较压缩后的任务表现与资源占用。</p></fieldset>
 <fieldset><legend>任务集合 <span class="muted">LIBERO</span></legend><div id="suites" class="choices suite-choices"></div></fieldset>
 <p class="hint">每个任务集合包含 10 项任务，每项运行 50 回合；每个“模型 × 方法 × 任务集合”组合共 500 回合。</p>
 <details class="technical" id="weight-details"><summary>权重来源 <span>可使用自己上传的权重</span></summary><p class="hint">默认使用服务器已配置的权重。上传完整权重后，可按模型和任务集合替换；模型推理环境仍沿用现有配置。<a href="#assets">上传模型与文件</a></p><div id="weight-sources"></div><p id="weight-source-status" class="hint"></p></details>
@@ -41,7 +41,7 @@
 <div class="form-divider"></div><h3>诊断录制</h3>
 <label for="record">保存回合视频与可重放轨迹</label><select id="record"><option value="off">不录制</option><option value="failures">仅失败回合</option><option value="all">全部回合</option></select>
 <p class="hint">用途：在“回合回看”中播放失败过程、查看每一步动作，并对失败做归因分析。代价：每个保留的回合约 0.3–1 MB，评测总时长略有增加；评测结果与资源指标不受影响。</p>
-<details class="technical"><summary>精度与方法说明</summary><p>原始精度采用 BF16，即 16 位浮点数。四位量化采用 RTN（就近舍入），每 128 个权重一组。AWQ 与 HSA 暂未接入，当前不可选。</p></details>
+<details class="technical"><summary>精度与方法说明</summary><p>原始精度采用 BF16，即 16 位浮点数。四位量化采用 RTN（就近舍入），每 128 个权重一组。AWQ（激活感知量化）同为每 128 个权重一组的四位量化，先用训练演示帧校准、按官方算法为每组输入通道选择缩放；VLA-Adapter 的 AWQ 量化参数在评测前自动生成，OpenVLA、FastWAM 需提供已生成的量化参数。HSA 暂未接入。</p></details>
 </div>
 <aside class="panel submit-panel"><h2>本次评测</h2><dl id="selection-summary"></dl><div class="estimate" id="estimate" aria-live="polite">正在读取配置…</div><p id="profile-note" class="hint">按统一任务协议执行正式评测。</p><button class="primary" id="submit" type="submit" disabled>开始评测</button><p class="hint after-submit">提交后可在“任务管理”查看进度。</p></aside>
 </form>
@@ -119,7 +119,7 @@
 <div class="list-tools"><label class="search-label" for="asset-search">查找文件<input id="asset-search" type="search" placeholder="搜索名称、模型或任务集合"></label><label for="asset-filter">文件类型<select id="asset-filter"><option value="all">全部文件</option><option value="ready">可选用权重</option><option value="checkpoint">模型权重</option><option value="model_code">模型代码</option><option value="quant_code">量化代码</option><option value="attention">待完成 / 待适配</option></select></label></div>
 <div id="asset-library-list"></div></section>
 </section>
-<footer>量化适配与任务验证<span>当前支持原始精度与四位量化；AWQ、HSA 待接入。</span></footer>
+<footer>量化适配与任务验证<span>当前支持原始精度、四位量化（RTN、AWQ）；HSA 待接入。</span></footer>
 <dialog id="run-dialog" class="confirm-dialog" aria-labelledby="run-dialog-title"><h2 id="run-dialog-title"></h2><p id="run-dialog-text"></p>
 <label for="run-dialog-input" id="run-dialog-label"></label><input id="run-dialog-input" type="text" maxlength="60" autocomplete="off"><p id="run-dialog-error" class="error" role="alert"></p>
 <div class="actions"><button id="run-dialog-cancel" type="button">取消</button><button id="run-dialog-ok" type="button" class="primary"></button></div></dialog>

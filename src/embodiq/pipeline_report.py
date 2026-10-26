@@ -55,6 +55,8 @@ def validate_rollout(root, plan, job):
             raise ValueError(f'quantization scope mismatch in {path}')
         if job['quant'] == 'rtn' and (d['quant'].get('mode'), d['quant'].get('w_bits'), d['quant'].get('group_size')) != ('packed', 4, 128):
             raise ValueError(f'RTN precision/backend mismatch in {path}')
+        if job['quant'] in {'awq', 'hsa'} and (d['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
+            raise ValueError(f'{job["quant"]} artifact mismatch in {path}')
         conditions.add(matrix.condition_identity(d['policy'], d['quant'], d['protocol']))
         episodes = d['episodes']
         if len(episodes) != job['trials'] or [e['episode_idx'] for e in episodes] != list(range(job['trials'])):
@@ -170,6 +172,8 @@ def validate_resource(root, plan, model, method):
             raise ValueError('resource quant scope mismatch')
         if method != 'fp16' and b['quant']['spec_hash'] != p['quant']['spec_hash']:
             raise ValueError('resource quant spec mismatch')
+        if method in {'awq', 'hsa'} and (b['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
+            raise ValueError('resource artifact mismatch')
         if any(not finite_positive(b['memory'].get(k)) for k in ('weights_bytes', 'peak_alloc_bytes', 'nvml_peak_bytes', 'load_peak_alloc_bytes')):
             raise ValueError('invalid resource memory metrics')
         if not finite_positive(b['latency']['query_s'].get('mean')) or not finite_positive(b['latency'].get('per_env_step_s')):
@@ -215,7 +219,28 @@ def fidelity_fields(summary, suite):
             'fidelity_verdict': summary.get('verdict') if summary else None}
 
 
+def artifact_sha256(job):
+    """The artifact a quantized job must run with; None for FP16/RTN."""
+    return digest(job['artifact']) if job['quant'] in {'awq', 'hsa'} else None
+
+
+def validate_quantize(root, plan, job):
+    """A generated artifact: present, matching its sidecar, for this model/suite/checkpoint plan."""
+    out = Path(job['artifact'])
+    meta_path = out.with_name(out.name + '.json')
+    if not out.is_file() or not meta_path.is_file():
+        raise ValueError(f'quantize stage wrote no artifact: {out}')
+    meta = read(meta_path)
+    if meta.get('artifact_sha256') != digest(out):
+        raise ValueError(f'artifact does not match its sidecar: {out}')
+    if (meta.get('method'), meta.get('model_family'), meta.get('suite')) != (job['quant'], job['model'], job['suite']):
+        raise ValueError(f'artifact is for another model/suite: {out}')
+    return [out, meta_path]
+
+
 def validate_stage(root, plan, stage):
+    if stage['stage'] == 'quantize':
+        return validate_quantize(root, plan, stage['job'])
     if stage['stage'] == 'rollout':
         return validate_rollout(root, plan, stage['job'])
     if stage['stage'] == 'resource':
@@ -321,7 +346,8 @@ def generate_report(root):
            'complete': not problems, 'plan_sha256': digest(root / 'plan.json'),
            'input_identity_sha256': digest(root / 'input_identity.json'),
            'n_episodes': sum(r['n_episodes'] for r in rows), 'cells': rows,
-           'aggregates': aggregates, 'problems': problems, 'pending_methods': ['awq', 'hsa'],
+           'aggregates': aggregates, 'problems': problems,
+           'pending_methods': [m for m in ('awq', 'hsa') if m not in plan['config']['enabled_methods']],
            'caveats': ['原精度配置名 fp16，实际模型使用 BF16。',
                        '只有四个集合的正式评测全部完成，才报告四集合平均成功率。',
                        '资源输入取自成功训练演示的开发观测，不代表失败状态分布。',
@@ -330,6 +356,9 @@ def generate_report(root):
                        '动作误差与夹爪一致率为同一固定输入上量化模型相对原始精度的配对比较（不计时轮次），缺少原始精度测量时不报告。',
                        '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，单次推理耗时可能高于原始精度。',
                        '权重、输入与源码在启动/恢复时校验，外部文件运行期间必须保持不变。']}
+    if 'awq' in plan['config']['enabled_methods']:
+        doc['caveats'].append('AWQ 按官方算法（mit-han-lab/llm-awq）在训练演示校准帧上生成量化参数；'
+                              '为适应稀疏激活，每通道激活统计设下限（最大值的 1%）。')
     out = root / 'report'
     out.mkdir(exist_ok=True)
     (out / 'report.json').write_text(json.dumps(doc, indent=2, ensure_ascii=False) + '\n')
@@ -343,7 +372,7 @@ def generate_report(root):
           '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 单次推理耗时（毫秒） | P95 单次推理耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
           '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     model_names = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
-    method_names = {'fp16': '原始精度', 'rtn': 'RTN'}
+    method_names = {'fp16': '原始精度', 'rtn': 'RTN', 'awq': 'AWQ'}
     def fmt(x, multiplier=1):
         return '—' if x is None else f'{x * multiplier:.2f}'
     def fmt4(x):
@@ -353,7 +382,8 @@ def generate_report(root):
                   f'| {fmt(r["query_p95_ms"])} | {fmt(r["energy_per_action_mj"])} | {fmt(r["bits_per_param_in_scope"])} | {fmt4(r["action_mean_abs_err"])} | {fmt(r["gripper_agreement"],100)} |')
     md.extend(['', '成功率以百分比表示。单次推理耗时宜在同一模型内比较；运行峰值与加载峰值分别统计。',
                '', '![性能与资源对比](tradeoffs.png)', '', '## 数据说明', '',
-               *[f'- {text}' for text in doc['caveats']], '', 'AWQ、HSA 不包含在本次评测中。',
+               *[f'- {text}' for text in doc['caveats']], '',
+               *([f'{"、".join(m.upper() for m in doc["pending_methods"])} 不包含在本次评测中。'] if doc['pending_methods'] else []),
                '', '<details><summary>实验编号</summary>', '', f'`{plan["run_id"]}`', '', '</details>'])
     if problems:
         md.extend(['', '需要处理的问题：', '', *[f'- {problem}' for problem in problems]])

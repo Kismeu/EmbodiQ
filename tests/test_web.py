@@ -94,7 +94,8 @@ sys.exit(p.execute_pipeline(sys.argv[1],gpu=int(sys.argv[2]),wait_seconds=int(sy
 def test_http_capabilities_assets_preview_and_empty_list(http, app):
     status, caps = http('/api/capabilities')
     assert status == 200 and caps['csrf_token'] == app.token
-    assert caps['methods']['awq'] == caps['methods']['hsa'] == 'pending'
+    assert caps['methods']['awq'] == 'ready' and caps['methods']['hsa'] == 'pending'
+    assert caps['awq_generated_for'] == ['vla_adapter']
     for path in ('/', '/style.css', '/app.js'):
         status, content = http(path)
         assert status == 200 and content

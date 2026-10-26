@@ -25,6 +25,9 @@ ARTIFACTS = {'report.md': 'text/markdown; charset=utf-8', 'cells.csv': 'text/csv
              'tradeoffs.png': 'image/png', 'tradeoffs.svg': 'image/svg+xml'}
 EPISODE_LINE = re.compile(r'\] task (\d+) episode (\d+)/(\d+) status=')
 SKIPPED_LINE = re.compile(r'\] task (\d+): already done, skipping')
+# tools/generate_awq_reference.py: one capture pass over the calibration frames, then the search
+CAPTURED_LINE = re.compile(r'captured (\d+)/(\d+)')
+SEARCHED_LINE = re.compile(r'searched (\d+)/(\d+) groups')
 LOG_SCAN_BYTES = 4 << 20
 
 
@@ -43,6 +46,17 @@ def stage_progress(job, plan_job, now=None):
             size = f.seek(0, 2)
             f.seek(max(0, size - LOG_SCAN_BYTES))
             text = f.read().decode('utf-8', errors='replace')
+    if job.get('stage') == 'quantize':
+        searched, captured = SEARCHED_LINE.findall(text), CAPTURED_LINE.findall(text)
+        if 'reused ' in text or 'up to date' in text:
+            out['state'] = 'reused'
+        elif searched:
+            out.update(state='searching', done=int(searched[-1][0]), total=int(searched[-1][1]))
+        elif captured:
+            out.update(state='calibrating', done=int(captured[-1][0]), total=int(captured[-1][1]))
+        else:
+            out['state'] = 'loading'
+        return out
     if job.get('stage') != 'rollout' or plan_job is None:
         out['state'] = 'running'
         return out
@@ -78,6 +92,7 @@ def clean_name(value):
 # per-stage overhead (model load, environment set-up, resource bench). Only an estimate.
 SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
 STAGE_OVERHEAD_S = 120
+AWQ_GENERATE_S = 900  # one VLA-Adapter suite; a cached artifact takes seconds
 LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
 RESCUE_FILTERS = {'critical_point', 'recoverable_to_end', 'not_quantization_induced', 'any', 'none'}
@@ -153,10 +168,12 @@ class Workbench:
         jobs = build_plan(cfg)
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
         episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
+        quantize = sum(1 for j in jobs if j.get('artifact_generate'))
         seconds = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
-                   + (len(jobs) + resources) * STAGE_OVERHEAD_S)
+                   + (len(jobs) + resources) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
-                'total_stages': len(jobs) + resources + 1, 'episodes': episodes,
+                'quantize_stages': quantize,
+                'total_stages': len(jobs) + resources + quantize + 1, 'episodes': episodes,
                 'estimated_seconds': seconds,
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
                 'gpu': gpu, 'wait_seconds': wait, 'record': cfg['record']}
