@@ -36,6 +36,18 @@ function selectedGpu(){
   const input=$('gpu');
   return !input.disabled&&input.value!==''&&input.checkValidity()?Number(input.value):null;
 }
+// Extra GPUs beside the selected one: stages run in parallel, a rollout is split by task.
+function selectedGpus(){
+  const first=selectedGpu();if(first===null)return null;
+  return [first,...[...$('extra-gpus').querySelectorAll('input:checked')].map(x=>Number(x.value)).filter(g=>g!==first)];
+}
+function renderExtraGpus(){
+  const input=$('gpu'),first=selectedGpu(),kept=new Set([...$('extra-gpus').querySelectorAll('input:checked')].map(x=>x.value));
+  const others=input.disabled?[]:[...input.options].map(o=>o.value).filter(v=>v!==''&&Number(v)!==first);
+  $('extra-gpus').replaceChildren(...others.map(v=>{const label=node('label',undefined,'choice'),box=node('input');
+    box.type='checkbox';box.value=v;box.name='extra-gpus';box.checked=kept.has(v);label.append(box,node('span',`显卡 ${v}`));return label;}));
+  $('extra-gpus-field').hidden=!others.length;
+}
 function describeGpuList(){
   const input=$('gpu'),count=[...input.options].filter(option=>option.value!=='').length;
   $('gpu-list-status').textContent=input.dataset.demo==='true'?'只读演示，显卡选项不代表本机设备。':`检测到 ${count} 张显卡，选择后查看显存。`;
@@ -65,6 +77,7 @@ async function refreshGpuList(){
       else input.value=gpuListSelection??String(indices[0]);
       if(missing)$('gpu-list-status').textContent='之前选择的显卡已不在列表中，请重新选择。';else describeGpuList();
     }
+    renderExtraGpus();
   }catch(e){
     input.replaceChildren(new Option('显卡列表暂不可用',''));input.disabled=true;
     $('gpu-list-status').textContent='暂无法读取显卡列表，请确认工作台服务已更新，或稍后刷新。';
@@ -112,7 +125,9 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
     if(id==='suites')text.append(node('small',suiteDescriptions[value]||''));label.append(input,text);return label;}));
 }
 function selection(){
+  const gpus=selectedGpus();
   const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value),record:$('record').value};
+  if(gpus&&gpus.length>1)body.gpus=gpus;
   if($('run-name').value.trim())body.name=$('run-name').value.trim();
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
   const weights={};
@@ -295,7 +310,7 @@ async function uploadAsset(event){
 async function preview(){
   const revision=++previewRevision;const body=selection();$('submit').disabled=true;
   const summary=$('selection-summary');summary.replaceChildren();
-  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${body.gpu}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
+  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${(body.gpus||[body.gpu]).join('、')}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
   const sources=Object.entries(body.weights||{}).flatMap(([model,suites])=>Object.entries(suites).map(([suite,id])=>`${modelNames[model]} · ${suiteNames[suite]}：${assetRows.find(row=>row.id===id)?.name||'已上传权重'}`));
   summary.append(node('dt','权重来源'),node('dd',sources.length?sources.join('；'):'服务器默认权重'));
   if(sources.length<body.models.length*body.suites.length&&sources.length)summary.lastChild.append(node('small','其他组合使用服务器默认权重。'));
@@ -353,7 +368,7 @@ function stageProgressText(job){
 function renderStatus(data){
   state=data;$('runs').value=current;$('report-run').value=current;
   $('phase').textContent=data.stop_requested&&data.active?'正在停止':phases[data.phase]||'状态待确认';
-  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpu!==undefined?' · 显卡 '+data.gpu:''}`;
+  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpus?.length?' · 显卡 '+data.gpus.join('、'):data.gpu!==undefined&&data.gpu!==null?' · 显卡 '+data.gpu:''}`;
   $('run-id').textContent=data.run_id;$('count').textContent=data.source==='archive'?`共 ${data.n_episodes.toLocaleString('en-US')} 回合`:`已完成 ${data.completed} / ${data.total} 阶段`;
   if(data.source!=='archive')$('run-meta').textContent+=' · 权重：'+(data.weight_sources?.length?data.weight_sources.map(row=>`${modelNames[row.model]||row.model} / ${suiteNames[row.suite]||row.suite}：${row.name}`).join('；'):'服务器默认权重');
   $('progress').hidden=data.source==='archive';
@@ -430,7 +445,7 @@ $('asset-form').addEventListener('submit',uploadAsset);
 $('asset-stop').onclick=()=>{assetPaused=true;assetRequest?.abort();};
 $('asset-refresh').onclick=refreshAssets;
 $('asset-search').oninput=renderAssetLibrary;$('asset-filter').onchange=renderAssetLibrary;
-$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();refreshGpuMemory();});
+$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();renderExtraGpus();refreshGpuMemory();});
 $('refresh-gpus').onclick=refreshGpuList;
 $('refresh-gpu-memory').onclick=()=>refreshGpuMemory(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGpuMemory();});
@@ -488,7 +503,7 @@ $('log-stage').onchange=()=>logs().catch(e=>notice(e.message));$('log-details').
 for(const action of ['cancel','resume'])$(action).onclick=async()=>{
   if(action==='resume'&&(selectedGpu()===null||!$('wait').checkValidity())){notice('请在“新建评测”中选择显卡并填写有效的等待秒数，再继续评测。');return;}
   if(!current)return;$(action).disabled=true;notice();
-  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
+  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),...((selectedGpus()||[]).length>1?{gpus:selectedGpus()}:{}),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
   catch(e){notice(e.message);await refresh();}
 };
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -865,8 +880,75 @@ function renderRescueSummary(groups){
     groups.map(g=>[`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method}`,suiteNames[g.suite]||g.suite,`${g.analysed} / ${g.recorded_failures}`,dist(g),
       finite(g.t_star_fraction_median)?`回合 ${percent(g.t_star_fraction_median,0)} 处`:'—',phases(g),
       g.with_transient_window!=null?String(g.with_transient_window):'—',finite(g.takeovers_per_episode)?`${metric(g.takeovers_per_episode,1)} 次`:'—']),2));
+  wrap.append(rescueCharts(groups));
+  const links=node('p',undefined,'export-links');
+  for(const [fmt,label,hint] of [['csv','导出 CSV','每个已分析失败回合一行，可用表格软件打开'],['json','导出 JSON','逐回合记录与上方汇总']]){
+    const a=node('a',label);a.href=`/api/runs/${encodeURIComponent(episodeRun)}/rescue-export.${fmt}`;a.setAttribute('download','');a.title=hint;links.append(a);}
+  wrap.append(links);
 }
 const comboLabel=g=>`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method} · ${suiteNames[g.suite]||g.suite}`;
+// Attribution charts: conclusions per combination, where the point of no return falls, and per task.
+const rescueKinds=[['critical_point','不可逆点','viz-cat-critical'],['recoverable_to_end','拖延至结束','viz-cat-recoverable'],['not_quantization_induced','非量化导致','viz-cat-other'],['pending','尚未分析','viz-cat-pending']];
+function chartCard(title,hint,svg,wide){const card=node('section',undefined,'chart'+(wide?' chart-wide':''));card.append(node('h3',title),node('p',hint,'hint'),svg);return card;}
+function hitRow(g,x,y,w,h,lines){const hit=svgNode('rect',{x,y,width:w,height:h,rx:4,class:'viz-hit',tabindex:0,role:'img','aria-label':lines.join('；')});hit.dataset.tip=lines.join('\n');g.append(hit);return hit;}
+function rescueCategoryChart(groups,width){
+  const left=4,right=64,top=4,rowH=50,height=top+groups.length*rowH+26,span=width-left-right;
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'各组合失败回合的归因结论',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const y=top+i*rowH,row=svgNode('g',{class:'viz-row'}),n=g.recorded_failures,counts={...(g.categories||{}),pending:n-g.analysed};
+    hitRow(row,0,y,width,rowH-4,[comboLabel(g),`失败回合 ${n}（已分析 ${g.analysed}）`,...rescueKinds.filter(([k])=>counts[k]).map(([k,label])=>`${label} ${counts[k]}（${percent(counts[k]/n,0)}）`)]);
+    row.append(svgNode('text',{x:left,y:y+14,class:'viz-row-label'},comboLabel(g)));
+    const by=y+22,bh=18;let x=left;
+    for(const [k,,cls] of rescueKinds){const w=n?span*(counts[k]||0)/n:0;if(w>0){row.append(svgNode('rect',{x,y:by,width:w,height:bh,class:cls}));
+      if(w>22)row.append(svgNode('text',{x:x+w/2,y:by+13,'text-anchor':'middle',class:k==='pending'?'viz-tick':'viz-bar-label'},String(counts[k])));}x+=w;}
+    row.append(svgNode('text',{x:width-4,y:by+13,'text-anchor':'end',class:'viz-value'},`${n} 回合`));
+    for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);
+  });
+  let lx=left;const ly=height-8;for(const [,label,cls] of rescueKinds){svg.append(svgNode('rect',{x:lx,y:ly-9,width:10,height:10,rx:2,class:cls}),svgNode('text',{x:lx+14,y:ly,class:'viz-tick'},label));lx+=label.length*12+30;}
+  return svg;
+}
+function rescuePositionChart(groups,width){
+  const bins=10,left=42,right=12,top=10,panelH=96,gap=30,height=top+groups.length*(panelH+gap);
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'不可逆点在回合中的位置分布',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const counts=Array(bins).fill(0);for(const f of g.t_star_fractions||[])counts[Math.min(bins-1,Math.floor(f*bins))]++;
+    const peak=Math.max(1,...counts),y0=top+i*(panelH+gap)+18,h=panelH-30,bw=(width-left-right)/bins;
+    svg.append(svgNode('text',{x:left,y:y0-6,class:'viz-row-label'},`${comboLabel(g)} · ${(g.t_star_fractions||[]).length} 个不可逆点`));
+    svg.append(svgNode('line',{x1:left,y1:y0+h,x2:width-right,y2:y0+h,class:'viz-axis'}),svgNode('text',{x:left-6,y:y0+8,'text-anchor':'end',class:'viz-tick'},String(peak)));
+    counts.forEach((c,b)=>{const row=svgNode('g',{class:'viz-row'}),bh=h*c/peak,x=left+b*bw;
+      hitRow(row,x,y0,bw,h,[comboLabel(g),`回合进度 ${b*10}–${(b+1)*10}%`,`不可逆点 ${c} 个`]);
+      if(c)row.append(svgNode('rect',{x:x+2,y:y0+h-bh,width:bw-4,height:bh,class:'viz-cat-critical'}));
+      for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);});
+    for(const t of [0,50,100])svg.append(svgNode('text',{x:left+(width-left-right)*t/100,y:y0+h+14,'text-anchor':t===0?'start':t===100?'end':'middle',class:'viz-tick'},`${t}%`));
+  });
+  return svg;
+}
+function rescueTaskChart(groups,width){
+  const left=42,right=12,top=10,panelH=110,gap=30,height=top+groups.length*(panelH+gap);
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'各任务的失败回合与不可逆点',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const known=new Map((g.by_task||[]).map(t=>[t.task_id,t])),last=Math.max(9,...known.keys());
+    const tasks=Array.from({length:last+1},(_,id)=>known.get(id)||{task_id:id,failures:0,analysed:0,critical_point:0});
+    const peak=Math.max(1,...tasks.map(t=>t.failures)),y0=top+i*(panelH+gap)+18,h=panelH-34,bw=(width-left-right)/tasks.length;
+    svg.append(svgNode('text',{x:left,y:y0-6,class:'viz-row-label'},comboLabel(g)));
+    svg.append(svgNode('line',{x1:left,y1:y0+h,x2:width-right,y2:y0+h,class:'viz-axis'}),svgNode('text',{x:left-6,y:y0+8,'text-anchor':'end',class:'viz-tick'},String(peak)));
+    tasks.forEach((t,j)=>{const row=svgNode('g',{class:'viz-row'}),x=left+j*bw;
+      hitRow(row,x,y0,bw,h+16,[`${comboLabel(g)} · 任务 ${t.task_id}`,`失败回合 ${t.failures}（已分析 ${t.analysed}）`,`其中不可逆点 ${t.critical_point}`]);
+      const fh=h*t.failures/peak,ch=h*t.critical_point/peak;
+      row.append(svgNode('rect',{x:x+3,y:y0+h-fh,width:bw-6,height:fh,class:'viz-cat-pending'}),svgNode('rect',{x:x+3,y:y0+h-ch,width:bw-6,height:ch,class:'viz-cat-critical'}),
+        svgNode('text',{x:x+bw/2,y:y0+h+14,'text-anchor':'middle',class:'viz-tick'},bw<44?String(t.task_id):`任务 ${t.task_id}`));
+      for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);});
+  });
+  return svg;
+}
+function rescueCharts(groups){
+  const width=Math.max(300,Math.min(1100,($('rescue-summary').clientWidth||900)-34)),half=Math.max(300,Math.floor((width-16)/2));
+  const grid=node('div',undefined,'chart-grid rescue-charts');
+  grid.append(chartCard('归因结论','每条为一个“模型 · 方法 · 任务集合”组合的失败回合；红色越多，量化造成的不可挽回错误越多。',rescueCategoryChart(groups,width),true),
+    chartCard('不可逆点在回合中的位置','横轴为回合进度（不可逆点步数 ÷ 回合总步数），看错误集中在开始、中段还是接近完成时。',rescuePositionChart(groups,half)),
+    chartCard('各任务的失败与不可逆点','灰色为失败回合，红色为其中找到不可逆点的回合；看失败集中在哪些任务。',rescueTaskChart(groups,half)));
+  return grid;
+}
 function renderRescueRunner(){
   const run=allRuns.find(r=>r.run_id===episodeRun),section=$('rescue-runner');
   section.hidden=!run||run.record==='off'||!rescueGroups.length||!uploadCaps?.enabled;if(section.hidden)return;

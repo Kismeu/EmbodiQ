@@ -174,6 +174,32 @@ def test_rescue_filter_and_summary(app, tmp_path, backend):  # noqa: F811
     g = app.rescue_summary(run_id)['groups'][0]
     assert (g['analysed'], g['categories']['critical_point'], g['with_transient_window']) == (1, 1, 1)
     assert g['t_star_fraction_median'] == pytest.approx(.22) and g['phases']['approach'] == 1
+    assert g['by_task'] == [{'task_id': 0, 'failures': 1, 'analysed': 1, 'critical_point': 1}]
+    assert g['t_star_fractions'] == [pytest.approx(.22)]
+
+
+def test_rescue_export_has_one_row_per_analysed_failure(app, http, tmp_path, backend):  # noqa: F811
+    import csv
+    import io
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    recording = json.loads(next(base.rglob('*_task0_results.json')).read_text())['episodes'][0]['aux']['recording']
+    status, data = http(f'/api/runs/{run_id}/rescue-export.csv')
+    assert status == 200 and list(csv.DictReader(io.StringIO(data.decode('utf-8-sig')))) == []
+    path = base / 'rescue' / job['suite'] / 'task0_ep0.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({
+        'source': {'trace_sha256': recording['trace_sha256']}, 'suite': job['suite'], 'task_description': '打开抽屉',
+        'category': 'critical_point', 't_star': 88, 't_lost': 96, 'episode_steps': 400, 'mode': 'backward',
+        'tried': [{'t': 0, 'rescued': True}] * 16, 'transient': [[40, 40]],
+        'diagnosis': {'phase': 'approach', 'gripper_flip': False, 'action_vs_reference': {'mean_abs_err': .045}}}))
+    status, data = http(f'/api/runs/{run_id}/rescue-export.csv')
+    assert status == 200 and data.startswith('\ufeff'.encode())  # Excel reads the BOM as UTF-8
+    rows = list(csv.DictReader(io.StringIO(data.decode('utf-8-sig'))))
+    assert len(rows) == 1 and rows[0]['task_description'] == '打开抽屉'
+    assert (rows[0]['method'], rows[0]['task_id'], rows[0]['episode_idx'], rows[0]['category']) == ('rtn', '0', '0', 'critical_point')
+    assert float(rows[0]['t_star_fraction']) == pytest.approx(.22) and rows[0]['takeovers'] == '16'
+    status, doc = http(f'/api/runs/{run_id}/rescue-export.json')  # the fixture parses JSON
+    assert doc['schema'] == 'embodiq/rescue-export/1' and len(doc['episodes']) == 1 and doc['summary'][0]['analysed'] == 1
 
 
 def test_rescue_job_start_preconditions_and_states(app, tmp_path, backend, monkeypatch):  # noqa: F811

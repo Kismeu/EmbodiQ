@@ -97,6 +97,7 @@ def clean_name(value):
 SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
 STAGE_OVERHEAD_S = 120
 MAX_GPUS = 16
+RESCUE_EXPORT_TYPES = {'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8'}
 AWQ_GENERATE_S = 900  # one VLA-Adapter suite; a cached artifact takes seconds
 LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
@@ -406,36 +407,80 @@ class Workbench:
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
                 'n': len(rows), 'episodes': rows, 'counts': counts}
 
-    def rescue_summary(self, run_id):
-        """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
-
-        Counts recorded failures alongside analysed ones, so an unfinished analysis
-        is visible rather than read as a complete one.
-        """
-        from embodiq.core.rescue import summarize
-        root = self.path(run_id)
-        groups = []
+    def _rescues(self, root):
+        """Per quantized job: recorded failures (task ids) and their attribution records."""
         for job in p.read(root / 'plan.json')['jobs']:
             if job['quant'] == 'fp16':
                 continue
             base = rollout_root(root, job)
-            failed, analysed = 0, []
+            failed, analysed = [], []
             for path in rollout_records(root, job):
                 d = p.read(path)
                 for ep in d['episodes']:
                     recording = (ep.get('aux') or {}).get('recording')
                     if ep['status'] in ('success', 'env_error') or not recording:
                         continue
-                    failed += 1
+                    failed.append(d['task_id'])
                     rescue = self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
-                    if rescue is not None:
-                        analysed.append(rescue)
-            if not failed:
-                continue
+                    if rescue is not None:  # the result file, not the record, says which episode it is
+                        analysed.append({**rescue, 'task_id': d['task_id'], 'episode_idx': ep['episode_idx']})
+            if failed:
+                yield job, failed, analysed
+
+    def rescue_summary(self, run_id):
+        """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
+
+        Counts recorded failures alongside analysed ones, so an unfinished analysis
+        is visible rather than read as a complete one. ``by_task`` and
+        ``t_star_fractions`` feed the charts.
+        """
+        from embodiq.core.rescue import summarize
+        groups = []
+        for job, failed, analysed in self._rescues(self.path(run_id)):
             stats = summarize(analysed)['by_suite'].get(job['suite'], {}) if analysed else {}
+            by_task = {t: {'failures': failed.count(t), 'analysed': 0, 'critical_point': 0} for t in sorted(set(failed))}
+            for r in analysed:
+                by_task[r['task_id']]['analysed'] += 1
+                by_task[r['task_id']]['critical_point'] += r['category'] == 'critical_point'
             groups.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
-                           'recorded_failures': failed, 'analysed': len(analysed), **stats})
+                           'recorded_failures': len(failed), 'analysed': len(analysed), **stats,
+                           'by_task': [{'task_id': t, **v} for t, v in by_task.items()],
+                           't_star_fractions': sorted(r['t_star'] / r['episode_steps'] for r in analysed
+                                                      if r['category'] == 'critical_point' and r['episode_steps'])})
         return {'run_id': run_id, 'groups': groups}
+
+    def rescue_export(self, run_id, fmt):
+        """One row per analysed failure (CSV), or the rows plus the summary (JSON)."""
+        rows = []
+        for job, _, analysed in self._rescues(self.path(run_id)):
+            for r in sorted(analysed, key=lambda r: (r['task_id'], r['episode_idx'])):
+                d = r.get('diagnosis') or {}
+                ref = d.get('action_vs_reference') or {}
+                rows.append({
+                    'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                    'task_id': r['task_id'], 'task_description': r.get('task_description'),
+                    'episode_idx': r['episode_idx'], 'episode_status': r.get('episode_status'),
+                    'episode_steps': r.get('episode_steps'), 'category': r['category'],
+                    't_star': r.get('t_star'), 't_lost': r.get('t_lost'),
+                    't_star_fraction': (r['t_star'] / r['episode_steps']
+                                        if r.get('t_star') is not None and r.get('episode_steps') else None),
+                    'transient_windows': len(r.get('transient') or []), 'first_loss': r.get('first_loss'),
+                    'phase': d.get('phase'), 'gripper_flip': d.get('gripper_flip'),
+                    'action_mean_abs_err': ref.get('mean_abs_err'), 'action_mean_cos': ref.get('mean_cos'),
+                    'gripper_agreement': ref.get('gripper_agreement'), 'takeovers': len(r.get('tried') or []),
+                    'search_mode': r.get('mode'), 'seconds': r.get('seconds')})
+        if fmt == 'json':
+            doc = {'schema': 'embodiq/rescue-export/1', 'run_id': run_id,
+                   'summary': self.rescue_summary(run_id)['groups'], 'episodes': rows}
+            return json.dumps(doc, ensure_ascii=False, indent=1).encode()
+        import csv
+        import io
+        buf = io.StringIO()
+        fields = list(rows[0]) if rows else ['model', 'method', 'suite', 'task_id', 'episode_idx', 'category']
+        writer = csv.DictWriter(buf, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+        return ('\ufeff' + buf.getvalue()).encode()  # BOM: Excel opens UTF-8 Chinese text correctly
 
     # -- running a rescue analysis from the workbench ---------------------------
     def rescue_start(self, run_id, body):
@@ -816,6 +861,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-summary' and not post:
                 return self.reply(200, app.rescue_summary(route[2]))
+            if (len(route) == 4 and route[:2] == ['api', 'runs'] and not post
+                    and route[3] in ('rescue-export.csv', 'rescue-export.json')):
+                fmt = route[3].rsplit('.', 1)[1]
+                name = f'{app.path(route[2]).name}_failure_attribution.{fmt}'
+                return self.reply(200, app.rescue_export(route[2], fmt), RESCUE_EXPORT_TYPES[fmt],
+                                  headers={'Content-Disposition': f'attachment; filename="{name}"'})
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
                 return self.reply(200, app.episodes(route[2], parse_qs(url.query, keep_blank_values=True)))
             if len(route) in {3, 4, 5} and route[:2] == ['api', 'runs']:
