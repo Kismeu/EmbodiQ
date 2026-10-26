@@ -195,3 +195,13 @@ def test_generator_reuses_cached_identity_and_rerun_is_a_no_op(tmp_path, capsys)
     out.write_bytes(b'tampered')
     with pytest.raises(SystemExit):  # an existing --out that does not match is never overwritten
         g.main(argv + ['--out', str(out)])
+
+
+def test_publish_from_a_build_file_next_to_the_output(tmp_path):
+    # the generator builds next to --out; publish() must not reuse that file as its temp copy
+    g = generator()
+    out = tmp_path / 'libero_goal.pt'
+    build = out.with_name(f'.{out.name}.{__import__("os").getpid()}.build')
+    build.write_bytes(b'artifact')
+    g.publish(build, out, {'identity': 'i', 'artifact_sha256': g.sha_file(build)})
+    assert out.read_bytes() == b'artifact' and g.matches(out, 'i')

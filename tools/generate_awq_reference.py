@@ -200,7 +200,7 @@ def main(argv=None) -> int:
                           "clipped_layers": clipped, "scale_application": "runtime 1/s per linear (equivalent to folding)"},
         }
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        tmp = args.out.with_name(f".{args.out.name}.{os.getpid()}.tmp")
+        tmp = args.out.with_name(f".{args.out.name}.{os.getpid()}.build")  # not publish()'s temp name
         torch.save(payload, tmp)
         meta = {"identity": identity, "artifact_sha256": sha_file(tmp), "method": "awq",
                 "implementation": IMPLEMENTATION, "model_family": args.model, "suite": args.suite,
