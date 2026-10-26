@@ -12,6 +12,17 @@ import argparse
 import sys
 
 
+def gpu_list(text: str) -> list[int]:
+    """'0' or '0,1,3' -> distinct nonnegative GPU indices, in the given order."""
+    try:
+        gpus = [int(x) for x in text.split(',') if x.strip()]
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError('GPU 编号需为整数，多张用逗号分隔') from exc
+    if not gpus or any(g < 0 for g in gpus) or len(set(gpus)) != len(gpus):
+        raise argparse.ArgumentTypeError('GPU 编号需为不重复的非负整数')
+    return gpus
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="embodiq",
@@ -41,7 +52,7 @@ def _parser() -> argparse.ArgumentParser:
     launch.add_argument('--methods', nargs='+', choices=('fp16', 'rtn', 'awq', 'hsa'))
     launch.add_argument('--suites', nargs='+')
     launch.add_argument('--profile', choices=('formal',), default=None)
-    launch.add_argument('--gpu', type=int, default=0)
+    launch.add_argument('--gpu', type=gpu_list, default=[0], help='显卡编号；多张用逗号分隔，如 0,1')
     launch.add_argument('--record', choices=('off', 'failures', 'all'), default=None,
                         help='诊断录制：为回合保存视频与可重放轨迹（failures 仅保留失败回合）')
     launch.add_argument('--wait-seconds', type=float, default=0, help='GPU 忙碌时最多等待秒数；超时保留可恢复状态')
@@ -49,8 +60,10 @@ def _parser() -> argparse.ArgumentParser:
     launch.add_argument('--dry-run', action='store_true', help='只显示计划，不创建运行或占用 GPU')
     resume_run = sub.add_parser('resume-run', help='恢复整个一键评测流程，跳过已校验完成阶段')
     resume_run.add_argument('path')
-    resume_run.add_argument('--gpu', type=int, default=0)
+    resume_run.add_argument('--gpu', type=gpu_list, default=[0], help='显卡编号；多张用逗号分隔，如 0,1')
     resume_run.add_argument('--wait-seconds', type=float, default=0)
+    resume_run.add_argument('--accept-code-change', action='store_true',
+                            help='源码改动后继续：已完成阶段保留，未完成阶段用新代码从头重跑')
     rescue = sub.add_parser('rescue', help='差分测试：在量化失败回合中由原始精度接管，定位关键失败点')
     rescue.add_argument('path', help='一键评测运行目录（需开启诊断录制）')
     rescue.add_argument('--model', required=True, choices=('openvla', 'vla_adapter', 'fastwam'))
@@ -165,10 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == 'capabilities':
             print(json.dumps(capabilities(), ensure_ascii=False, indent=2))
             return 0
-        if args.gpu < 0 or args.wait_seconds < 0:
-            raise ValueError('gpu and wait-seconds must be nonnegative')
+        if args.wait_seconds < 0:
+            raise ValueError('wait-seconds must be nonnegative')
         if args.command == 'resume-run':
-            return execute_pipeline(args.path, gpu=args.gpu, resume=True, wait_seconds=args.wait_seconds)
+            return execute_pipeline(args.path, gpus=args.gpu, resume=True, wait_seconds=args.wait_seconds,
+                                    accept_code_change=args.accept_code_change)
         config = prepare_config(args.path, models=args.models, methods=args.methods,
                                 suites=args.suites, profile=args.profile, record=args.record)
         if args.dry_run:
@@ -180,7 +194,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         path, state = create_pipeline(config, args.out_root)
         print(f'run: {path}', flush=True)
-        return execute_pipeline(path, gpu=args.gpu, wait_seconds=args.wait_seconds)
+        return execute_pipeline(path, gpus=args.gpu, wait_seconds=args.wait_seconds)
     if args.command == "validate-config":
         from embodiq.config import validate_file
         config = validate_file(args.path)

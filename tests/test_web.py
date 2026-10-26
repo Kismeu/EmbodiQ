@@ -244,3 +244,11 @@ def test_stage_progress_reads_loading_and_episode_lines(tmp_path):
     got = stage_progress(job, plan_job, now=200.0)
     assert (got['state'], got['episodes_done'], got['task'], got['tasks_started']) == ('running', 52, 1, 2)
     assert stage_progress({'stage': 'resource', 'started': 1.0}, None, now=3.0) == {'elapsed_s': 2.0, 'state': 'running'}
+    # a resumed stage appends to the same log: only the latest attempt counts
+    first = ''.join(f'[libero_spatial] task {t} episode {e}/50 status=success successes={e} errors=0\n'
+                    for t in range(3) for e in range(1, 51))
+    log.write_text('{"command": []}\n' + first + '{"command": []}\n'
+                   + ''.join(f'[libero_spatial] task {t}: already done, skipping\n' for t in range(3))
+                   + '[libero_spatial] task 3 episode 1/50 status=success successes=1 errors=0\n')
+    got = stage_progress(job, plan_job, now=200.0)
+    assert (got['episodes_done'], got['tasks_started']) == (151, 4)

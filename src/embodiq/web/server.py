@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from pathlib import Path
 import re
 import secrets
@@ -39,13 +40,21 @@ def stage_progress(job, plan_job, now=None):
     """
     import time
     out = {'elapsed_s': (now or time.time()) - job['started'] if job.get('started') else None}
-    log = Path(job.get('log') or '')
+    # a rollout split over several GPUs has one log per GPU; progress is their sum
+    logs = [Path(s['log']) for s in job.get('shards') or []] or [Path(job.get('log') or '')]
     text = ''
-    if log.is_file():
-        with log.open('rb') as f:
-            size = f.seek(0, 2)
-            f.seek(max(0, size - LOG_SCAN_BYTES))
-            text = f.read().decode('utf-8', errors='replace')
+    for log in logs:
+        if log.is_file():
+            with log.open('rb') as f:
+                size = f.seek(0, 2)
+                f.seek(max(0, size - LOG_SCAN_BYTES))
+                chunk = f.read().decode('utf-8', errors='replace')
+            # a resumed stage appends to its log; count only the latest attempt, which
+            # begins with the controller's {"command": ...} line (pipeline.run_child)
+            start = chunk.rfind('{"command": ')
+            text += (chunk[start:] if start >= 0 else chunk) + '\n'
+    if len(logs) > 1:
+        out['gpus'] = [s['gpu'] for s in job['shards']]
     if job.get('stage') == 'quantize':
         searched, captured = SEARCHED_LINE.findall(text), CAPTURED_LINE.findall(text)
         if 'reused ' in text or 'up to date' in text:
@@ -64,7 +73,8 @@ def stage_progress(job, plan_job, now=None):
     episodes = EPISODE_LINE.findall(text)
     skipped = {t for t in SKIPPED_LINE.findall(text)}
     out.update(episodes_total=trials * tasks, tasks_total=tasks,
-               episodes_done=len(skipped) * trials + len(episodes),
+               # with several evaluators a task finished by one is "already done" for another
+               episodes_done=len(skipped) * trials + sum(t not in skipped for t, _, _ in episodes),
                state='running' if episodes or skipped or 'model loaded in' in text else 'loading')
     if episodes:
         out['task'] = int(episodes[-1][0])
@@ -72,6 +82,50 @@ def stage_progress(job, plan_job, now=None):
     return out
 
 
+class StatCache:
+    """Parsed files keyed by (path, size, mtime, inode): re-read only when the file changes.
+
+    Result and attribution files are written once (atomically) and then read on
+    every episode-list request; parsing hundreds of them per request is what made
+    large runs slow. Bounded, least recently used first out.
+    """
+
+    def __init__(self, max_entries=8192):
+        from collections import OrderedDict
+        self.items, self.max_entries, self.mutex = OrderedDict(), max_entries, threading.Lock()
+
+    def get(self, path, build):
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns, st.st_ino)
+        with self.mutex:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
+        value = build(path)
+        with self.mutex:
+            self.items[key] = value
+            while len(self.items) > self.max_entries:
+                self.items.popitem(last=False)
+        return value
+
+
+def _episode_index(path):
+    """The compact per-episode fields the episode list needs from one result file."""
+    d = p.read(path)
+    return {'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
+            'episodes': [{'episode_idx': ep['episode_idx'], 'status': ep['status'], 'env_steps': ep.get('env_steps'),
+                          'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
+                          'initial_state_id': (ep.get('aux') or {}).get('initial_state_id'),
+                          'recording': (ep.get('aux') or {}).get('recording')} for ep in d['episodes']]}
+
+
+FILES = StatCache()
+PRUNED = 'recordings_pruned.json'
+# what a cleanup removes: recordings of successful episodes; of everything except failures with
+# a failure attribution (their recordings and the attribution's takeover/reference are kept); of all
+PRUNE_SCOPES = ('success', 'keep_attributed', 'all')
+EPISODE_PAGE = 200
+EPISODE_PAGE_MAX = 1000
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4}|_reference)?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
@@ -92,6 +146,8 @@ def clean_name(value):
 # per-stage overhead (model load, environment set-up, resource bench). Only an estimate.
 SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
 STAGE_OVERHEAD_S = 120
+MAX_GPUS = 16
+RESCUE_EXPORT_TYPES = {'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8'}
 AWQ_GENERATE_S = 900  # one VLA-Adapter suite; a cached artifact takes seconds
 LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
@@ -142,7 +198,7 @@ class Workbench:
         return caps
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights', 'record', 'name'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -151,8 +207,11 @@ class Workbench:
         if body.get('profile', 'formal') != 'formal':
             raise APIError(400, '仅支持正式评测')
         gpu, wait = body.get('gpu', 0), body.get('wait_seconds', 0)
-        if type(gpu) is not int or not 0 <= gpu <= 255 or type(wait) is not int or not 0 <= wait <= 86400:
-            raise APIError(400, 'GPU 需为 0–255 的整数，等待秒数需为 0–86400 的整数')
+        gpus = body.get('gpus', [gpu])  # several GPUs: stages run in parallel, rollouts split by task
+        if (not isinstance(gpus, list) or not 1 <= len(gpus) <= MAX_GPUS or len(set(gpus)) != len(gpus)
+                or any(type(g) is not int or not 0 <= g <= 255 for g in gpus)
+                or type(wait) is not int or not 0 <= wait <= 86400):
+            raise APIError(400, f'GPU 需为 1–{MAX_GPUS} 个不重复的 0–255 整数，等待秒数需为 0–86400 的整数')
         if body.get('record', 'off') not in p.RECORD_MODES:
             raise APIError(400, '诊断录制需为 off、failures 或 all')
         try:
@@ -161,24 +220,26 @@ class Workbench:
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(400, str(exc)) from exc
         self.assets.apply(cfg, body.get('weights', {}))
-        return cfg, gpu, wait
+        return cfg, gpus, wait
 
     def preview(self, body):
-        cfg, gpu, wait = self.selection(body)
+        cfg, gpus, wait = self.selection(body)
         jobs = build_plan(cfg)
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
         episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
         quantize = sum(1 for j in jobs if j.get('artifact_generate'))
-        seconds = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
-                   + (len(jobs) + resources) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
+        # rollouts and AWQ generation spread over the GPUs; measurements run one at a time
+        parallel = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
+                    + len(jobs) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
+        seconds = parallel / len(gpus) + resources * STAGE_OVERHEAD_S
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
                 'quantize_stages': quantize,
                 'total_stages': len(jobs) + resources + quantize + 1, 'episodes': episodes,
                 'estimated_seconds': seconds,
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
-                'gpu': gpu, 'wait_seconds': wait, 'record': cfg['record']}
+                'gpu': gpus[0], 'gpus': gpus, 'wait_seconds': wait, 'record': cfg['record']}
 
-    def start(self, path, gpu, wait, *, resume):
+    def start(self, path, gpus, wait, *, resume, accept_code_change=False):
         # Held by the spawned controller for its whole lifetime, including startup
         # before execute_pipeline acquires its own lock. Survives HTTP restarts.
         try:
@@ -192,7 +253,8 @@ class Workbench:
                 env['PYTHONUNBUFFERED'] = '1'
                 with (path / 'controller.log').open('a') as log:
                     proc = subprocess.Popen([sys.executable, '-m', 'embodiq.web.worker', str(path),
-                                             str(gpu), str(wait)], cwd=p.ROOT, env=env,
+                                             ','.join(map(str, gpus)), str(wait),
+                                             *(['accept-code-change'] if accept_code_change else [])], cwd=p.ROOT, env=env,
                                             stdout=log, stderr=subprocess.STDOUT,
                                             start_new_session=True, pass_fds=(dispatch.fileno(),))
                 # Reap children without making their lifetime depend on this server.
@@ -201,13 +263,13 @@ class Workbench:
             raise APIError(409, '该运行已经启动，请刷新状态') from exc
 
     def create(self, body):
-        cfg, gpu, wait = self.selection(body)
+        cfg, gpus, wait = self.selection(body)
         name = clean_name(body.get('name'))
         with self.mutex:
             path, state = p.create_pipeline(cfg, self.root)
             if name:
                 self._write_meta(path, name)
-            self.start(path, gpu, wait, resume=False)
+            self.start(path, gpus, wait, resume=False)
         return self.status(state['run_id'])
 
     # A display name lives beside the run, outside plan.json, whose digest the
@@ -264,7 +326,7 @@ class Workbench:
         cfg = plan['config']
         return {'run_id': run_id, 'name': self._meta(path).get('name', ''),
                 'phase': phase, 'saved_phase': state['phase'], 'active': active,
-                'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'),
+                'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'), 'gpus': state.get('gpus') or ([state['gpu']] if state.get('gpu') is not None else []),
                 'models': list(cfg['models']), 'methods': cfg['enabled_methods'],
                 'weight_sources': [{'model': family, 'suite': suite, 'asset_id': asset_id,
                                     'name': cfg.get('uploaded_assets', {}).get(asset_id, {}).get('name', asset_id)}
@@ -305,14 +367,17 @@ class Workbench:
             return p.request_stop(self.path(run_id))
 
     def resume(self, run_id, body):
-        if not isinstance(body, dict) or set(body) - {'gpu', 'wait_seconds'}:
-            raise APIError(400, '续跑仅允许指定 GPU 和等待秒数')
+        if not isinstance(body, dict) or set(body) - {'gpu', 'gpus', 'wait_seconds', 'accept_code_change'}:
+            raise APIError(400, '续跑仅允许指定 GPU、等待秒数和是否使用新代码')
+        accept = body.pop('accept_code_change', False)
+        if not isinstance(accept, bool):
+            raise APIError(400, 'accept_code_change 需为 true 或 false')
         path = self.path(run_id)
         cfg = p.read(path / 'plan.json')['config']
-        _, gpu, wait = self.selection(dict(models=list(cfg['models']), methods=cfg['enabled_methods'],
-                                          suites=cfg['benchmark']['suites'], profile=cfg['profile'], **body))
+        _, gpus, wait = self.selection(dict(models=list(cfg['models']), methods=cfg['enabled_methods'],
+                                           suites=cfg['benchmark']['suites'], profile=cfg['profile'], **body))
         with self.mutex:
-            self.start(path, gpu, wait, resume=True)
+            self.start(path, gpus, wait, resume=True, accept_code_change=accept)
         return self.status(run_id)
 
     def logs(self, run_id, stage=None):
@@ -343,15 +408,21 @@ class Workbench:
         """Every finished episode of the run, filterable; results are read as written."""
         root = self.path(run_id)
         filters = {k: query[k][0] for k in ('model', 'method', 'suite', 'status') if k in query}
-        if set(query) - {'model', 'method', 'suite', 'status', 'recorded', 'rescue'} or any(len(v) != 1 for v in query.values()):
+        if set(query) - {'model', 'method', 'suite', 'status', 'recorded', 'rescue', 'offset', 'limit'} or any(len(v) != 1 for v in query.values()):
             raise APIError(400, '筛选参数无效')
+        try:
+            offset, limit = int(query.get('offset', ['0'])[0]), int(query.get('limit', [str(EPISODE_PAGE)])[0])
+        except ValueError:
+            raise APIError(400, '分页参数无效') from None
+        if offset < 0 or not 1 <= limit <= EPISODE_PAGE_MAX:
+            raise APIError(400, f'分页参数无效（每页 1–{EPISODE_PAGE_MAX} 条）')
         if 'status' in filters and filters['status'] not in EPISODE_STATUSES | {'failed'}:
             raise APIError(400, '回合状态无效')
         rescue_filter = query.get('rescue', [None])[0]
         if rescue_filter is not None and rescue_filter not in RESCUE_FILTERS:
             raise APIError(400, '归因结论筛选无效')
         recorded_only = query.get('recorded', ['0'])[0] == '1'
-        rows, counts = [], []
+        rows, counts, pruned = [], [], self._pruned(root)
         for job in p.read(root / 'plan.json')['jobs']:
             if any(filters.get(k) not in (None, job[j]) for k, j in (('model', 'model'), ('method', 'quant'), ('suite', 'suite'))):
                 continue
@@ -362,10 +433,11 @@ class Workbench:
                      'total': 0, 'success': 0, 'failed': 0, 'invalid': 0, 'failed_recorded': 0}
             counts.append(count)
             for path in rollout_records(root, job):
-                d = p.read(path)
+                d = FILES.get(path, _episode_index)
                 for ep in d['episodes']:
                     status = ep['status']
-                    recorded_ep = bool((ep.get('aux') or {}).get('recording'))
+                    cleaned = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx']) in pruned
+                    recorded_ep = bool(ep['recording']) and not cleaned
                     count['total'] += 1
                     if status == 'success':
                         count['success'] += 1
@@ -376,7 +448,7 @@ class Workbench:
                         count['failed_recorded'] += recorded_ep
                     if 'status' in filters and not (status == filters['status'] or (filters['status'] == 'failed' and status != 'success')):
                         continue
-                    recording = (ep.get('aux') or {}).get('recording')
+                    recording = None if cleaned else ep['recording']
                     if recorded_only and not recording:
                         continue
                     rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
@@ -390,42 +462,166 @@ class Workbench:
                                  'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
                                  'episode_idx': ep['episode_idx'], 'status': status, 'env_steps': ep.get('env_steps'),
                                  'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
-                                 'initial_state_id': (ep.get('aux') or {}).get('initial_state_id'),
-                                 'recorded': bool(recording), 'has_video': bool(recording and recording.get('video'))})
+                                 'initial_state_id': ep.get('initial_state_id'),
+                                 'recorded': bool(recording), 'has_video': bool(recording and recording.get('video')),
+                                 'recording_cleaned': cleaned})
         rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
-                'n': len(rows), 'episodes': rows, 'counts': counts}
+                'n': len(rows), 'offset': offset, 'limit': limit, 'episodes': rows[offset:offset + limit],
+                'counts': counts}
 
-    def rescue_summary(self, run_id):
-        """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
+    @staticmethod
+    def _pruned(root):
+        """Episodes whose recordings were cleaned up: {(model, method, suite, task, episode)}."""
+        path = root / PRUNED
+        if not path.is_file():
+            return set()
+        return FILES.get(path, lambda f: {tuple(k) for c in p.read(f)['cleanups'] for k in c['episodes']})
 
-        Counts recorded failures alongside analysed ones, so an unfinished analysis
-        is visible rather than read as a complete one.
-        """
-        from embodiq.core.rescue import summarize
+    def _recorded_episodes(self, root):
+        """Every episode with a recording: (key, status, files) where files includes the
+        attribution's takeover/reference recordings, relative to the rollout directory."""
+        pruned = self._pruned(root)
+        for job in p.read(root / 'plan.json')['jobs']:
+            base = rollout_root(root, job)
+            for path in rollout_records(root, job):
+                d = FILES.get(path, _episode_index)
+                for ep in d['episodes']:
+                    rec = ep['recording']
+                    key = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx'])
+                    if not rec or key in pruned:
+                        continue
+                    files = [rec.get('video'), rec.get('trace')]
+                    rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], rec)
+                              if ep['status'] != 'success' else None)
+                    for extra in ('branch', 'reference'):
+                        r = (rescue or {}).get(extra) or {}
+                        files += [r.get('video'), r.get('trace')]
+                    paths = []
+                    for f in filter(None, files):
+                        target = base / f
+                        if (RECORDING_PATH.fullmatch(f) and not target.is_symlink() and target.is_file()
+                                and target.resolve().is_relative_to(base.resolve())):
+                            paths.append(target)
+                    yield key, ep['status'], rescue is not None, paths
+
+    def recording_usage(self, run_id):
+        """Disk used by recordings, by kind of episode, and what was already cleaned up."""
         root = self.path(run_id)
-        groups = []
+        usage = {k: {'episodes': 0, 'bytes': 0} for k in ('success', 'failed_attributed', 'failed_other')}
+        for _, status, attributed, paths in self._recorded_episodes(root):
+            kind = 'success' if status == 'success' else 'failed_attributed' if attributed else 'failed_other'
+            usage[kind]['episodes'] += 1
+            usage[kind]['bytes'] += sum(f.stat().st_size for f in paths)
+        cleanups = p.read(root / PRUNED)['cleanups'] if (root / PRUNED).is_file() else []
+        return {'run_id': run_id, 'usage': usage, 'total_bytes': sum(u['bytes'] for u in usage.values()),
+                'cleanups': [{k: c[k] for k in ('at', 'scope', 'bytes')} | {'episodes': len(c['episodes'])}
+                             for c in cleanups]}
+
+    def prune_recordings(self, run_id, body):
+        """Delete recordings (videos and traces) of a finished run; results and attributions stay."""
+        root = self.path(run_id)
+        if not isinstance(body, dict) or set(body) - {'scope', 'confirm'} or body.get('scope') not in PRUNE_SCOPES:
+            raise APIError(400, '清理范围无效')
+        if body.get('confirm') != run_id:
+            raise APIError(400, '请确认要清理的评测编号')
+        with self.mutex:
+            if busy(root / '.web-dispatch.lock') or busy(root / '.controller.lock'):
+                raise APIError(409, '评测正在运行，请先停止后再清理录制')
+            if any(busy(lock) for lock in (root / 'rescue_jobs').glob('*.lock')):
+                raise APIError(409, '失败归因分析正在运行，请结束后再清理录制')
+            scope, removed, freed = body['scope'], [], 0
+            for key, status, attributed, paths in list(self._recorded_episodes(root)):
+                if scope == 'success' and status != 'success' or scope == 'keep_attributed' and attributed:
+                    continue
+                for f in paths:
+                    freed += f.stat().st_size
+                    f.unlink()
+                removed.append(list(key))
+            if not removed:
+                return {'removed_episodes': 0, 'freed_bytes': 0, **self.recording_usage(run_id)}
+            doc = p.read(root / PRUNED) if (root / PRUNED).is_file() else {'schema': 'embodiq/recordings-pruned/1', 'cleanups': []}
+            doc['cleanups'].append({'at': time.strftime('%FT%T%z'), 'scope': scope, 'bytes': freed, 'episodes': removed})
+            p._atomic(root / PRUNED, doc)
+        return {'removed_episodes': len(removed), 'freed_bytes': freed, **self.recording_usage(run_id)}
+
+    def _rescues(self, root):
+        """Per quantized job: recorded failures (task ids) and their attribution records."""
         for job in p.read(root / 'plan.json')['jobs']:
             if job['quant'] == 'fp16':
                 continue
             base = rollout_root(root, job)
-            failed, analysed = 0, []
+            failed, analysed, pruned = [], [], self._pruned(root)
             for path in rollout_records(root, job):
                 d = p.read(path)
                 for ep in d['episodes']:
                     recording = (ep.get('aux') or {}).get('recording')
                     if ep['status'] in ('success', 'env_error') or not recording:
                         continue
-                    failed += 1
                     rescue = self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
-                    if rescue is not None:
-                        analysed.append(rescue)
-            if not failed:
-                continue
+                    key = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx'])
+                    if rescue is None and key in pruned:
+                        continue  # recording cleaned up before it was analysed: can no longer be
+                    failed.append(d['task_id'])
+                    if rescue is not None:  # the result file, not the record, says which episode it is
+                        analysed.append({**rescue, 'suite': job['suite'], 'task_id': d['task_id'], 'episode_idx': ep['episode_idx']})
+            if failed:
+                yield job, failed, analysed
+
+    def rescue_summary(self, run_id):
+        """Differential-rescue statistics per model x method x suite (core.rescue.summarize).
+
+        Counts recorded failures alongside analysed ones, so an unfinished analysis
+        is visible rather than read as a complete one. ``by_task`` and
+        ``t_star_fractions`` feed the charts.
+        """
+        from embodiq.core.rescue import summarize
+        groups = []
+        for job, failed, analysed in self._rescues(self.path(run_id)):
             stats = summarize(analysed)['by_suite'].get(job['suite'], {}) if analysed else {}
+            by_task = {t: {'failures': failed.count(t), 'analysed': 0, 'critical_point': 0} for t in sorted(set(failed))}
+            for r in analysed:
+                by_task[r['task_id']]['analysed'] += 1
+                by_task[r['task_id']]['critical_point'] += r['category'] == 'critical_point'
             groups.append({'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
-                           'recorded_failures': failed, 'analysed': len(analysed), **stats})
+                           'recorded_failures': len(failed), 'analysed': len(analysed), **stats,
+                           'by_task': [{'task_id': t, **v} for t, v in by_task.items()],
+                           't_star_fractions': sorted(r['t_star'] / r['episode_steps'] for r in analysed
+                                                      if r['category'] == 'critical_point' and r['episode_steps'])})
         return {'run_id': run_id, 'groups': groups}
+
+    def rescue_export(self, run_id, fmt):
+        """One row per analysed failure (CSV), or the rows plus the summary (JSON)."""
+        rows = []
+        for job, _, analysed in self._rescues(self.path(run_id)):
+            for r in sorted(analysed, key=lambda r: (r['task_id'], r['episode_idx'])):
+                d = r.get('diagnosis') or {}
+                ref = d.get('action_vs_reference') or {}
+                rows.append({
+                    'model': job['model'], 'method': job['quant'], 'suite': job['suite'],
+                    'task_id': r['task_id'], 'task_description': r.get('task_description'),
+                    'episode_idx': r['episode_idx'], 'episode_status': r.get('episode_status'),
+                    'episode_steps': r.get('episode_steps'), 'category': r['category'],
+                    't_star': r.get('t_star'), 't_lost': r.get('t_lost'),
+                    't_star_fraction': (r['t_star'] / r['episode_steps']
+                                        if r.get('t_star') is not None and r.get('episode_steps') else None),
+                    'transient_windows': len(r.get('transient') or []), 'first_loss': r.get('first_loss'),
+                    'phase': d.get('phase'), 'gripper_flip': d.get('gripper_flip'),
+                    'action_mean_abs_err': ref.get('mean_abs_err'), 'action_mean_cos': ref.get('mean_cos'),
+                    'gripper_agreement': ref.get('gripper_agreement'), 'takeovers': len(r.get('tried') or []),
+                    'search_mode': r.get('mode'), 'seconds': r.get('seconds')})
+        if fmt == 'json':
+            doc = {'schema': 'embodiq/rescue-export/1', 'run_id': run_id,
+                   'summary': self.rescue_summary(run_id)['groups'], 'episodes': rows}
+            return json.dumps(doc, ensure_ascii=False, indent=1).encode()
+        import csv
+        import io
+        buf = io.StringIO()
+        fields = list(rows[0]) if rows else ['model', 'method', 'suite', 'task_id', 'episode_idx', 'category']
+        writer = csv.DictWriter(buf, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(rows)
+        return ('\ufeff' + buf.getvalue()).encode()  # BOM: Excel opens UTF-8 Chinese text correctly
 
     # -- running a rescue analysis from the workbench ---------------------------
     def rescue_start(self, run_id, body):
@@ -519,7 +715,7 @@ class Workbench:
         path = base / 'rescue' / suite / f'task{task}_ep{ep}.json'
         if not recording or path.is_symlink() or not path.is_file():
             return None
-        rescue = p.read(path)
+        rescue = FILES.get(path, p.read)
         if rescue.get('source', {}).get('trace_sha256') != recording.get('trace_sha256'):
             return None
         return rescue
@@ -538,6 +734,8 @@ class Workbench:
         if entry is None:
             raise APIError(404, '找不到该回合')
         recording = (entry.get('aux') or {}).get('recording')
+        if (model, method, suite, task, ep) in self._pruned(root):
+            raise APIError(410, '该回合的录制已清理')
         rescue = self._rescue_for(base, suite, task, ep, recording)
         if source:
             recording = rescue and rescue.get(source)
@@ -806,6 +1004,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-summary' and not post:
                 return self.reply(200, app.rescue_summary(route[2]))
+            if (len(route) == 4 and route[:2] == ['api', 'runs'] and not post
+                    and route[3] in ('rescue-export.csv', 'rescue-export.json')):
+                fmt = route[3].rsplit('.', 1)[1]
+                name = f'{app.path(route[2]).name}_failure_attribution.{fmt}'
+                return self.reply(200, app.rescue_export(route[2], fmt), RESCUE_EXPORT_TYPES[fmt],
+                                  headers={'Content-Disposition': f'attachment; filename="{name}"'})
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
                 return self.reply(200, app.episodes(route[2], parse_qs(url.query, keep_blank_values=True)))
             if len(route) in {3, 4, 5} and route[:2] == ['api', 'runs']:
@@ -822,6 +1026,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200, app.delete(run_id, body))
                     if post and action == 'resume':
                         return self.reply(202, app.resume(run_id, body))
+                    if not post and action == 'recordings':
+                        return self.reply(200, app.recording_usage(run_id))
+                    if post and action == 'prune-recordings':
+                        return self.reply(200, app.prune_recordings(run_id, body))
                     if not post and action == 'logs':
                         return self.reply(200, app.logs(run_id, parse_qs(url.query).get('stage', [None])[0]))
                     if not post and action == 'report':

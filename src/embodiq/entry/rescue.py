@@ -48,6 +48,8 @@ def failed_episodes(rollout: Path, suite: str, tasks: set[int] | None, episodes:
             # env_error is an invalid trial, not a policy failure
             if ep["status"] in ("success", "env_error") or not recording:
                 continue
+            if not (rollout / recording["trace"]).is_file():  # recording cleaned up in the workbench
+                continue
             if episodes is not None and ep["episode_idx"] not in episodes:
                 continue
             yield path, d, ep, recording

@@ -14,7 +14,8 @@ function node(tag,text,cls){const el=document.createElement(tag);if(text!==undef
 function readableError(message){
   const text=String(message);
   if(/gpu_busy|GPU contention|GPU.*busy|gpu\d+\.lock/.test(text))return '所选显卡正在被其他任务使用。请等待空闲，或选择其他显卡后继续评测。';
-  if(/inputs, code or environments changed|input identity file changed/.test(text))return '模型、代码或运行环境已改变。请新建评测，以免混用不同条件下的结果。';
+  if(/code_changed/.test(text))return '上次运行后源码有改动。可以“使用新代码继续”：已完成的阶段保留，其余阶段用新代码从头重跑，报告会注明；也可以新建评测。';
+  if(/inputs or environments changed|inputs, code or environments changed|input identity file changed/.test(text))return '模型、输入数据或运行环境已改变。请新建评测，以免混用不同条件下的结果。';
   if(/output changed|plan was edited|plan changed/.test(text))return '已保存的实验计划或结果发生变化，无法继续使用。请新建评测。';
   if(/missing|not found|No such file/.test(text))return '运行所需的文件或环境不完整，请展开运行日志查看缺失项。';
   if(/lock_busy/.test(text))return '该实验仍有进程在运行，请稍后刷新。';
@@ -35,6 +36,18 @@ async function api(path,body,signal){
 function selectedGpu(){
   const input=$('gpu');
   return !input.disabled&&input.value!==''&&input.checkValidity()?Number(input.value):null;
+}
+// Extra GPUs beside the selected one: stages run in parallel, a rollout is split by task.
+function selectedGpus(){
+  const first=selectedGpu();if(first===null)return null;
+  return [first,...[...$('extra-gpus').querySelectorAll('input:checked')].map(x=>Number(x.value)).filter(g=>g!==first)];
+}
+function renderExtraGpus(){
+  const input=$('gpu'),first=selectedGpu(),kept=new Set([...$('extra-gpus').querySelectorAll('input:checked')].map(x=>x.value));
+  const others=input.disabled?[]:[...input.options].map(o=>o.value).filter(v=>v!==''&&Number(v)!==first);
+  $('extra-gpus').replaceChildren(...others.map(v=>{const label=node('label',undefined,'choice'),box=node('input');
+    box.type='checkbox';box.value=v;box.name='extra-gpus';box.checked=kept.has(v);label.append(box,node('span',`显卡 ${v}`));return label;}));
+  $('extra-gpus-field').hidden=!others.length;
 }
 function describeGpuList(){
   const input=$('gpu'),count=[...input.options].filter(option=>option.value!=='').length;
@@ -65,6 +78,7 @@ async function refreshGpuList(){
       else input.value=gpuListSelection??String(indices[0]);
       if(missing)$('gpu-list-status').textContent='之前选择的显卡已不在列表中，请重新选择。';else describeGpuList();
     }
+    renderExtraGpus();
   }catch(e){
     input.replaceChildren(new Option('显卡列表暂不可用',''));input.disabled=true;
     $('gpu-list-status').textContent='暂无法读取显卡列表，请确认工作台服务已更新，或稍后刷新。';
@@ -112,7 +126,9 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
     if(id==='suites')text.append(node('small',suiteDescriptions[value]||''));label.append(input,text);return label;}));
 }
 function selection(){
+  const gpus=selectedGpus();
   const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value),record:$('record').value};
+  if(gpus&&gpus.length>1)body.gpus=gpus;
   if($('run-name').value.trim())body.name=$('run-name').value.trim();
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
   const weights={};
@@ -295,7 +311,7 @@ async function uploadAsset(event){
 async function preview(){
   const revision=++previewRevision;const body=selection();$('submit').disabled=true;
   const summary=$('selection-summary');summary.replaceChildren();
-  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${body.gpu}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
+  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${(body.gpus||[body.gpu]).join('、')}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
   const sources=Object.entries(body.weights||{}).flatMap(([model,suites])=>Object.entries(suites).map(([suite,id])=>`${modelNames[model]} · ${suiteNames[suite]}：${assetRows.find(row=>row.id===id)?.name||'已上传权重'}`));
   summary.append(node('dt','权重来源'),node('dd',sources.length?sources.join('；'):'服务器默认权重'));
   if(sources.length<body.models.length*body.suites.length&&sources.length)summary.lastChild.append(node('small','其他组合使用服务器默认权重。'));
@@ -329,7 +345,7 @@ function setOptions(id,options,value){
 }
 function clearReport(){reportMode='performance';++reportRevision;reportData=null;reportSuite='all';$('report').replaceChildren(node('p','选择已完成的实验，点击“读取结果”查看。','empty'));}
 function selectRun(id){
-  if(id!==current){current=id;clearReport();$('log-stage').value='';}
+  if(id!==current){current=id;clearReport();$('log-stage').value='';if($('recording-details').open)recordingUsage();}
   const run=allRuns.find(x=>x.run_id===id);if(run)renderStatus(run);renderRunList();
   if($('log-details').open)logs().catch(e=>notice(e.message));
 }
@@ -353,7 +369,7 @@ function stageProgressText(job){
 function renderStatus(data){
   state=data;$('runs').value=current;$('report-run').value=current;
   $('phase').textContent=data.stop_requested&&data.active?'正在停止':phases[data.phase]||'状态待确认';
-  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpu!==undefined?' · 显卡 '+data.gpu:''}`;
+  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpus?.length?' · 显卡 '+data.gpus.join('、'):data.gpu!==undefined&&data.gpu!==null?' · 显卡 '+data.gpu:''}`;
   $('run-id').textContent=data.run_id;$('count').textContent=data.source==='archive'?`共 ${data.n_episodes.toLocaleString('en-US')} 回合`:`已完成 ${data.completed} / ${data.total} 阶段`;
   if(data.source!=='archive')$('run-meta').textContent+=' · 权重：'+(data.weight_sources?.length?data.weight_sources.map(row=>`${modelNames[row.model]||row.model} / ${suiteNames[row.suite]||row.suite}：${row.name}`).join('；'):'服务器默认权重');
   $('progress').hidden=data.source==='archive';
@@ -367,7 +383,8 @@ function renderStatus(data){
     live.textContent=running?`当前：${stageLabel(running)} · ${stageProgressText(running)}`:'';
   }
   live.hidden=!live.textContent;
-  $('cancel').disabled=!data.active||data.stop_requested;$('rename-run').disabled=false;$('delete-run').disabled=data.active;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
+  $('cancel').disabled=!data.active||data.stop_requested;$('rename-run').disabled=false;$('delete-run').disabled=data.active;$('resume').disabled=data.active||data.phase==='complete';
+  $('resume-new-code').hidden=data.active||!data.reasons.some(r=>/code_changed/.test(r));$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
   $('reasons').textContent=data.reasons.map(readableError).join('\n')||(data.phase==='interrupted'?'执行进程已退出。点击“继续评测”后，将检查已完成结果并恢复运行。':'');
   const signature=JSON.stringify(data.jobs);
   if($('stages').dataset.jobs!==signature){
@@ -430,7 +447,7 @@ $('asset-form').addEventListener('submit',uploadAsset);
 $('asset-stop').onclick=()=>{assetPaused=true;assetRequest?.abort();};
 $('asset-refresh').onclick=refreshAssets;
 $('asset-search').oninput=renderAssetLibrary;$('asset-filter').onchange=renderAssetLibrary;
-$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();refreshGpuMemory();});
+$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();renderExtraGpus();refreshGpuMemory();});
 $('refresh-gpus').onclick=refreshGpuList;
 $('refresh-gpu-memory').onclick=()=>refreshGpuMemory(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGpuMemory();});
@@ -472,6 +489,28 @@ $('rename-run').onclick=async()=>{
   if(name===null)return;
   try{await api(`runs/${run.run_id}/rename`,{name:name.trim()});await refresh();}catch(e){notice(e.message);}
 };
+// Recordings are diagnostic: results and attributions stay when they are cleaned up.
+const pruneScopes=[['success','清理成功回合的录制','成功回合的视频与轨迹'],['keep_attributed','只保留已归因失败回合','除已做失败归因的失败回合（及其接管、参照录制）外的全部录制'],['all','清理全部录制','该评测的全部视频与轨迹，含失败归因的接管与参照录制']];
+async function recordingUsage(){
+  const wrap=$('recording-usage'),run=allRuns.find(r=>r.run_id===current);if(!run)return;
+  wrap.replaceChildren(node('p','正在读取…','hint'));
+  try{const data=await api(`runs/${run.run_id}/recordings`),u=data.usage;
+    if(run.record==='off'&&!data.total_bytes){wrap.replaceChildren(node('p','该评测未开启诊断录制。','hint'));return;}
+    wrap.replaceChildren(table(['回合','有录制的回合','占用'],[['成功回合',u.success],['已做失败归因的失败回合',u.failed_attributed],['其他失败回合',u.failed_other]].map(([l,x])=>[l,x.episodes.toLocaleString('en-US'),fileSize(x.bytes)]),1),
+      node('p',`共 ${fileSize(data.total_bytes)}。清理只删除视频与轨迹文件；成功率、指标与失败归因结论不受影响，清理后的回合不能再回看或做失败归因。`,'hint'));
+    for(const c of data.cleanups)wrap.append(node('p',`${c.at.slice(0,16).replace('T',' ')} 已清理 ${c.episodes} 个回合的录制（${pruneScopes.find(s=>s[0]===c.scope)?.[1]||c.scope}），释放 ${fileSize(c.bytes)}。`,'hint'));
+    const actions=node('div',undefined,'actions');
+    for(const [scope,label,what] of pruneScopes){const b=node('button',label);b.type='button';b.disabled=run.active||!data.total_bytes;if(scope==='all')b.className='danger';
+      b.onclick=async()=>{const tail=run.run_id.slice(-4);
+        const answer=await runDialog({title:label,text:`将删除“${runLabel(run)}”中${what}。不可恢复；结果与失败归因结论保留。`,label:`请输入评测编号末 4 位“${tail}”以确认`,ok:'清理',danger:true,check:v=>v.trim()===tail?'':'输入不一致'});
+        if(answer===null)return;
+        try{const r=await api(`runs/${run.run_id}/prune-recordings`,{scope,confirm:run.run_id});notice(r.removed_episodes?`已清理 ${r.removed_episodes} 个回合的录制，释放 ${fileSize(r.freed_bytes)}。`:'所选范围内没有可清理的录制。','info');}
+        catch(e){notice(e.message);}
+        await recordingUsage();};actions.append(b);}
+    wrap.append(actions);
+  }catch(e){wrap.replaceChildren(node('p',e.message,'hint'));}
+}
+$('recording-details').ontoggle=()=>{if($('recording-details').open)recordingUsage();};
 $('delete-run').onclick=async()=>{
   const run=allRuns.find(r=>r.run_id===current);if(!run)return;
   const tail=run.run_id.slice(-4);
@@ -485,10 +524,11 @@ $('refresh').onclick=refresh;
 $('runs').onchange=()=>selectRun($('runs').value);$('report-run').onchange=()=>selectRun($('report-run').value);
 $('run-search').oninput=renderRunList;$('run-filter').onchange=renderRunList;
 $('log-stage').onchange=()=>logs().catch(e=>notice(e.message));$('log-details').ontoggle=()=>logs().catch(e=>notice(e.message));
-for(const action of ['cancel','resume'])$(action).onclick=async()=>{
+for(const [id,action,extra] of [['cancel','cancel'],['resume','resume',{}],['resume-new-code','resume',{accept_code_change:true}]])$(id).onclick=async()=>{
   if(action==='resume'&&(selectedGpu()===null||!$('wait').checkValidity())){notice('请在“新建评测”中选择显卡并填写有效的等待秒数，再继续评测。');return;}
-  if(!current)return;$(action).disabled=true;notice();
-  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
+  if(extra?.accept_code_change&&!confirm('使用新代码继续：已完成的阶段保留旧代码的结果，未完成的阶段移到 superseded/ 后用新代码从头重跑。报告会注明代码在评测中更新过。继续吗？'))return;
+  if(!current)return;$(id).disabled=true;notice();
+  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),...((selectedGpus()||[]).length>1?{gpus:selectedGpus()}:{}),wait_seconds:Number($('wait').value),...extra}:{});clearReport();await refresh();}
   catch(e){notice(e.message);await refresh();}
 };
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
@@ -795,7 +835,8 @@ const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模�
 const rescueNames={critical_point:'存在不可逆点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
 const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
 const rescueShort={critical_point:'不可逆点',recoverable_to_end:'拖延型',not_quantization_induced:'非量化引入'};
-let episodeCounts=[],episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null,rescueGroups=[],rescueJobsState=[],rescueLogKey='';
+const EPISODE_PAGE=200;
+let episodeCounts=[],episodeRun='',episodeRows=[],episodeRevision=0,episodePage={n:0,offset:0},episodeView=null,rescueGroups=[],rescueJobsState=[],rescueLogKey='';
 const jobStatusNames={starting:'正在启动',running:'正在分析',complete:'已完成',failed:'运行失败',stopped:'已停止',interrupted:'运行中断'};
 function setEpisodeRuns(options){
   const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
@@ -807,25 +848,30 @@ function episodeFilters(){
   fill('episode-model',run?.models,modelNames);fill('episode-method',run?.methods,methodNames);fill('episode-suite',run?.suites,suiteNames);
   $('episode-hint').textContent=run&&run.record==='off'?'该实验未开启诊断录制：可以浏览回合结果和成功率，但没有视频与动作可回看。新建评测时选择“仅失败回合”录制即可。':'读取后点击“回看”，查看视频、事件时间轴与每一步的动作。';
 }
-async function loadEpisodes(){
-  if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams();
+async function loadEpisodes(offset=0){
+  if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams({offset:String(offset),limit:String(EPISODE_PAGE)});
   for(const [key,id] of [['model','episode-model'],['method','episode-method'],['suite','episode-suite'],['status','episode-status'],['rescue','episode-rescue-filter']])if($(id).value)params.set(key,$(id).value);
   if($('episode-recorded').checked)params.set('recorded','1');
   $('load-episodes').disabled=true;$('load-episodes').textContent='正在读取…';notice();
   try{const [data,summary]=await Promise.all([api(`runs/${episodeRun}/episodes?${params}`),api(`runs/${episodeRun}/rescue-summary`)]);
-    if(revision!==episodeRevision)return;episodeRows=data.episodes;episodeCounts=data.counts||[];renderEpisodeOverview();renderEpisodeRows();renderRescueSummary(summary.groups);await refreshRescueJobs();}
+    if(revision!==episodeRevision)return;episodeRows=data.episodes;episodePage={n:data.n??data.episodes.length,offset:data.offset??0};episodeCounts=data.counts||[];renderEpisodeOverview();renderEpisodeRows();renderRescueSummary(summary.groups);await refreshRescueJobs();}
   catch(e){notice(e.message);}finally{$('load-episodes').disabled=false;$('load-episodes').textContent='读取回合';}
 }
 function renderEpisodeRows(){
-  const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=String(episodeRows.length);
+  const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=episodePage.n.toLocaleString('en-US');renderEpisodePager();
   if(!episodeRows.length){const tr=node('tr'),td=node('td',emptyEpisodeReason(),'empty');td.colSpan=7;tr.append(td);body.append(tr);return;}
-  for(const row of episodeRows.slice(0,500)){
+  for(const row of episodeRows){
     const tr=node('tr'),task=node('td');task.append(node('strong',`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id}`),node('span',`${modelNames[row.model]||row.model} · ${methodNames[row.method]||row.method}`,'muted block'));
-    const open=node('button',row.recorded?'回看':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
+    const open=node('button',row.recorded?'回看':row.recording_cleaned?'录制已清理':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
     const recorded=node('td');recorded.append(open);
     tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),rescueCell(row),recorded);body.append(tr);
   }
-  if(episodeRows.length>500){const tr=node('tr'),td=node('td',`仅显示前 500 条，共 ${episodeRows.length} 条；请用上方筛选缩小范围。`,'hint');td.colSpan=7;tr.append(td);body.append(tr);}
+}
+function renderEpisodePager(){
+  const {n,offset}=episodePage,pager=$('episode-pager');pager.hidden=n<=EPISODE_PAGE;if(pager.hidden)return;
+  const page=Math.floor(offset/EPISODE_PAGE)+1,pages=Math.ceil(n/EPISODE_PAGE);
+  $('episode-page-text').textContent=`第 ${(offset+1).toLocaleString('en-US')}–${Math.min(n,offset+EPISODE_PAGE).toLocaleString('en-US')} 条，共 ${n.toLocaleString('en-US')} 条（第 ${page} / ${pages} 页）`;
+  $('episode-prev').disabled=offset===0;$('episode-next').disabled=offset+EPISODE_PAGE>=n;
 }
 function selectedCounts(){
   return episodeCounts.filter(c=>[['model','episode-model'],['method','episode-method'],['suite','episode-suite']].every(([k,id])=>!$(id).value||c[k]===$(id).value));
@@ -865,8 +911,75 @@ function renderRescueSummary(groups){
     groups.map(g=>[`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method}`,suiteNames[g.suite]||g.suite,`${g.analysed} / ${g.recorded_failures}`,dist(g),
       finite(g.t_star_fraction_median)?`回合 ${percent(g.t_star_fraction_median,0)} 处`:'—',phases(g),
       g.with_transient_window!=null?String(g.with_transient_window):'—',finite(g.takeovers_per_episode)?`${metric(g.takeovers_per_episode,1)} 次`:'—']),2));
+  wrap.append(rescueCharts(groups));
+  const links=node('p',undefined,'export-links');
+  for(const [fmt,label,hint] of [['csv','导出 CSV','每个已分析失败回合一行，可用表格软件打开'],['json','导出 JSON','逐回合记录与上方汇总']]){
+    const a=node('a',label);a.href=`/api/runs/${encodeURIComponent(episodeRun)}/rescue-export.${fmt}`;a.setAttribute('download','');a.title=hint;links.append(a);}
+  wrap.append(links);
 }
 const comboLabel=g=>`${modelNames[g.model]||g.model} · ${methodNames[g.method]||g.method} · ${suiteNames[g.suite]||g.suite}`;
+// Attribution charts: conclusions per combination, where the point of no return falls, and per task.
+const rescueKinds=[['critical_point','不可逆点','viz-cat-critical'],['recoverable_to_end','拖延至结束','viz-cat-recoverable'],['not_quantization_induced','非量化导致','viz-cat-other'],['pending','尚未分析','viz-cat-pending']];
+function chartCard(title,hint,svg,wide){const card=node('section',undefined,'chart'+(wide?' chart-wide':''));card.append(node('h3',title),node('p',hint,'hint'),svg);return card;}
+function hitRow(g,x,y,w,h,lines){const hit=svgNode('rect',{x,y,width:w,height:h,rx:4,class:'viz-hit',tabindex:0,role:'img','aria-label':lines.join('；')});hit.dataset.tip=lines.join('\n');g.append(hit);return hit;}
+function rescueCategoryChart(groups,width){
+  const left=4,right=64,top=4,rowH=50,height=top+groups.length*rowH+26,span=width-left-right;
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'各组合失败回合的归因结论',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const y=top+i*rowH,row=svgNode('g',{class:'viz-row'}),n=g.recorded_failures,counts={...(g.categories||{}),pending:n-g.analysed};
+    hitRow(row,0,y,width,rowH-4,[comboLabel(g),`失败回合 ${n}（已分析 ${g.analysed}）`,...rescueKinds.filter(([k])=>counts[k]).map(([k,label])=>`${label} ${counts[k]}（${percent(counts[k]/n,0)}）`)]);
+    row.append(svgNode('text',{x:left,y:y+14,class:'viz-row-label'},comboLabel(g)));
+    const by=y+22,bh=18;let x=left;
+    for(const [k,,cls] of rescueKinds){const w=n?span*(counts[k]||0)/n:0;if(w>0){row.append(svgNode('rect',{x,y:by,width:w,height:bh,class:cls}));
+      if(w>22)row.append(svgNode('text',{x:x+w/2,y:by+13,'text-anchor':'middle',class:k==='pending'?'viz-tick':'viz-bar-label'},String(counts[k])));}x+=w;}
+    row.append(svgNode('text',{x:width-4,y:by+13,'text-anchor':'end',class:'viz-value'},`${n} 回合`));
+    for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);
+  });
+  let lx=left;const ly=height-8;for(const [,label,cls] of rescueKinds){svg.append(svgNode('rect',{x:lx,y:ly-9,width:10,height:10,rx:2,class:cls}),svgNode('text',{x:lx+14,y:ly,class:'viz-tick'},label));lx+=label.length*12+30;}
+  return svg;
+}
+function rescuePositionChart(groups,width){
+  const bins=10,left=42,right=12,top=10,panelH=96,gap=30,height=top+groups.length*(panelH+gap);
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'不可逆点在回合中的位置分布',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const counts=Array(bins).fill(0);for(const f of g.t_star_fractions||[])counts[Math.min(bins-1,Math.floor(f*bins))]++;
+    const peak=Math.max(1,...counts),y0=top+i*(panelH+gap)+18,h=panelH-30,bw=(width-left-right)/bins;
+    svg.append(svgNode('text',{x:left,y:y0-6,class:'viz-row-label'},`${comboLabel(g)} · ${(g.t_star_fractions||[]).length} 个不可逆点`));
+    svg.append(svgNode('line',{x1:left,y1:y0+h,x2:width-right,y2:y0+h,class:'viz-axis'}),svgNode('text',{x:left-6,y:y0+8,'text-anchor':'end',class:'viz-tick'},String(peak)));
+    counts.forEach((c,b)=>{const row=svgNode('g',{class:'viz-row'}),bh=h*c/peak,x=left+b*bw;
+      hitRow(row,x,y0,bw,h,[comboLabel(g),`回合进度 ${b*10}–${(b+1)*10}%`,`不可逆点 ${c} 个`]);
+      if(c)row.append(svgNode('rect',{x:x+2,y:y0+h-bh,width:bw-4,height:bh,class:'viz-cat-critical'}));
+      for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);});
+    for(const t of [0,50,100])svg.append(svgNode('text',{x:left+(width-left-right)*t/100,y:y0+h+14,'text-anchor':t===0?'start':t===100?'end':'middle',class:'viz-tick'},`${t}%`));
+  });
+  return svg;
+}
+function rescueTaskChart(groups,width){
+  const left=42,right=12,top=10,panelH=110,gap=30,height=top+groups.length*(panelH+gap);
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':'各任务的失败回合与不可逆点',class:'trend-svg'});
+  groups.forEach((g,i)=>{
+    const known=new Map((g.by_task||[]).map(t=>[t.task_id,t])),last=Math.max(9,...known.keys());
+    const tasks=Array.from({length:last+1},(_,id)=>known.get(id)||{task_id:id,failures:0,analysed:0,critical_point:0});
+    const peak=Math.max(1,...tasks.map(t=>t.failures)),y0=top+i*(panelH+gap)+18,h=panelH-34,bw=(width-left-right)/tasks.length;
+    svg.append(svgNode('text',{x:left,y:y0-6,class:'viz-row-label'},comboLabel(g)));
+    svg.append(svgNode('line',{x1:left,y1:y0+h,x2:width-right,y2:y0+h,class:'viz-axis'}),svgNode('text',{x:left-6,y:y0+8,'text-anchor':'end',class:'viz-tick'},String(peak)));
+    tasks.forEach((t,j)=>{const row=svgNode('g',{class:'viz-row'}),x=left+j*bw;
+      hitRow(row,x,y0,bw,h+16,[`${comboLabel(g)} · 任务 ${t.task_id}`,`失败回合 ${t.failures}（已分析 ${t.analysed}）`,`其中不可逆点 ${t.critical_point}`]);
+      const fh=h*t.failures/peak,ch=h*t.critical_point/peak;
+      row.append(svgNode('rect',{x:x+3,y:y0+h-fh,width:bw-6,height:fh,class:'viz-cat-pending'}),svgNode('rect',{x:x+3,y:y0+h-ch,width:bw-6,height:ch,class:'viz-cat-critical'}),
+        svgNode('text',{x:x+bw/2,y:y0+h+14,'text-anchor':'middle',class:'viz-tick'},bw<44?String(t.task_id):`任务 ${t.task_id}`));
+      for(const el of row.querySelectorAll(':not(.viz-hit)'))el.setAttribute('pointer-events','none');svg.append(row);});
+  });
+  return svg;
+}
+function rescueCharts(groups){
+  const width=Math.max(300,Math.min(1100,($('rescue-summary').clientWidth||900)-34)),half=Math.max(300,Math.floor((width-16)/2));
+  const grid=node('div',undefined,'chart-grid rescue-charts');
+  grid.append(chartCard('归因结论','每条为一个“模型 · 方法 · 任务集合”组合的失败回合；红色越多，量化造成的不可挽回错误越多。',rescueCategoryChart(groups,width),true),
+    chartCard('不可逆点在回合中的位置','横轴为回合进度（不可逆点步数 ÷ 回合总步数），看错误集中在开始、中段还是接近完成时。',rescuePositionChart(groups,half)),
+    chartCard('各任务的失败与不可逆点','灰色为失败回合，红色为其中找到不可逆点的回合；看失败集中在哪些任务。',rescueTaskChart(groups,half)));
+  return grid;
+}
 function renderRescueRunner(){
   const run=allRuns.find(r=>r.run_id===episodeRun),section=$('rescue-runner');
   section.hidden=!run||run.record==='off'||!rescueGroups.length||!uploadCaps?.enabled;if(section.hidden)return;
@@ -1115,11 +1228,13 @@ function renderRescue(rescue,steps){
   el.append(dl);
 }
 $('episode-run').onchange=()=>{episodeRun=$('episode-run').value;episodeFilters();episodeRows=[];episodeCounts=[];renderEpisodeOverview();renderEpisodeRows();stopEpisodePlayer();$('episode-detail').hidden=true;};
-$('load-episodes').onclick=loadEpisodes;
+$('load-episodes').onclick=()=>loadEpisodes();
+$('episode-prev').onclick=()=>loadEpisodes(Math.max(0,episodePage.offset-EPISODE_PAGE));
+$('episode-next').onclick=()=>loadEpisodes(episodePage.offset+EPISODE_PAGE);
 $('episode-play').onclick=toggleEpisodePlay;
 $('episode-speed').onchange=()=>{if(episodeView)syncEpisode(true);};
 $('episode-show-rot').onchange=()=>{if(episodeView)renderEpisodeCharts();};
-for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=loadEpisodes;
+for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=()=>loadEpisodes();
 window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(()=>{renderTimeline();renderEpisodeCharts();},150);}});
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;
