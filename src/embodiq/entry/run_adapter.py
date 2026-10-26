@@ -276,8 +276,11 @@ def main(argv: list[str] | None = None) -> int:
             quant_meta["implementation_version"] = artifact_meta["implementation_version"]
         report_dir = args.out / "quant_reports"
         report_dir.mkdir(parents=True, exist_ok=True)
-        (report_dir / f"{args.suite}_{args.quant}.json").write_text(
-            json.dumps(policy.quant_report.to_dict(), indent=2))
+        # task shards of one rollout write this concurrently: same content, atomic replace
+        target = report_dir / f"{args.suite}_{args.quant}.json"
+        tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(policy.quant_report.to_dict(), indent=2))
+        os.replace(tmp, target)
     # Validate source identity even with uncommitted local implementation work.
     import hashlib
     source_hash = hashlib.sha256()

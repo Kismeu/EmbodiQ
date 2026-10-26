@@ -36,6 +36,18 @@ function selectedGpu(){
   const input=$('gpu');
   return !input.disabled&&input.value!==''&&input.checkValidity()?Number(input.value):null;
 }
+// Extra GPUs beside the selected one: stages run in parallel, a rollout is split by task.
+function selectedGpus(){
+  const first=selectedGpu();if(first===null)return null;
+  return [first,...[...$('extra-gpus').querySelectorAll('input:checked')].map(x=>Number(x.value)).filter(g=>g!==first)];
+}
+function renderExtraGpus(){
+  const input=$('gpu'),first=selectedGpu(),kept=new Set([...$('extra-gpus').querySelectorAll('input:checked')].map(x=>x.value));
+  const others=input.disabled?[]:[...input.options].map(o=>o.value).filter(v=>v!==''&&Number(v)!==first);
+  $('extra-gpus').replaceChildren(...others.map(v=>{const label=node('label',undefined,'choice'),box=node('input');
+    box.type='checkbox';box.value=v;box.name='extra-gpus';box.checked=kept.has(v);label.append(box,node('span',`显卡 ${v}`));return label;}));
+  $('extra-gpus-field').hidden=!others.length;
+}
 function describeGpuList(){
   const input=$('gpu'),count=[...input.options].filter(option=>option.value!=='').length;
   $('gpu-list-status').textContent=input.dataset.demo==='true'?'只读演示，显卡选项不代表本机设备。':`检测到 ${count} 张显卡，选择后查看显存。`;
@@ -65,6 +77,7 @@ async function refreshGpuList(){
       else input.value=gpuListSelection??String(indices[0]);
       if(missing)$('gpu-list-status').textContent='之前选择的显卡已不在列表中，请重新选择。';else describeGpuList();
     }
+    renderExtraGpus();
   }catch(e){
     input.replaceChildren(new Option('显卡列表暂不可用',''));input.disabled=true;
     $('gpu-list-status').textContent='暂无法读取显卡列表，请确认工作台服务已更新，或稍后刷新。';
@@ -112,7 +125,9 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
     if(id==='suites')text.append(node('small',suiteDescriptions[value]||''));label.append(input,text);return label;}));
 }
 function selection(){
+  const gpus=selectedGpus();
   const body={profile:'formal',gpu:selectedGpu(),wait_seconds:Number($('wait').value),record:$('record').value};
+  if(gpus&&gpus.length>1)body.gpus=gpus;
   if($('run-name').value.trim())body.name=$('run-name').value.trim();
   for(const name of ['models','methods','suites'])body[name]=[...$(name).querySelectorAll('input:checked')].map(x=>x.value);
   const weights={};
@@ -295,7 +310,7 @@ async function uploadAsset(event){
 async function preview(){
   const revision=++previewRevision;const body=selection();$('submit').disabled=true;
   const summary=$('selection-summary');summary.replaceChildren();
-  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${body.gpu}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
+  for(const [label,value] of [['模型',body.models.map(x=>modelNames[x]).join('、')],['量化方法',body.methods.map(x=>methodNames[x]).join('、')],['任务集合',body.suites.map(x=>suiteNames[x]).join('、')],['运行设备',body.gpu===null?'尚未选择':`显卡 ${(body.gpus||[body.gpu]).join('、')}`]])summary.append(node('dt',label),node('dd',value||'尚未选择'));
   const sources=Object.entries(body.weights||{}).flatMap(([model,suites])=>Object.entries(suites).map(([suite,id])=>`${modelNames[model]} · ${suiteNames[suite]}：${assetRows.find(row=>row.id===id)?.name||'已上传权重'}`));
   summary.append(node('dt','权重来源'),node('dd',sources.length?sources.join('；'):'服务器默认权重'));
   if(sources.length<body.models.length*body.suites.length&&sources.length)summary.lastChild.append(node('small','其他组合使用服务器默认权重。'));
@@ -353,7 +368,7 @@ function stageProgressText(job){
 function renderStatus(data){
   state=data;$('runs').value=current;$('report-run').value=current;
   $('phase').textContent=data.stop_requested&&data.active?'正在停止':phases[data.phase]||'状态待确认';
-  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpu!==undefined?' · 显卡 '+data.gpu:''}`;
+  $('run-meta').textContent=`${data.source==='archive'?'已完成评测':'正式评测'} · ${data.methods.map(x=>methodNames[x]||x).join('、')} · ${data.suites.map(x=>suiteNames[x]||x).join('、')}${data.gpus?.length?' · 显卡 '+data.gpus.join('、'):data.gpu!==undefined&&data.gpu!==null?' · 显卡 '+data.gpu:''}`;
   $('run-id').textContent=data.run_id;$('count').textContent=data.source==='archive'?`共 ${data.n_episodes.toLocaleString('en-US')} 回合`:`已完成 ${data.completed} / ${data.total} 阶段`;
   if(data.source!=='archive')$('run-meta').textContent+=' · 权重：'+(data.weight_sources?.length?data.weight_sources.map(row=>`${modelNames[row.model]||row.model} / ${suiteNames[row.suite]||row.suite}：${row.name}`).join('；'):'服务器默认权重');
   $('progress').hidden=data.source==='archive';
@@ -430,7 +445,7 @@ $('asset-form').addEventListener('submit',uploadAsset);
 $('asset-stop').onclick=()=>{assetPaused=true;assetRequest?.abort();};
 $('asset-refresh').onclick=refreshAssets;
 $('asset-search').oninput=renderAssetLibrary;$('asset-filter').onchange=renderAssetLibrary;
-$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();refreshGpuMemory();});
+$('gpu').addEventListener('change',()=>{gpuListSelection=$('gpu').value||gpuListSelection;if(selectedGpu()!==null)describeGpuList();renderExtraGpus();refreshGpuMemory();});
 $('refresh-gpus').onclick=refreshGpuList;
 $('refresh-gpu-memory').onclick=()=>refreshGpuMemory(true);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshGpuMemory();});
@@ -488,7 +503,7 @@ $('log-stage').onchange=()=>logs().catch(e=>notice(e.message));$('log-details').
 for(const action of ['cancel','resume'])$(action).onclick=async()=>{
   if(action==='resume'&&(selectedGpu()===null||!$('wait').checkValidity())){notice('请在“新建评测”中选择显卡并填写有效的等待秒数，再继续评测。');return;}
   if(!current)return;$(action).disabled=true;notice();
-  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
+  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),...((selectedGpus()||[]).length>1?{gpus:selectedGpus()}:{}),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
   catch(e){notice(e.message);await refresh();}
 };
 const finite=value=>typeof value==='number'&&Number.isFinite(value);

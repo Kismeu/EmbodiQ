@@ -440,7 +440,224 @@ def request_stop(root):
     return {'run_id': state['run_id'], 'phase': state['phase'], 'stop_requested': True}
 
 
-def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
+# Timing, memory and power need the machine to themselves: these stages start only
+# when nothing else of the run is executing, and nothing starts beside them.
+EXCLUSIVE_STAGES = {'resource'}
+
+
+def _done_tasks(root, job):
+    """Tasks of a rollout with a final result file; the evaluator skips them on resume."""
+    out = root / 'results' / job['quant'] / job['model'] / job['suite'] / job['suite']
+    return {t for t in job['task_ids'] if (out / f'gpu0_task{t}_results.json').is_file()}
+
+
+def _shards(stage, root, n):
+    """Split a rollout's remaining tasks over at most ``n`` GPUs, round-robin (tasks differ in length)."""
+    if stage['stage'] != 'rollout' or n <= 1:
+        return [None]
+    job = stage['job']
+    left = [t for t in job['task_ids'] if t not in _done_tasks(root, job)] or job['task_ids'][:1]
+    n = min(n, len(left))
+    return [left[i::n] for i in range(n)]
+
+
+def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds):
+    """Start every stage whose dependencies are complete on a free GPU, until all are done.
+
+    A rollout takes as many free GPUs as are not needed by other ready stages and
+    splits its unfinished tasks across them (one evaluator per GPU, same output
+    directory, one result file per task). Each child holds its GPU's lock and is
+    stopped if a foreign process appears on that GPU. The first failure stops the
+    other children; their stages become interrupted and resume where they were.
+    """
+    import threading
+    mutex = threading.Lock()
+    abort = threading.Event()
+    child_stop = lambda: stop() or abort.is_set()
+    active = {}       # job_id -> [shard]; shard = dict(gpu, tasks, log, thread, result, lock)
+
+    def locked_save():
+        with mutex:
+            save()
+
+    def launch(stage, gpu, tasks, gpu_lock, gpu_fd):
+        suffix = '' if tasks is None else f'.gpu{gpu}'
+        log = root / 'logs' / f'{stage["job_id"]}{suffix}.log'
+        log.parent.mkdir(exist_ok=True)
+        local = stage if tasks is None else dict(stage, job=dict(stage['job'], task_ids=tasks))
+        cmd, env = stage_command(root, plan, local, gpu)
+        shard = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'lock': gpu_lock, 'result': None}
+        record = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'command': cmd}
+        stage.setdefault('shards', []).append(record)
+        stage.setdefault('log', str(log))
+        stage.setdefault('command', cmd)
+
+        def started(pid):
+            with mutex:
+                record['pid'] = pid
+                if len(stage['shards']) == 1:
+                    stage['pid'] = pid
+                save()
+
+        def body():
+            try:
+                shard['result'] = ('code', run_child(
+                    cmd, env, log, stop=child_stop, gpu=gpu if gpu_fd is not None else None,
+                    fds=[f.fileno() for f in (controller_lock, gpu_fd) if f is not None], on_start=started))
+            except Exception as exc:  # contention or launch failure; reported by the main loop
+                shard['result'] = ('error', exc)
+        shard['thread'] = threading.Thread(target=body, daemon=True)
+        active.setdefault(stage['job_id'], []).append(shard)
+        shard['thread'].start()
+
+    def acquire(gpu):
+        """The GPU's lock if it is free of other processes, else None."""
+        stack = contextlib.ExitStack()
+        try:
+            fd = stack.enter_context(lock(GPU_LOCKS / f'gpu{gpu}.lock'))
+            active_pids = gpu_processes(gpu)
+            if active_pids:
+                raise RuntimeError(f'gpu_busy:{gpu}: {active_pids}')
+            return stack, fd
+        except (RuntimeError, subprocess.SubprocessError):
+            stack.close()
+            return None
+
+    try:
+        return _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, abort,
+                              locked_save, launch, acquire)
+    except BaseException:
+        abort.set()
+        for shards in active.values():
+            for sh in shards:
+                sh['thread'].join()
+                sh['lock'].close()
+        for job_id in active:  # children stopped because of another stage's error
+            stage = next(s for s in state['jobs'] if s['job_id'] == job_id)
+            stage.update(status='interrupted', error='stopped after another stage failed')
+            stage.pop('pid', None)
+        raise
+
+
+def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, abort, locked_save, launch, acquire):
+    failure = None    # first (stage, kind, detail) to end the run
+    deadline = time.monotonic() + wait_seconds
+    busy_reason = None
+    while True:
+        # A failed child stops all others at once, including shards of its own stage.
+        if any(sh['result'] is not None and (sh['result'][0] == 'error' or sh['result'][1] not in (0, 130))
+               for shards in active.values() for sh in shards):
+            abort.set()
+        # Reap stages whose children have all exited.
+        for job_id in [j for j, shards in active.items() if all(not s['thread'].is_alive() for s in shards)]:
+            shards = active.pop(job_id)
+            for sh in shards:
+                sh['lock'].close()
+            stage = next(s for s in state['jobs'] if s['job_id'] == job_id)
+            results = [sh['result'] for sh in shards]
+            codes = [r[1] for r in results if r[0] == 'code']
+            stage['returncode'] = max(codes, key=abs) if codes else None
+            stage.pop('pid', None)
+            for record in stage.get('shards', []):
+                record.pop('pid', None)
+            errors = [r[1] for r in results if r[0] == 'error']
+            bad = [c for c in codes if c not in (0, 130)]
+            if errors:
+                failure = failure or (stage, 'error', errors[0])
+            elif bad:
+                stage['returncode'] = bad[0]
+                failure = failure or (stage, 'failed', bad[0])
+            elif any(c == 130 for c in codes) or stop():
+                stage.update(status='interrupted', error='worker stopped')
+            else:  # finished before any abort: keep it
+                from embodiq.pipeline_report import validate_stage
+                outputs = validate_stage(root, plan, stage)  # raises: stage stays running -> blocked
+                stage.update(status='complete', outputs={str(p): digest(p) for p in outputs})
+            locked_save()
+        if failure and not active:
+            stage, kind, detail = failure
+            if kind == 'error':
+                raise detail
+            stage.update(status='failed', error=f'worker exited {detail}; see {stage["log"]}')
+            state['phase'] = 'failed'
+            locked_save()
+            return detail
+        if stop():
+            abort.set()
+            if not active:
+                raise InterruptedError('stop requested')
+        if all(s['status'] == 'complete' for s in state['jobs']):
+            state['phase'] = 'complete'
+            locked_save()
+            return 0
+        if not failure and not stop() and not abort.is_set():
+            done = {s['job_id'] for s in state['jobs'] if s['status'] == 'complete'}
+            ready = [s for s in state['jobs'] if s['status'] != 'complete' and s['job_id'] not in active
+                     and set(s['depends_on']).issubset(done)]
+            used = {sh['gpu'] for shards in active.values() for sh in shards}
+            free = [g for g in gpus if g not in used]
+            started_any = False
+            for i, stage in enumerate(ready):
+                exclusive = stage['stage'] in EXCLUSIVE_STAGES
+                if active and (exclusive or any(
+                        next(s for s in state['jobs'] if s['job_id'] == j)['stage'] in EXCLUSIVE_STAGES
+                        for j in active)):
+                    break  # an exclusive stage waits for the others to finish, and runs alone
+                if stage['stage'] == 'report':
+                    if active:
+                        break
+                    held = [(contextlib.ExitStack(), None)]
+                else:
+                    # leave one GPU for each other ready non-exclusive stage behind this one
+                    others = sum(1 for s in ready[i + 1:] if s['stage'] not in EXCLUSIVE_STAGES | {'report'})
+                    want = 1 if exclusive else max(1, len(free) - others)
+                    held = []
+                    for g in list(free):
+                        if len(held) == want:
+                            break
+                        got = acquire(g)
+                        if got is not None:
+                            held.append((got[0], got[1], g))
+                            free.remove(g)
+                    if not held:
+                        busy_reason = f'gpu_busy: no free GPU among {gpus}'
+                        break
+                shards = _shards(stage, root, len(held))
+                for extra in held[len(shards):]:
+                    extra[0].close()
+                    free.append(extra[2])
+                held = held[:len(shards)]
+                for (stack, fd, *g), tasks in zip(held, shards):
+                    with mutex:
+                        if stage['status'] != 'running':
+                            stage.update(status='running', attempts=stage['attempts'] + 1, started=time.time())
+                            for key in ('error', 'shards', 'log', 'command', 'returncode'):
+                                stage.pop(key, None)
+                        state.pop('preflight', None)
+                        state['phase'] = 'running'
+                    launch(stage, g[0] if g else gpus[0], tasks, stack, fd)
+                on = [str(x[2]) for x in held if len(x) > 2]
+                print(f'[{state["run_id"]}] {stage["job_id"]}' + (f' on GPU {", ".join(on)}' if on else ''), flush=True)
+                locked_save()
+                started_any = True
+                if exclusive:
+                    break
+            if not active and not started_any and ready:
+                if time.monotonic() >= deadline:
+                    reason = busy_reason or 'no stage could start'
+                    ready[0].update(status='blocked', error=f'RuntimeError: {reason}')
+                    raise RuntimeError(reason)
+                if state['phase'] != 'waiting_for_gpu':
+                    state['phase'] = 'waiting_for_gpu'
+                    locked_save()
+            elif active or started_any:
+                deadline = time.monotonic() + wait_seconds
+        time.sleep(.2)
+
+
+def execute_pipeline(root, *, gpu=0, gpus=None, resume=False, wait_seconds=0):
+    """Run a pipeline's stages on ``gpus`` (default: just ``gpu``); see ``_schedule``."""
+    gpus = list(dict.fromkeys(gpus)) if gpus else [gpu]
     root = Path(root).resolve()
     with lock(root / '.controller.lock') as controller_lock:
         state = read(root / 'run.json')
@@ -472,14 +689,13 @@ def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
             state['summary'] = {s: sum(j['status'] == s for j in state['jobs'])
                                 for s in ('planned', 'running', 'complete', 'blocked', 'failed', 'interrupted')}
             _atomic(root / 'run.json', state)
-        current = None
         try:
             reasons = pipeline_preflight(plan)
             if reasons:
                 state.update(phase='blocked', reasons=reasons)
                 save()
                 return 2
-            state.update(phase='preflight', gpu=gpu, controller_pid=os.getpid())
+            state.update(phase='preflight', gpu=gpus[0], gpus=gpus, controller_pid=os.getpid())
             state.pop('reasons', None)
             save()
             print(f'[{state["run_id"]}] verifying checkpoint, input and source hashes', flush=True)
@@ -504,79 +720,20 @@ def execute_pipeline(root, *, gpu=0, resume=False, wait_seconds=0):
                         raise ValueError(f'completed stage output changed: {stage["job_id"]}')
                 elif stage['status'] == 'running':
                     stage['status'] = 'interrupted'
-            for current in state['jobs']:
-                if current['status'] == 'complete':
-                    continue
-                if stop():
-                    raise InterruptedError('stop requested')
-                done = {s['job_id'] for s in state['jobs'] if s['status'] == 'complete'}
-                if not set(current['depends_on']).issubset(done):
-                    raise ValueError(f'dependencies not complete: {current["job_id"]}')
-                deadline = time.monotonic() + wait_seconds
-                while True:
-                    if stop():
-                        raise InterruptedError('stop requested while waiting for GPU')
-                    try:
-                        gpu_lock = contextlib.ExitStack()
-                        gpu_fd = None
-                        if current['stage'] != 'report':
-                            gpu_fd = gpu_lock.enter_context(lock(GPU_LOCKS / f'gpu{gpu}.lock'))
-                            active = gpu_processes(gpu)
-                            if active:
-                                raise RuntimeError(f'gpu_busy:{gpu}: {active}')
-                        break
-                    except (RuntimeError, subprocess.SubprocessError):
-                        gpu_lock.close()
-                        if time.monotonic() >= deadline:
-                            raise
-                        state['phase'] = 'waiting_for_gpu'
-                        save()
-                        time.sleep(min(2, max(.1, deadline - time.monotonic())))
-                with gpu_lock:
-                    current.update(status='running', attempts=current['attempts'] + 1, started=time.time())
-                    current.pop('error', None)
-                    state.pop('preflight', None)
-                    state['phase'] = 'running'
-                    log = root / 'logs' / f'{current["job_id"]}.log'
-                    log.parent.mkdir(exist_ok=True)
-                    current['log'] = str(log)
-                    cmd, env = stage_command(root, plan, current, gpu)
-                    current['command'] = cmd
-                    save()
-                    print(f'[{state["run_id"]}] {current["job_id"]}', flush=True)
-                    def started(pid):
-                        current['pid'] = pid
-                        save()
-                    code = run_child(cmd, env, log, stop=stop, gpu=gpu if gpu_fd else None,
-                                     fds=[f.fileno() for f in (controller_lock, gpu_fd) if f is not None],
-                                     on_start=started)
-                    current['returncode'] = code
-                    current.pop('pid', None)
-                    if code == 130 or stop():
-                        raise InterruptedError('worker stopped')
-                    if code:
-                        current.update(status='failed', error=f'worker exited {code}; see {log}')
-                        state['phase'] = 'failed'
-                        save()
-                        return code
-                    from embodiq.pipeline_report import validate_stage
-                    outputs = validate_stage(root, plan, current)
-                    current.update(status='complete', outputs={str(p): digest(p) for p in outputs})
-                    save()
-            state['phase'] = 'complete'
-            save()
-            return 0
+            return _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds)
         except InterruptedError as exc:
-            if current and current['status'] == 'running':
-                current.update(status='interrupted', error=str(exc))
-                current.pop('pid', None)
+            for stage in state['jobs']:
+                if stage['status'] == 'running':
+                    stage.update(status='interrupted', error=str(exc))
+                    stage.pop('pid', None)
             state['phase'] = 'stopped'
             save()
             return 130
         except Exception as exc:
-            if current and current['status'] != 'complete':
-                current.update(status='blocked', error=f'{type(exc).__name__}: {exc}')
-                current.pop('pid', None)
+            for stage in state['jobs']:
+                if stage['status'] == 'running':
+                    stage.update(status='blocked', error=f'{type(exc).__name__}: {exc}')
+                    stage.pop('pid', None)
             state.update(phase='blocked', reasons=[f'{type(exc).__name__}: {exc}'])
             save()
             print(state['reasons'][0], file=sys.stderr, flush=True)

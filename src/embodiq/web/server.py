@@ -39,13 +39,17 @@ def stage_progress(job, plan_job, now=None):
     """
     import time
     out = {'elapsed_s': (now or time.time()) - job['started'] if job.get('started') else None}
-    log = Path(job.get('log') or '')
+    # a rollout split over several GPUs has one log per GPU; progress is their sum
+    logs = [Path(s['log']) for s in job.get('shards') or []] or [Path(job.get('log') or '')]
     text = ''
-    if log.is_file():
-        with log.open('rb') as f:
-            size = f.seek(0, 2)
-            f.seek(max(0, size - LOG_SCAN_BYTES))
-            text = f.read().decode('utf-8', errors='replace')
+    for log in logs:
+        if log.is_file():
+            with log.open('rb') as f:
+                size = f.seek(0, 2)
+                f.seek(max(0, size - LOG_SCAN_BYTES))
+                text += f.read().decode('utf-8', errors='replace') + '\n'
+    if len(logs) > 1:
+        out['gpus'] = [s['gpu'] for s in job['shards']]
     if job.get('stage') == 'quantize':
         searched, captured = SEARCHED_LINE.findall(text), CAPTURED_LINE.findall(text)
         if 'reused ' in text or 'up to date' in text:
@@ -92,6 +96,7 @@ def clean_name(value):
 # per-stage overhead (model load, environment set-up, resource bench). Only an estimate.
 SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
 STAGE_OVERHEAD_S = 120
+MAX_GPUS = 16
 AWQ_GENERATE_S = 900  # one VLA-Adapter suite; a cached artifact takes seconds
 LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
@@ -142,7 +147,7 @@ class Workbench:
         return caps
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'wait_seconds', 'weights', 'record', 'name'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -151,8 +156,11 @@ class Workbench:
         if body.get('profile', 'formal') != 'formal':
             raise APIError(400, '仅支持正式评测')
         gpu, wait = body.get('gpu', 0), body.get('wait_seconds', 0)
-        if type(gpu) is not int or not 0 <= gpu <= 255 or type(wait) is not int or not 0 <= wait <= 86400:
-            raise APIError(400, 'GPU 需为 0–255 的整数，等待秒数需为 0–86400 的整数')
+        gpus = body.get('gpus', [gpu])  # several GPUs: stages run in parallel, rollouts split by task
+        if (not isinstance(gpus, list) or not 1 <= len(gpus) <= MAX_GPUS or len(set(gpus)) != len(gpus)
+                or any(type(g) is not int or not 0 <= g <= 255 for g in gpus)
+                or type(wait) is not int or not 0 <= wait <= 86400):
+            raise APIError(400, f'GPU 需为 1–{MAX_GPUS} 个不重复的 0–255 整数，等待秒数需为 0–86400 的整数')
         if body.get('record', 'off') not in p.RECORD_MODES:
             raise APIError(400, '诊断录制需为 off、failures 或 all')
         try:
@@ -161,24 +169,26 @@ class Workbench:
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(400, str(exc)) from exc
         self.assets.apply(cfg, body.get('weights', {}))
-        return cfg, gpu, wait
+        return cfg, gpus, wait
 
     def preview(self, body):
-        cfg, gpu, wait = self.selection(body)
+        cfg, gpus, wait = self.selection(body)
         jobs = build_plan(cfg)
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
         episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
         quantize = sum(1 for j in jobs if j.get('artifact_generate'))
-        seconds = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
-                   + (len(jobs) + resources) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
+        # rollouts and AWQ generation spread over the GPUs; measurements run one at a time
+        parallel = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
+                    + len(jobs) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
+        seconds = parallel / len(gpus) + resources * STAGE_OVERHEAD_S
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
                 'quantize_stages': quantize,
                 'total_stages': len(jobs) + resources + quantize + 1, 'episodes': episodes,
                 'estimated_seconds': seconds,
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
-                'gpu': gpu, 'wait_seconds': wait, 'record': cfg['record']}
+                'gpu': gpus[0], 'gpus': gpus, 'wait_seconds': wait, 'record': cfg['record']}
 
-    def start(self, path, gpu, wait, *, resume):
+    def start(self, path, gpus, wait, *, resume):
         # Held by the spawned controller for its whole lifetime, including startup
         # before execute_pipeline acquires its own lock. Survives HTTP restarts.
         try:
@@ -192,7 +202,7 @@ class Workbench:
                 env['PYTHONUNBUFFERED'] = '1'
                 with (path / 'controller.log').open('a') as log:
                     proc = subprocess.Popen([sys.executable, '-m', 'embodiq.web.worker', str(path),
-                                             str(gpu), str(wait)], cwd=p.ROOT, env=env,
+                                             ','.join(map(str, gpus)), str(wait)], cwd=p.ROOT, env=env,
                                             stdout=log, stderr=subprocess.STDOUT,
                                             start_new_session=True, pass_fds=(dispatch.fileno(),))
                 # Reap children without making their lifetime depend on this server.
@@ -201,13 +211,13 @@ class Workbench:
             raise APIError(409, '该运行已经启动，请刷新状态') from exc
 
     def create(self, body):
-        cfg, gpu, wait = self.selection(body)
+        cfg, gpus, wait = self.selection(body)
         name = clean_name(body.get('name'))
         with self.mutex:
             path, state = p.create_pipeline(cfg, self.root)
             if name:
                 self._write_meta(path, name)
-            self.start(path, gpu, wait, resume=False)
+            self.start(path, gpus, wait, resume=False)
         return self.status(state['run_id'])
 
     # A display name lives beside the run, outside plan.json, whose digest the
@@ -264,7 +274,7 @@ class Workbench:
         cfg = plan['config']
         return {'run_id': run_id, 'name': self._meta(path).get('name', ''),
                 'phase': phase, 'saved_phase': state['phase'], 'active': active,
-                'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'),
+                'created': state.get('created'), 'profile': cfg['profile'], 'gpu': state.get('gpu'), 'gpus': state.get('gpus') or ([state['gpu']] if state.get('gpu') is not None else []),
                 'models': list(cfg['models']), 'methods': cfg['enabled_methods'],
                 'weight_sources': [{'model': family, 'suite': suite, 'asset_id': asset_id,
                                     'name': cfg.get('uploaded_assets', {}).get(asset_id, {}).get('name', asset_id)}
@@ -305,14 +315,14 @@ class Workbench:
             return p.request_stop(self.path(run_id))
 
     def resume(self, run_id, body):
-        if not isinstance(body, dict) or set(body) - {'gpu', 'wait_seconds'}:
+        if not isinstance(body, dict) or set(body) - {'gpu', 'gpus', 'wait_seconds'}:
             raise APIError(400, '续跑仅允许指定 GPU 和等待秒数')
         path = self.path(run_id)
         cfg = p.read(path / 'plan.json')['config']
-        _, gpu, wait = self.selection(dict(models=list(cfg['models']), methods=cfg['enabled_methods'],
-                                          suites=cfg['benchmark']['suites'], profile=cfg['profile'], **body))
+        _, gpus, wait = self.selection(dict(models=list(cfg['models']), methods=cfg['enabled_methods'],
+                                           suites=cfg['benchmark']['suites'], profile=cfg['profile'], **body))
         with self.mutex:
-            self.start(path, gpu, wait, resume=True)
+            self.start(path, gpus, wait, resume=True)
         return self.status(run_id)
 
     def logs(self, run_id, stage=None):

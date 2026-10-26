@@ -93,6 +93,7 @@ h3{font-size:14px;font-weight:600;margin:0 0 12px}
 fieldset{border:0;padding:0;margin:0 0 22px}
 legend,label{font-weight:500;font-size:13px;color:var(--ink)}
 legend{margin-bottom:10px}legend .muted{margin-left:8px;font-weight:400}
+.field-label{font-weight:500;font-size:13px;color:var(--ink);margin:14px 0 8px}.field-label .muted{margin-left:8px;font-weight:400}
 .choices{display:flex;gap:8px;flex-wrap:wrap}
 .choice{display:flex;align-items:center;gap:10px;padding:10px 14px;border:1px solid var(--line-strong);border-radius:var(--radius-sm);cursor:pointer;min-height:44px;background:var(--surface);transition:border-color var(--motion),background var(--motion)}
 .choice:hover:has(input:enabled){border-color:var(--accent)}
