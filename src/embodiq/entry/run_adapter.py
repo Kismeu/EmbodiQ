@@ -176,6 +176,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--protocol", default=None)
     ap.add_argument("--trials", type=int, default=50)
     ap.add_argument("--tasks", default="", help="comma-separated task ids; default all")
+    ap.add_argument("--claim-tasks", action="store_true",
+                    help="several evaluators share --out: each task is run by whichever claims it first")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--checkpoint-root", type=Path, default=CKPT_ROOT,
                     help="directory containing the four LIBERO-*-Pro checkpoints")
@@ -319,115 +321,138 @@ def main(argv: list[str] | None = None) -> int:
 
     recorder = EpisodeRecorder(args.out, proto.record) if proto.record != "off" else None
     suite_ok = suite_n = suite_errors = 0
+    import contextlib
+    import fcntl
+
+    @contextlib.contextmanager
+    def claim(task_id):
+        """Yield True if this evaluator owns the task (lock held until the task is written)."""
+        if not args.claim_tasks:
+            yield True
+            return
+        path = args.out / args.suite / f".task{task_id}.claim"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a") as f:
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
+
     for task_id in task_ids:
-        result_file = args.out / args.suite / f"gpu{args.gpu}_task{task_id}_results.json"
-        if result_file.exists():
-            from embodiq.core.resume import validate_resume
-            saved = json.loads(result_file.read_text())
-            validate_resume(saved, spec=policy.spec, protocol=proto, quant=quant_meta,
-                            git=git, versions=versions, suite=args.suite, task_id=task_id)
-            suite_ok += saved["successes"]
-            suite_n += saved["total_episodes"]
-            print(f"[{args.suite}] task {task_id}: already done, skipping", flush=True)
-            continue
+        with claim(task_id) as owned:
+            if not owned:
+                print(f"[{args.suite}] task {task_id}: claimed by another evaluator, skipping", flush=True)
+                continue
+            result_file = args.out / args.suite / f"gpu{args.gpu}_task{task_id}_results.json"
+            if result_file.exists():
+                from embodiq.core.resume import validate_resume
+                saved = json.loads(result_file.read_text())
+                validate_resume(saved, spec=policy.spec, protocol=proto, quant=quant_meta,
+                                git=git, versions=versions, suite=args.suite, task_id=task_id)
+                suite_ok += saved["successes"]
+                suite_n += saved["total_episodes"]
+                print(f"[{args.suite}] task {task_id}: already done, skipping", flush=True)
+                continue
 
-        desc = factory.task_description(args.suite, task_id)
-        states = factory.initial_states(args.suite, task_id, proto.num_trials_per_task)
-        state_file_sha256 = hashlib.sha256(factory.initial_state_path(args.suite, task_id).read_bytes()).hexdigest()
-        env, _ = factory.make(args.suite, task_id, resolution=proto.env_resolution,
-                              seed=proto.seed_base)
+            desc = factory.task_description(args.suite, task_id)
+            states = factory.initial_states(args.suite, task_id, proto.num_trials_per_task)
+            state_file_sha256 = hashlib.sha256(factory.initial_state_path(args.suite, task_id).read_bytes()).hexdigest()
+            env, _ = factory.make(args.suite, task_id, resolution=proto.env_resolution,
+                                  seed=proto.seed_base)
 
-        tr = TaskResult(
-            task_suite=args.suite, task_id=task_id, task_description=desc,
-            spec=policy.spec, protocol_name=proto.name,
-            protocol_fields={k: v for k, v in dataclasses.asdict(proto).items() if k != "name"},
-            gpu_id=args.gpu, quant=quant_meta, env_versions=versions, git=git,
-            contended=bool(contention.get("contended")),
-        )
-        tr.env_versions = {**versions, "gpu_contention": contention}
-        acc = LatencyAccumulator()
+            tr = TaskResult(
+                task_suite=args.suite, task_id=task_id, task_description=desc,
+                spec=policy.spec, protocol_name=proto.name,
+                protocol_fields={k: v for k, v in dataclasses.asdict(proto).items() if k != "name"},
+                gpu_id=args.gpu, quant=quant_meta, env_versions=versions, git=git,
+                contended=bool(contention.get("contended")),
+            )
+            tr.env_versions = {**versions, "gpu_contention": contention}
+            acc = LatencyAccumulator()
 
-        # An in-flight checkpoint turns a stop into the loss of one episode
-        # instead of a whole task. It is only usable when the config, the code
-        # and the per-episode initial states all still match; anything else and
-        # the task restarts from zero rather than being partially trusted.
-        start_episode = 0
-        partial_path = tr.partial_path(args.out)
-        if args.checkpoint_every and partial_path.is_file():
-            from embodiq.core.resume import rebuild_accumulator, validate_partial
-            from embodiq.core.types import EpisodeRecord
+            # An in-flight checkpoint turns a stop into the loss of one episode
+            # instead of a whole task. It is only usable when the config, the code
+            # and the per-episode initial states all still match; anything else and
+            # the task restarts from zero rather than being partially trusted.
+            start_episode = 0
+            partial_path = tr.partial_path(args.out)
+            if args.checkpoint_every and partial_path.is_file():
+                from embodiq.core.resume import rebuild_accumulator, validate_partial
+                from embodiq.core.types import EpisodeRecord
 
-            import numpy as np_mod
+                import numpy as np_mod
 
-            def state_digest(index: int) -> str:
-                return hashlib.sha256(
-                    np_mod.ascontiguousarray(states[index]).tobytes()).hexdigest()
+                def state_digest(index: int) -> str:
+                    return hashlib.sha256(
+                        np_mod.ascontiguousarray(states[index]).tobytes()).hexdigest()
 
-            saved_partial = json.loads(partial_path.read_text())
-            start_episode, reason = validate_partial(
-                saved_partial, spec=policy.spec, protocol=proto, quant=quant_meta,
-                git=git, versions=versions, suite=args.suite, task_id=task_id,
-                initial_state_sha256=state_digest)
-            if start_episode:
-                tr.episodes = [EpisodeRecord.from_dict(e)
-                               for e in saved_partial["episodes"]]
-                n_queries = rebuild_accumulator(saved_partial, acc)
-                tr.aux_resumed = {"resumed_from_episode": start_episode,
-                                  "restored_queries": n_queries,
-                                  "memory_covers": "post_resume_only"}
-                print(f"[{args.suite}] task {task_id}: resuming at episode "
-                      f"{start_episode + 1}/{proto.num_trials_per_task} "
-                      f"({n_queries} query timings restored)", flush=True)
-            else:
-                print(f"[{args.suite}] task {task_id}: discarding checkpoint "
-                      f"({reason}); restarting the task", flush=True)
-                partial_path.unlink(missing_ok=True)
+                saved_partial = json.loads(partial_path.read_text())
+                start_episode, reason = validate_partial(
+                    saved_partial, spec=policy.spec, protocol=proto, quant=quant_meta,
+                    git=git, versions=versions, suite=args.suite, task_id=task_id,
+                    initial_state_sha256=state_digest)
+                if start_episode:
+                    tr.episodes = [EpisodeRecord.from_dict(e)
+                                   for e in saved_partial["episodes"]]
+                    n_queries = rebuild_accumulator(saved_partial, acc)
+                    tr.aux_resumed = {"resumed_from_episode": start_episode,
+                                      "restored_queries": n_queries,
+                                      "memory_covers": "post_resume_only"}
+                    print(f"[{args.suite}] task {task_id}: resuming at episode "
+                          f"{start_episode + 1}/{proto.num_trials_per_task} "
+                          f"({n_queries} query timings restored)", flush=True)
+                else:
+                    print(f"[{args.suite}] task {task_id}: discarding checkpoint "
+                          f"({reason}); restarting the task", flush=True)
+                    partial_path.unlink(missing_ok=True)
 
-        # Warmup is per-process, not per-task: only pay it on the first task.
-        if suite_n == 0 and start_episode == 0:
-            from embodiq.core.rollout import build_observation
+            # Warmup is per-process, not per-task: only pay it on the first task.
+            if suite_n == 0 and start_episode == 0:
+                from embodiq.core.rollout import build_observation
 
-            env.reset()
-            o = build_observation(env.set_init_state(states[0]), 0, desc)
-            warm = policy.warmup(o, n=5)
-            acc.compile_overhead_s = sum(warm)
-            acc.warmup_queries_excluded = len(warm)
-            policy._probe.reset_peak()
+                env.reset()
+                o = build_observation(env.set_init_state(states[0]), 0, desc)
+                warm = policy.warmup(o, n=5)
+                acc.compile_overhead_s = sum(warm)
+                acc.warmup_queries_excluded = len(warm)
+                policy._probe.reset_peak()
 
-        t0 = time.time()
-        for ep in range(start_episode, proto.num_trials_per_task):
-            rec = run_episode(env, policy, proto, suite=args.suite, task_id=task_id,
-                              episode_idx=ep, initial_state=states[ep],
-                              task_description=desc, dummy_action=factory.dummy_action(),
-                              accumulator=acc, recorder=recorder)
-            tr.episodes.append(rec)
-            import numpy as np
-            state_array = np.ascontiguousarray(states[ep])
-            rec.aux.update(initial_state_id=ep, initial_state_file_sha256=state_file_sha256,
-                           initial_state_sha256=hashlib.sha256(state_array.tobytes()).hexdigest(),
-                           initial_state_dtype=str(state_array.dtype))
-            print(f"[{args.suite}] task {task_id} episode {ep + 1}/{proto.num_trials_per_task} "
-                  f"status={rec.status.value} successes={tr.n_success} errors={tr.n_error}", flush=True)
-            # Checkpoint AFTER aux is filled in, so the saved episode carries the
-            # initial-state hash a later resume validates against.
-            if args.checkpoint_every and (ep + 1) % args.checkpoint_every == 0:
-                tr.latency = acc
-                tr.memory = policy.memory_footprint()
-                tr.duration = time.time() - t0
-                tr.write_partial(args.out)
-        env.close()
+            t0 = time.time()
+            for ep in range(start_episode, proto.num_trials_per_task):
+                rec = run_episode(env, policy, proto, suite=args.suite, task_id=task_id,
+                                  episode_idx=ep, initial_state=states[ep],
+                                  task_description=desc, dummy_action=factory.dummy_action(),
+                                  accumulator=acc, recorder=recorder)
+                tr.episodes.append(rec)
+                import numpy as np
+                state_array = np.ascontiguousarray(states[ep])
+                rec.aux.update(initial_state_id=ep, initial_state_file_sha256=state_file_sha256,
+                               initial_state_sha256=hashlib.sha256(state_array.tobytes()).hexdigest(),
+                               initial_state_dtype=str(state_array.dtype))
+                print(f"[{args.suite}] task {task_id} episode {ep + 1}/{proto.num_trials_per_task} "
+                      f"status={rec.status.value} successes={tr.n_success} errors={tr.n_error}", flush=True)
+                # Checkpoint AFTER aux is filled in, so the saved episode carries the
+                # initial-state hash a later resume validates against.
+                if args.checkpoint_every and (ep + 1) % args.checkpoint_every == 0:
+                    tr.latency = acc
+                    tr.memory = policy.memory_footprint()
+                    tr.duration = time.time() - t0
+                    tr.write_partial(args.out)
+            env.close()
 
-        tr.latency = acc
-        tr.memory = policy.memory_footprint()
-        tr.duration = time.time() - t0
-        tr.write(args.out)
+            tr.latency = acc
+            tr.memory = policy.memory_footprint()
+            tr.duration = time.time() - t0
+            tr.write(args.out)
 
-        suite_ok += tr.n_success
-        suite_n += tr.n_scored
-        suite_errors += tr.n_error
-        print(f"[{args.suite}] task {task_id}: {tr.n_success}/{tr.n_scored} "
-              f"({100*tr.n_success/max(1,tr.n_scored):.1f}%)  err={tr.n_error}  "
-              f"{tr.duration/60:.1f} min  | running {100*suite_ok/max(1,suite_n):.1f}%", flush=True)
+            suite_ok += tr.n_success
+            suite_n += tr.n_scored
+            suite_errors += tr.n_error
+            print(f"[{args.suite}] task {task_id}: {tr.n_success}/{tr.n_scored} "
+                  f"({100*tr.n_success/max(1,tr.n_scored):.1f}%)  err={tr.n_error}  "
+                  f"{tr.duration/60:.1f} min  | running {100*suite_ok/max(1,suite_n):.1f}%", flush=True)
 
     policy.unload()
     print(f"[{args.suite}/{args.quant}] SUITE DONE: {suite_ok}/{suite_n} = "

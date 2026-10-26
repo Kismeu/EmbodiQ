@@ -73,7 +73,8 @@ def stage_progress(job, plan_job, now=None):
     episodes = EPISODE_LINE.findall(text)
     skipped = {t for t in SKIPPED_LINE.findall(text)}
     out.update(episodes_total=trials * tasks, tasks_total=tasks,
-               episodes_done=len(skipped) * trials + len(episodes),
+               # with several evaluators a task finished by one is "already done" for another
+               episodes_done=len(skipped) * trials + sum(t not in skipped for t, _, _ in episodes),
                state='running' if episodes or skipped or 'model loaded in' in text else 'loading')
     if episodes:
         out['task'] = int(episodes[-1][0])

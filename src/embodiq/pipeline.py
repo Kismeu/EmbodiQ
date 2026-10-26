@@ -491,14 +491,23 @@ def _done_tasks(root, job):
     return {t for t in job['task_ids'] if (out / f'gpu0_task{t}_results.json').is_file()}
 
 
-def _shards(stage, root, n):
-    """Split a rollout's remaining tasks over at most ``n`` GPUs, round-robin (tasks differ in length)."""
-    if stage['stage'] != 'rollout' or n <= 1:
+def _left_tasks(root, job):
+    return [t for t in job['task_ids'] if t not in _done_tasks(root, job)]
+
+
+def _shards(stage, root, n, shared):
+    """Task lists for ``n`` evaluators of one stage; [None] runs the stage as planned.
+
+    With several GPUs (``shared``) a rollout's evaluators all get the unfinished
+    tasks, each list starting at a different place, and claim tasks as they go
+    (evaluator --claim-tasks): long tasks balance out, and a GPU that frees up
+    later can join a running rollout.
+    """
+    if stage['stage'] != 'rollout' or not shared:
         return [None]
-    job = stage['job']
-    left = [t for t in job['task_ids'] if t not in _done_tasks(root, job)] or job['task_ids'][:1]
+    left = _left_tasks(root, stage['job']) or stage['job']['task_ids'][:1]
     n = min(n, len(left))
-    return [left[i::n] for i in range(n)]
+    return [left[i * len(left) // n:] + left[:i * len(left) // n] for i in range(n)]
 
 
 def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds):
@@ -526,6 +535,8 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
         log.parent.mkdir(exist_ok=True)
         local = stage if tasks is None else dict(stage, job=dict(stage['job'], task_ids=tasks))
         cmd, env = stage_command(root, plan, local, gpu)
+        if tasks is not None:
+            cmd = cmd + ['--claim-tasks']
         shard = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'lock': gpu_lock, 'result': None}
         record = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'command': cmd}
         stage.setdefault('shards', []).append(record)
@@ -663,7 +674,7 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                     if not held:
                         busy_reason = f'gpu_busy: no free GPU among {gpus}'
                         break
-                shards = _shards(stage, root, len(held))
+                shards = _shards(stage, root, len(held), len(gpus) > 1)
                 for extra in held[len(shards):]:
                     extra[0].close()
                     free.append(extra[2])
@@ -683,6 +694,23 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                 started_any = True
                 if exclusive:
                     break
+            # GPUs nobody else needs join running rollouts that still have unfinished tasks
+            for job_id, shards in list(active.items()):
+                stage = next(s for s in state['jobs'] if s['job_id'] == job_id)
+                if stage['stage'] != 'rollout' or shards[0]['tasks'] is None or not free:
+                    continue
+                left = _left_tasks(root, stage['job'])
+                live = sum(sh['thread'].is_alive() for sh in shards)
+                while free and live < len(left):  # one evaluator per unfinished task at most
+                    g = free.pop(0)
+                    got = acquire(g)
+                    if got is None:
+                        continue
+                    k = live * len(left) // (live + 1)
+                    launch(stage, g, left[k:] + left[:k], *got)
+                    live += 1
+                    print(f'[{state["run_id"]}] {job_id} +GPU {g}', flush=True)
+                    locked_save()
             if not active and not started_any and ready:
                 if time.monotonic() >= deadline:
                     reason = busy_reason or 'no stage could start'
