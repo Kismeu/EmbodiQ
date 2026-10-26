@@ -47,7 +47,11 @@ def stage_progress(job, plan_job, now=None):
             with log.open('rb') as f:
                 size = f.seek(0, 2)
                 f.seek(max(0, size - LOG_SCAN_BYTES))
-                text += f.read().decode('utf-8', errors='replace') + '\n'
+                chunk = f.read().decode('utf-8', errors='replace')
+            # a resumed stage appends to its log; count only the latest attempt, which
+            # begins with the controller's {"command": ...} line (pipeline.run_child)
+            start = chunk.rfind('{"command": ')
+            text += (chunk[start:] if start >= 0 else chunk) + '\n'
     if len(logs) > 1:
         out['gpus'] = [s['gpu'] for s in job['shards']]
     if job.get('stage') == 'quantize':
