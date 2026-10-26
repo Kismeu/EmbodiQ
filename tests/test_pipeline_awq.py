@@ -27,7 +27,7 @@ def adapter_config(tmp_path, methods=('fp16', 'awq')):
 
 
 def test_provided_artifact_is_required_for_models_without_a_generator():
-    with pytest.raises(ValueError, match='needs a provided artifact'):
+    with pytest.raises(ValueError, match='OpenVLA 的 AWQ 需要事先生成的量化参数文件'):
         p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['openvla'], methods=['awq'],
                          suites=['libero_spatial'])
     assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['vla_adapter'],

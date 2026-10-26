@@ -131,7 +131,7 @@ dl{margin:0}
 #selection-summary{display:grid;grid-template-columns:72px 1fr;gap:10px 12px}
 #selection-summary dt{color:var(--muted);font-size:12px;margin:0;padding-top:1px}
 #selection-summary dd{margin:0;font-size:13px;font-weight:500;word-break:keep-all}
-.estimate{margin:18px 0 6px;padding:14px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--line);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.estimate{margin:18px 0 6px;padding:14px;border-radius:var(--radius-sm);background:var(--surface-2);border:1px solid var(--line);font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .submit-panel .primary{width:100%;min-height:42px;margin-top:4px}
 .after-submit{margin-bottom:0;text-align:center}
 .technical{border-top:1px solid var(--line);padding-top:14px;margin-top:18px;font-size:13px;color:var(--muted)}

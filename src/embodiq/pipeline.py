@@ -51,6 +51,7 @@ def capabilities():
 
 
 RECORD_MODES = ('off', 'failures', 'all')
+MODEL_NAMES = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
 
 
 def prepare_config(path, *, models=None, methods=None, suites=None, profile=None, record=None):
@@ -90,8 +91,10 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
         if job['quant'] == 'awq' and not job.get('artifact_generate'):
             artifact = _artifact_path(job)
             if artifact is None or not artifact.is_file():
-                raise ValueError(f'AWQ for {job["model"]}/{job["suite"]} needs a provided artifact at '
-                                 f'{artifact}; automatic generation supports {", ".join(sorted(AWQ_GENERATORS))} only')
+                where = artifact.relative_to(ROOT) if artifact and artifact.is_relative_to(ROOT) else artifact
+                raise ValueError(f'{MODEL_NAMES.get(job["model"], job["model"])} 的 AWQ 需要事先生成的量化参数文件'
+                                 f'（未找到 {where}）；目前只有 '
+                                 f'{"、".join(MODEL_NAMES.get(m, m) for m in sorted(AWQ_GENERATORS))} 可在评测前自动生成')
     return cfg
 
 
