@@ -345,7 +345,7 @@ function setOptions(id,options,value){
 }
 function clearReport(){reportMode='performance';++reportRevision;reportData=null;reportSuite='all';$('report').replaceChildren(node('p','选择已完成的实验，点击“读取结果”查看。','empty'));}
 function selectRun(id){
-  if(id!==current){current=id;clearReport();$('log-stage').value='';}
+  if(id!==current){current=id;clearReport();$('log-stage').value='';if($('recording-details').open)recordingUsage();}
   const run=allRuns.find(x=>x.run_id===id);if(run)renderStatus(run);renderRunList();
   if($('log-details').open)logs().catch(e=>notice(e.message));
 }
@@ -489,6 +489,28 @@ $('rename-run').onclick=async()=>{
   if(name===null)return;
   try{await api(`runs/${run.run_id}/rename`,{name:name.trim()});await refresh();}catch(e){notice(e.message);}
 };
+// Recordings are diagnostic: results and attributions stay when they are cleaned up.
+const pruneScopes=[['success','清理成功回合的录制','成功回合的视频与轨迹'],['keep_attributed','只保留已归因失败回合','除已做失败归因的失败回合（及其接管、参照录制）外的全部录制'],['all','清理全部录制','该评测的全部视频与轨迹，含失败归因的接管与参照录制']];
+async function recordingUsage(){
+  const wrap=$('recording-usage'),run=allRuns.find(r=>r.run_id===current);if(!run)return;
+  wrap.replaceChildren(node('p','正在读取…','hint'));
+  try{const data=await api(`runs/${run.run_id}/recordings`),u=data.usage;
+    if(run.record==='off'&&!data.total_bytes){wrap.replaceChildren(node('p','该评测未开启诊断录制。','hint'));return;}
+    wrap.replaceChildren(table(['回合','有录制的回合','占用'],[['成功回合',u.success],['已做失败归因的失败回合',u.failed_attributed],['其他失败回合',u.failed_other]].map(([l,x])=>[l,x.episodes.toLocaleString('en-US'),fileSize(x.bytes)]),1),
+      node('p',`共 ${fileSize(data.total_bytes)}。清理只删除视频与轨迹文件；成功率、指标与失败归因结论不受影响，清理后的回合不能再回看或做失败归因。`,'hint'));
+    for(const c of data.cleanups)wrap.append(node('p',`${c.at.slice(0,16).replace('T',' ')} 已清理 ${c.episodes} 个回合的录制（${pruneScopes.find(s=>s[0]===c.scope)?.[1]||c.scope}），释放 ${fileSize(c.bytes)}。`,'hint'));
+    const actions=node('div',undefined,'actions');
+    for(const [scope,label,what] of pruneScopes){const b=node('button',label);b.type='button';b.disabled=run.active||!data.total_bytes;if(scope==='all')b.className='danger';
+      b.onclick=async()=>{const tail=run.run_id.slice(-4);
+        const answer=await runDialog({title:label,text:`将删除“${runLabel(run)}”中${what}。不可恢复；结果与失败归因结论保留。`,label:`请输入评测编号末 4 位“${tail}”以确认`,ok:'清理',danger:true,check:v=>v.trim()===tail?'':'输入不一致'});
+        if(answer===null)return;
+        try{const r=await api(`runs/${run.run_id}/prune-recordings`,{scope,confirm:run.run_id});notice(r.removed_episodes?`已清理 ${r.removed_episodes} 个回合的录制，释放 ${fileSize(r.freed_bytes)}。`:'所选范围内没有可清理的录制。','info');}
+        catch(e){notice(e.message);}
+        await recordingUsage();};actions.append(b);}
+    wrap.append(actions);
+  }catch(e){wrap.replaceChildren(node('p',e.message,'hint'));}
+}
+$('recording-details').ontoggle=()=>{if($('recording-details').open)recordingUsage();};
 $('delete-run').onclick=async()=>{
   const run=allRuns.find(r=>r.run_id===current);if(!run)return;
   const tail=run.run_id.slice(-4);
@@ -840,7 +862,7 @@ function renderEpisodeRows(){
   if(!episodeRows.length){const tr=node('tr'),td=node('td',emptyEpisodeReason(),'empty');td.colSpan=7;tr.append(td);body.append(tr);return;}
   for(const row of episodeRows){
     const tr=node('tr'),task=node('td');task.append(node('strong',`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id}`),node('span',`${modelNames[row.model]||row.model} · ${methodNames[row.method]||row.method}`,'muted block'));
-    const open=node('button',row.recorded?'回看':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
+    const open=node('button',row.recorded?'回看':row.recording_cleaned?'录制已清理':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
     const recorded=node('td');recorded.append(open);
     tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),rescueCell(row),recorded);body.append(tr);
   }

@@ -320,3 +320,60 @@ def test_episode_list_pages_and_rereads_only_changed_files(app, tmp_path, backen
     d['episodes'][0]['status'] = 'timeout' if d['episodes'][0]['status'] == 'success' else 'success'
     result.write_text(json.dumps(d))
     assert app.episodes(run_id, {})['episodes'] != everything['episodes'] and len(reads) == n_files + 1
+
+
+def test_recording_cleanup_by_scope_keeps_results(app, tmp_path, backend):  # noqa: F811
+    import shutil
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    root = app.root / run_id
+    result = next(base.rglob('*_task0_results.json'))
+    d = json.loads(result.read_text())
+    ok = stem.with_name('ep001')  # a recorded success next to the recorded failure
+    for ext in ('.mp4', '.npz'):
+        shutil.copy(base / stem.with_suffix(ext), base / ok.with_suffix(ext))
+    d['episodes'][1]['status'] = 'success'
+    d['episodes'][1]['aux']['recording'] = {**d['episodes'][0]['aux']['recording'], 'status': 'success',
+                                            'video': str(ok.with_suffix('.mp4')), 'trace': str(ok.with_suffix('.npz'))}
+    result.write_text(json.dumps(d))
+    usage = app.recording_usage(run_id)['usage']
+    assert (usage['success']['episodes'], usage['failed_other']['episodes']) == (1, 1)
+    with pytest.raises(APIError):
+        app.prune_recordings(run_id, {'scope': 'success', 'confirm': 'wrong'})
+    with pytest.raises(APIError):
+        app.prune_recordings(run_id, {'scope': 'everything', 'confirm': run_id})
+    out = app.prune_recordings(run_id, {'scope': 'success', 'confirm': run_id})
+    assert out['removed_episodes'] == 1 and out['freed_bytes'] > 0
+    assert not (base / ok.with_suffix('.mp4')).exists() and (base / stem.with_suffix('.mp4')).exists()
+    assert out['usage']['success']['episodes'] == 0 and out['cleanups'][0]['scope'] == 'success'
+    # the attributed failure survives "keep_attributed", the other does not
+    rescue = base / 'rescue' / job['suite'] / 'task0_ep0.json'
+    rescue.parent.mkdir(parents=True)
+    rescue.write_text(json.dumps({'source': {'trace_sha256': d['episodes'][0]['aux']['recording']['trace_sha256']},
+                                  'category': 'critical_point', 't_star': 4, 't_lost': 6, 'episode_steps': 30,
+                                  'tried': [], 'diagnosis': {'phase': 'approach'}}))
+    assert app.prune_recordings(run_id, {'scope': 'keep_attributed', 'confirm': run_id})['removed_episodes'] == 0
+    app.prune_recordings(run_id, {'scope': 'all', 'confirm': run_id})
+    assert not (base / stem.with_suffix('.mp4')).exists() and rescue.is_file()   # the conclusion stays
+    rows = app.episodes(run_id, {'status': ['failed']})['episodes']
+    assert rows[0]['recording_cleaned'] and not rows[0]['recorded']
+    assert app.rescue_summary(run_id)['groups'][0]['analysed'] == 1
+    with pytest.raises(APIError) as exc:
+        app.episode(run_id, job['model'], 'rtn', job['suite'], 0, 0)
+    assert exc.value.status == 410
+    assert p.read(result)['episodes'][0]['status'] == 'timeout'                    # results untouched
+    with p.lock(root / '.controller.lock'):
+        with pytest.raises(APIError) as exc:
+            app.prune_recordings(run_id, {'scope': 'all', 'confirm': run_id})
+        assert exc.value.status == 409
+
+
+def test_attribution_skips_failures_whose_recording_was_cleaned(tmp_path):
+    from embodiq.entry.rescue import failed_episodes
+    rollout = tmp_path / 'rollout'
+    (rollout / 'libero_goal').mkdir(parents=True)
+    rec = lambda i: {'trace': f'episodes/libero_goal/task0/ep00{i}.npz', 'trace_sha256': 'x'}
+    (rollout / 'libero_goal' / 'gpu0_task0_results.json').write_text(json.dumps({'task_id': 0, 'episodes': [
+        {'episode_idx': i, 'status': 'timeout', 'aux': {'recording': rec(i)}} for i in range(2)]}))
+    (rollout / rec(1)['trace']).parent.mkdir(parents=True)
+    (rollout / rec(1)['trace']).write_bytes(b'kept')
+    assert [ep['episode_idx'] for _, _, ep, _ in failed_episodes(rollout, 'libero_goal', None, None)] == [1]

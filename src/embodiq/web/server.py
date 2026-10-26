@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import time
 from pathlib import Path
 import re
 import secrets
@@ -118,6 +119,10 @@ def _episode_index(path):
 
 
 FILES = StatCache()
+PRUNED = 'recordings_pruned.json'
+# what a cleanup removes: recordings of successful episodes; of everything except failures with
+# a failure attribution (their recordings and the attribution's takeover/reference are kept); of all
+PRUNE_SCOPES = ('success', 'keep_attributed', 'all')
 EPISODE_PAGE = 200
 EPISODE_PAGE_MAX = 1000
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4}|_reference)?\.(mp4|npz)')
@@ -416,7 +421,7 @@ class Workbench:
         if rescue_filter is not None and rescue_filter not in RESCUE_FILTERS:
             raise APIError(400, '归因结论筛选无效')
         recorded_only = query.get('recorded', ['0'])[0] == '1'
-        rows, counts = [], []
+        rows, counts, pruned = [], [], self._pruned(root)
         for job in p.read(root / 'plan.json')['jobs']:
             if any(filters.get(k) not in (None, job[j]) for k, j in (('model', 'model'), ('method', 'quant'), ('suite', 'suite'))):
                 continue
@@ -430,7 +435,8 @@ class Workbench:
                 d = FILES.get(path, _episode_index)
                 for ep in d['episodes']:
                     status = ep['status']
-                    recorded_ep = bool(ep['recording'])
+                    cleaned = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx']) in pruned
+                    recorded_ep = bool(ep['recording']) and not cleaned
                     count['total'] += 1
                     if status == 'success':
                         count['success'] += 1
@@ -441,7 +447,7 @@ class Workbench:
                         count['failed_recorded'] += recorded_ep
                     if 'status' in filters and not (status == filters['status'] or (filters['status'] == 'failed' and status != 'success')):
                         continue
-                    recording = ep['recording']
+                    recording = None if cleaned else ep['recording']
                     if recorded_only and not recording:
                         continue
                     rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
@@ -456,11 +462,87 @@ class Workbench:
                                  'episode_idx': ep['episode_idx'], 'status': status, 'env_steps': ep.get('env_steps'),
                                  'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
                                  'initial_state_id': ep.get('initial_state_id'),
-                                 'recorded': bool(recording), 'has_video': bool(recording and recording.get('video'))})
+                                 'recorded': bool(recording), 'has_video': bool(recording and recording.get('video')),
+                                 'recording_cleaned': cleaned})
         rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
                 'n': len(rows), 'offset': offset, 'limit': limit, 'episodes': rows[offset:offset + limit],
                 'counts': counts}
+
+    @staticmethod
+    def _pruned(root):
+        """Episodes whose recordings were cleaned up: {(model, method, suite, task, episode)}."""
+        path = root / PRUNED
+        if not path.is_file():
+            return set()
+        return FILES.get(path, lambda f: {tuple(k) for c in p.read(f)['cleanups'] for k in c['episodes']})
+
+    def _recorded_episodes(self, root):
+        """Every episode with a recording: (key, status, files) where files includes the
+        attribution's takeover/reference recordings, relative to the rollout directory."""
+        pruned = self._pruned(root)
+        for job in p.read(root / 'plan.json')['jobs']:
+            base = rollout_root(root, job)
+            for path in rollout_records(root, job):
+                d = FILES.get(path, _episode_index)
+                for ep in d['episodes']:
+                    rec = ep['recording']
+                    key = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx'])
+                    if not rec or key in pruned:
+                        continue
+                    files = [rec.get('video'), rec.get('trace')]
+                    rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], rec)
+                              if ep['status'] != 'success' else None)
+                    for extra in ('branch', 'reference'):
+                        r = (rescue or {}).get(extra) or {}
+                        files += [r.get('video'), r.get('trace')]
+                    paths = []
+                    for f in filter(None, files):
+                        target = base / f
+                        if (RECORDING_PATH.fullmatch(f) and not target.is_symlink() and target.is_file()
+                                and target.resolve().is_relative_to(base.resolve())):
+                            paths.append(target)
+                    yield key, ep['status'], rescue is not None, paths
+
+    def recording_usage(self, run_id):
+        """Disk used by recordings, by kind of episode, and what was already cleaned up."""
+        root = self.path(run_id)
+        usage = {k: {'episodes': 0, 'bytes': 0} for k in ('success', 'failed_attributed', 'failed_other')}
+        for _, status, attributed, paths in self._recorded_episodes(root):
+            kind = 'success' if status == 'success' else 'failed_attributed' if attributed else 'failed_other'
+            usage[kind]['episodes'] += 1
+            usage[kind]['bytes'] += sum(f.stat().st_size for f in paths)
+        cleanups = p.read(root / PRUNED)['cleanups'] if (root / PRUNED).is_file() else []
+        return {'run_id': run_id, 'usage': usage, 'total_bytes': sum(u['bytes'] for u in usage.values()),
+                'cleanups': [{k: c[k] for k in ('at', 'scope', 'bytes')} | {'episodes': len(c['episodes'])}
+                             for c in cleanups]}
+
+    def prune_recordings(self, run_id, body):
+        """Delete recordings (videos and traces) of a finished run; results and attributions stay."""
+        root = self.path(run_id)
+        if not isinstance(body, dict) or set(body) - {'scope', 'confirm'} or body.get('scope') not in PRUNE_SCOPES:
+            raise APIError(400, '清理范围无效')
+        if body.get('confirm') != run_id:
+            raise APIError(400, '请确认要清理的评测编号')
+        with self.mutex:
+            if busy(root / '.web-dispatch.lock') or busy(root / '.controller.lock'):
+                raise APIError(409, '评测正在运行，请先停止后再清理录制')
+            if any(busy(lock) for lock in (root / 'rescue_jobs').glob('*.lock')):
+                raise APIError(409, '失败归因分析正在运行，请结束后再清理录制')
+            scope, removed, freed = body['scope'], [], 0
+            for key, status, attributed, paths in list(self._recorded_episodes(root)):
+                if scope == 'success' and status != 'success' or scope == 'keep_attributed' and attributed:
+                    continue
+                for f in paths:
+                    freed += f.stat().st_size
+                    f.unlink()
+                removed.append(list(key))
+            if not removed:
+                return {'removed_episodes': 0, 'freed_bytes': 0, **self.recording_usage(run_id)}
+            doc = p.read(root / PRUNED) if (root / PRUNED).is_file() else {'schema': 'embodiq/recordings-pruned/1', 'cleanups': []}
+            doc['cleanups'].append({'at': time.strftime('%FT%T%z'), 'scope': scope, 'bytes': freed, 'episodes': removed})
+            p._atomic(root / PRUNED, doc)
+        return {'removed_episodes': len(removed), 'freed_bytes': freed, **self.recording_usage(run_id)}
 
     def _rescues(self, root):
         """Per quantized job: recorded failures (task ids) and their attribution records."""
@@ -468,17 +550,20 @@ class Workbench:
             if job['quant'] == 'fp16':
                 continue
             base = rollout_root(root, job)
-            failed, analysed = [], []
+            failed, analysed, pruned = [], [], self._pruned(root)
             for path in rollout_records(root, job):
                 d = p.read(path)
                 for ep in d['episodes']:
                     recording = (ep.get('aux') or {}).get('recording')
                     if ep['status'] in ('success', 'env_error') or not recording:
                         continue
-                    failed.append(d['task_id'])
                     rescue = self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
+                    key = (job['model'], job['quant'], job['suite'], d['task_id'], ep['episode_idx'])
+                    if rescue is None and key in pruned:
+                        continue  # recording cleaned up before it was analysed: can no longer be
+                    failed.append(d['task_id'])
                     if rescue is not None:  # the result file, not the record, says which episode it is
-                        analysed.append({**rescue, 'task_id': d['task_id'], 'episode_idx': ep['episode_idx']})
+                        analysed.append({**rescue, 'suite': job['suite'], 'task_id': d['task_id'], 'episode_idx': ep['episode_idx']})
             if failed:
                 yield job, failed, analysed
 
@@ -648,6 +733,8 @@ class Workbench:
         if entry is None:
             raise APIError(404, '找不到该回合')
         recording = (entry.get('aux') or {}).get('recording')
+        if (model, method, suite, task, ep) in self._pruned(root):
+            raise APIError(410, '该回合的录制已清理')
         rescue = self._rescue_for(base, suite, task, ep, recording)
         if source:
             recording = rescue and rescue.get(source)
@@ -938,6 +1025,10 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200, app.delete(run_id, body))
                     if post and action == 'resume':
                         return self.reply(202, app.resume(run_id, body))
+                    if not post and action == 'recordings':
+                        return self.reply(200, app.recording_usage(run_id))
+                    if post and action == 'prune-recordings':
+                        return self.reply(200, app.prune_recordings(run_id, body))
                     if not post and action == 'logs':
                         return self.reply(200, app.logs(run_id, parse_qs(url.query).get('stage', [None])[0]))
                     if not post and action == 'report':
