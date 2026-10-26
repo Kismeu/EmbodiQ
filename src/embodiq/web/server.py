@@ -193,7 +193,7 @@ class Workbench:
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
                 'gpu': gpus[0], 'gpus': gpus, 'wait_seconds': wait, 'record': cfg['record']}
 
-    def start(self, path, gpus, wait, *, resume):
+    def start(self, path, gpus, wait, *, resume, accept_code_change=False):
         # Held by the spawned controller for its whole lifetime, including startup
         # before execute_pipeline acquires its own lock. Survives HTTP restarts.
         try:
@@ -207,7 +207,8 @@ class Workbench:
                 env['PYTHONUNBUFFERED'] = '1'
                 with (path / 'controller.log').open('a') as log:
                     proc = subprocess.Popen([sys.executable, '-m', 'embodiq.web.worker', str(path),
-                                             ','.join(map(str, gpus)), str(wait)], cwd=p.ROOT, env=env,
+                                             ','.join(map(str, gpus)), str(wait),
+                                             *(['accept-code-change'] if accept_code_change else [])], cwd=p.ROOT, env=env,
                                             stdout=log, stderr=subprocess.STDOUT,
                                             start_new_session=True, pass_fds=(dispatch.fileno(),))
                 # Reap children without making their lifetime depend on this server.
@@ -320,14 +321,17 @@ class Workbench:
             return p.request_stop(self.path(run_id))
 
     def resume(self, run_id, body):
-        if not isinstance(body, dict) or set(body) - {'gpu', 'gpus', 'wait_seconds'}:
-            raise APIError(400, '续跑仅允许指定 GPU 和等待秒数')
+        if not isinstance(body, dict) or set(body) - {'gpu', 'gpus', 'wait_seconds', 'accept_code_change'}:
+            raise APIError(400, '续跑仅允许指定 GPU、等待秒数和是否使用新代码')
+        accept = body.pop('accept_code_change', False)
+        if not isinstance(accept, bool):
+            raise APIError(400, 'accept_code_change 需为 true 或 false')
         path = self.path(run_id)
         cfg = p.read(path / 'plan.json')['config']
         _, gpus, wait = self.selection(dict(models=list(cfg['models']), methods=cfg['enabled_methods'],
                                            suites=cfg['benchmark']['suites'], profile=cfg['profile'], **body))
         with self.mutex:
-            self.start(path, gpus, wait, resume=True)
+            self.start(path, gpus, wait, resume=True, accept_code_change=accept)
         return self.status(run_id)
 
     def logs(self, run_id, stage=None):

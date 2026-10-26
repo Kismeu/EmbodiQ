@@ -14,7 +14,8 @@ function node(tag,text,cls){const el=document.createElement(tag);if(text!==undef
 function readableError(message){
   const text=String(message);
   if(/gpu_busy|GPU contention|GPU.*busy|gpu\d+\.lock/.test(text))return '所选显卡正在被其他任务使用。请等待空闲，或选择其他显卡后继续评测。';
-  if(/inputs, code or environments changed|input identity file changed/.test(text))return '模型、代码或运行环境已改变。请新建评测，以免混用不同条件下的结果。';
+  if(/code_changed/.test(text))return '上次运行后源码有改动。可以“使用新代码继续”：已完成的阶段保留，其余阶段用新代码从头重跑，报告会注明；也可以新建评测。';
+  if(/inputs or environments changed|inputs, code or environments changed|input identity file changed/.test(text))return '模型、输入数据或运行环境已改变。请新建评测，以免混用不同条件下的结果。';
   if(/output changed|plan was edited|plan changed/.test(text))return '已保存的实验计划或结果发生变化，无法继续使用。请新建评测。';
   if(/missing|not found|No such file/.test(text))return '运行所需的文件或环境不完整，请展开运行日志查看缺失项。';
   if(/lock_busy/.test(text))return '该实验仍有进程在运行，请稍后刷新。';
@@ -382,7 +383,8 @@ function renderStatus(data){
     live.textContent=running?`当前：${stageLabel(running)} · ${stageProgressText(running)}`:'';
   }
   live.hidden=!live.textContent;
-  $('cancel').disabled=!data.active||data.stop_requested;$('rename-run').disabled=false;$('delete-run').disabled=data.active;$('resume').disabled=data.active||data.phase==='complete';$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
+  $('cancel').disabled=!data.active||data.stop_requested;$('rename-run').disabled=false;$('delete-run').disabled=data.active;$('resume').disabled=data.active||data.phase==='complete';
+  $('resume-new-code').hidden=data.active||!data.reasons.some(r=>/code_changed/.test(r));$('load-report').disabled=data.phase!=='complete'||data.active||readingReport;
   $('reasons').textContent=data.reasons.map(readableError).join('\n')||(data.phase==='interrupted'?'执行进程已退出。点击“继续评测”后，将检查已完成结果并恢复运行。':'');
   const signature=JSON.stringify(data.jobs);
   if($('stages').dataset.jobs!==signature){
@@ -500,10 +502,11 @@ $('refresh').onclick=refresh;
 $('runs').onchange=()=>selectRun($('runs').value);$('report-run').onchange=()=>selectRun($('report-run').value);
 $('run-search').oninput=renderRunList;$('run-filter').onchange=renderRunList;
 $('log-stage').onchange=()=>logs().catch(e=>notice(e.message));$('log-details').ontoggle=()=>logs().catch(e=>notice(e.message));
-for(const action of ['cancel','resume'])$(action).onclick=async()=>{
+for(const [id,action,extra] of [['cancel','cancel'],['resume','resume',{}],['resume-new-code','resume',{accept_code_change:true}]])$(id).onclick=async()=>{
   if(action==='resume'&&(selectedGpu()===null||!$('wait').checkValidity())){notice('请在“新建评测”中选择显卡并填写有效的等待秒数，再继续评测。');return;}
-  if(!current)return;$(action).disabled=true;notice();
-  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),...((selectedGpus()||[]).length>1?{gpus:selectedGpus()}:{}),wait_seconds:Number($('wait').value)}:{});clearReport();await refresh();}
+  if(extra?.accept_code_change&&!confirm('使用新代码继续：已完成的阶段保留旧代码的结果，未完成的阶段移到 superseded/ 后用新代码从头重跑。报告会注明代码在评测中更新过。继续吗？'))return;
+  if(!current)return;$(id).disabled=true;notice();
+  try{await api(`runs/${current}/${action}`,action==='resume'?{gpu:selectedGpu(),...((selectedGpus()||[]).length>1?{gpus:selectedGpus()}:{}),wait_seconds:Number($('wait').value),...extra}:{});clearReport();await refresh();}
   catch(e){notice(e.message);await refresh();}
 };
 const finite=value=>typeof value==='number'&&Number.isFinite(value);

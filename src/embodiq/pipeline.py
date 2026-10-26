@@ -191,17 +191,32 @@ def pipeline_preflight(plan):
     return sorted(set(reasons))
 
 
-def _source_files(plan):
-    files = set((ROOT / 'src').rglob('*.py')) | set((ROOT / 'tools').glob('*.py'))
-    files.add(ROOT / 'pyproject.toml')
+def _model_code_dirs(plan):
     for job in plan['jobs']:
         repo = Path(job['repo_root'])
         dirs = ('src', 'configs', 'experiments') if job['model'] == 'fastwam' else ('prismatic', 'experiments', 'vla-scripts')
-        for directory in dirs:
-            files.update(p for p in (repo / directory).rglob('*')
-                         if p.is_file() and p.suffix in {'.py', '.yaml', '.yml'})
+        yield from (repo / d for d in dirs)
+
+
+def _code_roots(plan):
+    """Directories whose .py/.yaml files are code (as opposed to weights and data inputs)."""
+    roots = [ROOT / 'src', ROOT / 'tools', ROOT.parent / 'LIBERO' / 'libero', *_model_code_dirs(plan)]
+    return [r.resolve() for r in roots]
+
+
+def _source_files(plan):
+    files = set((ROOT / 'src').rglob('*.py')) | set((ROOT / 'tools').glob('*.py'))
+    files.add(ROOT / 'pyproject.toml')
+    for directory in _model_code_dirs(plan):
+        files.update(p for p in directory.rglob('*') if p.is_file() and p.suffix in {'.py', '.yaml', '.yml'})
     files.update((ROOT.parent / 'LIBERO' / 'libero').rglob('*.py'))
     return {p.resolve() for p in files if '__pycache__' not in p.parts}
+
+
+def _is_code(path, plan):
+    path = Path(path)
+    return path == (ROOT / 'pyproject.toml').resolve() or (
+        path.suffix in {'.py', '.yaml', '.yml'} and any(path.is_relative_to(r) for r in _code_roots(plan)))
 
 
 # Machine-wide state; the environment overrides let a test run (and its child
@@ -265,11 +280,20 @@ class HashCache:
         self.dirty = {}
 
 
-def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None):
+CODE_CHANGED = 'code_changed'
+
+
+def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None,
+                accept_code_change=False, on_code_change=None):
     """Hash real inputs on launch/resume; never trust path-only identity.
 
     ``progress(done_bytes, total_bytes, cached_bytes, files_done, files_total)``
     is called as files are verified, so a launch can show where it is.
+
+    Inputs must never change within a run. Code may, but only when the resume asks
+    for it (``accept_code_change``): the previous identity is archived and
+    ``on_code_change({'previous': digest, 'changed_files': [...]})`` is called so the
+    controller can redo unfinished stages under the new code.
     """
     cache = cache or HashCache()
     manifest = read(plan['resource_inputs_source'])
@@ -353,7 +377,23 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None):
     doc = {'files': hashes, 'environments': envs, 'plan_sha256': digest(root / 'plan.json')}
     target = root / 'input_identity.json'
     if target.exists() and read(target) != doc:
-        raise ValueError('inputs, code or environments changed; create a new run instead of mixing results')
+        old = read(target)
+        changed = sorted(k for k in set(old['files']) | set(doc['files'])
+                         if old['files'].get(k) != doc['files'].get(k))
+        code_only = (old['environments'] == doc['environments'] and old['plan_sha256'] == doc['plan_sha256']
+                     and changed and all(_is_code(k, plan) for k in changed))
+        if not code_only:
+            raise ValueError('inputs or environments changed; create a new run instead of mixing results')
+        if not accept_code_change:
+            raise ValueError(f'{CODE_CHANGED}: {len(changed)} source files changed since this run started; '
+                             'resume with the new code (completed stages are kept, the rest is redone) '
+                             'or create a new run')
+        history = root / 'input_identity_history'
+        history.mkdir(exist_ok=True)
+        previous = digest(target)
+        _atomic(history / f'{previous}.json', old)
+        if on_code_change is not None:
+            on_code_change({'previous': previous, 'changed_files': changed})
     _atomic(target, doc)
     (root / 'resource_bench').mkdir(exist_ok=True)
     _atomic(root / 'resource_bench/inputs_v1.json', manifest)
@@ -572,7 +612,8 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
             else:  # finished before any abort: keep it
                 from embodiq.pipeline_report import validate_stage
                 outputs = validate_stage(root, plan, stage)  # raises: stage stays running -> blocked
-                stage.update(status='complete', outputs={str(p): digest(p) for p in outputs})
+                stage.update(status='complete', outputs={str(p): digest(p) for p in outputs},
+                             input_identity_sha256=state['input_identity_sha256'])
             locked_save()
         if failure and not active:
             stage, kind, detail = failure
@@ -655,8 +696,54 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
         time.sleep(.2)
 
 
-def execute_pipeline(root, *, gpu=0, gpus=None, resume=False, wait_seconds=0):
-    """Run a pipeline's stages on ``gpus`` (default: just ``gpu``); see ``_schedule``."""
+def _stage_outputs(root, plan, stage):
+    """Everything a stage writes, for moving aside when it has to be redone."""
+    if stage['stage'] == 'rollout':
+        j = stage['job']
+        return [root / 'results' / j['quant'] / j['model'] / j['suite']]
+    if stage['stage'] == 'quantize':
+        out = Path(stage['job']['artifact'])
+        return [out, out.with_name(out.name + '.json')]
+    if stage['stage'] == 'resource':
+        stem = root / 'resource_bench' / f'{stage["model"]}_{stage["method"]}'
+        return [stem.with_suffix('.json'), stem.with_suffix('.actions.npz')]
+    return [root / 'report']
+
+
+def _supersede(root, plan, state, change):
+    """Code changed on an explicit resume: keep completed stages, redo the rest from scratch.
+
+    Partial outputs of unfinished stages were made by the old code; the evaluator
+    would refuse to mix them with new results, so they move to
+    ``superseded/<old identity>/`` (kept, not deleted) and those stages start over.
+    """
+    aside = root / 'superseded' / change['previous'][:12]
+    redone = []
+    for stage in state['jobs']:
+        if stage['status'] == 'complete':
+            stage.setdefault('input_identity_sha256', change['previous'])
+            continue
+        for path in _stage_outputs(root, plan, stage):
+            if path.exists():
+                target = aside / path.relative_to(root)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(path, target)
+        for key in ('shards', 'log', 'command', 'returncode', 'error'):
+            stage.pop(key, None)
+        stage['status'] = 'planned'
+        redone.append(stage['job_id'])
+    state.setdefault('code_changes', []).append({
+        'at': time.strftime('%FT%T%z'), 'previous_identity': change['previous'],
+        'changed_files': change['changed_files'], 'kept': [s['job_id'] for s in state['jobs'] if s['status'] == 'complete'],
+        'redone': redone, 'superseded': str(aside)})
+
+
+def execute_pipeline(root, *, gpu=0, gpus=None, resume=False, wait_seconds=0, accept_code_change=False):
+    """Run a pipeline's stages on ``gpus`` (default: just ``gpu``); see ``_schedule``.
+
+    ``accept_code_change`` lets a resume continue after source files changed; see
+    ``bind_inputs`` and ``_supersede``.
+    """
     gpus = list(dict.fromkeys(gpus)) if gpus else [gpu]
     root = Path(root).resolve()
     with lock(root / '.controller.lock') as controller_lock:
@@ -708,8 +795,12 @@ def execute_pipeline(root, *, gpu=0, gpus=None, resume=False, wait_seconds=0):
                 if now - last_save[0] >= 2 or files_done == files_total:
                     last_save[0] = now
                     save()
-            identity = bind_inputs(root, plan, stop=stop, progress=hashing)
-            if state.get('input_identity_sha256') not in (None, identity):
+            changes = []
+            identity = bind_inputs(root, plan, stop=stop, progress=hashing,
+                                   accept_code_change=accept_code_change, on_code_change=changes.append)
+            if changes:
+                _supersede(root, plan, state, changes[0])
+            elif state.get('input_identity_sha256') not in (None, identity):
                 raise ValueError('input identity file changed')
             state['input_identity_sha256'] = identity
             # Completed stages are only reusable if their saved outputs still match.

@@ -356,6 +356,10 @@ def generate_report(root):
                        '动作误差与夹爪一致率为同一固定输入上量化模型相对原始精度的配对比较（不计时轮次），缺少原始精度测量时不报告。',
                        '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，单次推理耗时可能高于原始精度。',
                        '权重、输入与源码在启动/恢复时校验，外部文件运行期间必须保持不变。']}
+    for change in state.get('code_changes', []):
+        doc['caveats'].append(f'评测进行中更新过代码（{change["at"][:16].replace("T", " ")}，{len(change["changed_files"])} 个源码文件）：'
+                              f'已完成的 {len(change["kept"])} 个阶段保留旧代码的结果，其余 {len(change["redone"])} 个阶段用新代码从头重跑；'
+                              '各阶段对应的代码版本记录在 run.json。')
     if 'awq' in plan['config']['enabled_methods']:
         doc['caveats'].append('AWQ 按官方算法（mit-han-lab/llm-awq）在训练演示校准帧上生成量化参数；'
                               '为适应稀疏激活，每通道激活统计设下限（最大值的 1%）。')

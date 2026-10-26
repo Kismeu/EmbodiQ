@@ -62,6 +62,8 @@ def _parser() -> argparse.ArgumentParser:
     resume_run.add_argument('path')
     resume_run.add_argument('--gpu', type=gpu_list, default=[0], help='显卡编号；多张用逗号分隔，如 0,1')
     resume_run.add_argument('--wait-seconds', type=float, default=0)
+    resume_run.add_argument('--accept-code-change', action='store_true',
+                            help='源码改动后继续：已完成阶段保留，未完成阶段用新代码从头重跑')
     rescue = sub.add_parser('rescue', help='差分测试：在量化失败回合中由原始精度接管，定位关键失败点')
     rescue.add_argument('path', help='一键评测运行目录（需开启诊断录制）')
     rescue.add_argument('--model', required=True, choices=('openvla', 'vla_adapter', 'fastwam'))
@@ -179,7 +181,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.wait_seconds < 0:
             raise ValueError('wait-seconds must be nonnegative')
         if args.command == 'resume-run':
-            return execute_pipeline(args.path, gpus=args.gpu, resume=True, wait_seconds=args.wait_seconds)
+            return execute_pipeline(args.path, gpus=args.gpu, resume=True, wait_seconds=args.wait_seconds,
+                                    accept_code_change=args.accept_code_change)
         config = prepare_config(args.path, models=args.models, methods=args.methods,
                                 suites=args.suites, profile=args.profile, record=args.record)
         if args.dry_run:
