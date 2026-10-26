@@ -22,6 +22,7 @@ from typing import Mapping, Optional
 import torch
 import torch.nn as nn
 
+from embodiq.quant.pack import dequantize_int4, group_quantize_int4
 from embodiq.quant.qlinear import Int8Linear, QuantLinear, SimQuantLinear
 from embodiq.quant.spec import LayerRecord, QuantReport, QuantSpec
 
@@ -38,6 +39,13 @@ INT8_REL_ERR_BAND = (0.0001, 0.05)
 # the residual-bearing layers are separately asserted to be non-empty by
 # quant.artifact._check_method_shape.
 INT4_RESIDUAL_REL_ERR_BAND = (0.0, 0.35)
+# AWQ-scaled or clipped layers: the packed kernel must reproduce the reference
+# quantization Q(clamp(W*s))/s computed independently in float32 (bf16 tolerance),
+# and that reference must differ from W (the layer really was quantized). A band on
+# the unweighted weight error does not apply: AWQ minimizes activation-weighted
+# output error and legitimately raises it (0.41-0.50 measured on DINO qkv).
+EXACT_REL_TOL = 0.02
+QUANTIZED_MIN_REL = 0.005
 
 
 @dataclass
@@ -140,40 +148,49 @@ def apply_report(
         if verify:
             w_after = (new.weight.detach().float() if isinstance(new, SimQuantLinear)
                        else new.dequantized())
-            # AWQ clipping trades weight error for output error on purpose, so a
-            # clipped layer is checked against its clipped, unquantized weight: the
-            # band then still catches a wrong layout or scale, not the intended clip.
-            reference = w_before
-            clip = clips.get(name) if rec.decision != "int8" and not spec.simulated else None
-            if clip is not None:
-                reference = clipped_reference(w_before, input_scales.get(name), clip, rec.group_size)
-            rel = float((w_after - reference).norm() / reference.norm().clamp(min=1e-12))
-            ok = band[0] <= rel <= band[1]
+            scale, clip = input_scales.get(name), clips.get(name)
+            exact = (isinstance(new, QuantLinear) and new.res_idx is None
+                     and (scale is not None or clip is not None))
+            rel_vs_original = float((w_after - w_before).norm() / w_before.norm().clamp(min=1e-12))
+            check = {"name": name, "decision": rec.decision, "rel_fro_vs_original": rel_vs_original}
+            if exact:
+                reference = quantized_reference(w_before, scale, clip, rec.group_size)
+                rel = float((w_after - reference).norm() / reference.norm().clamp(min=1e-12))
+                moved = float((reference - w_before).norm() / w_before.norm().clamp(min=1e-12))
+                ok = rel <= EXACT_REL_TOL and moved >= QUANTIZED_MIN_REL
+                check.update(rel_fro=rel, band=(0.0, EXACT_REL_TOL), ok=ok, check="exact_reference")
+                why = (f"packed weight differs from the reference quantization by {rel:.4f} "
+                       f"(tolerance {EXACT_REL_TOL}): the layout or the scales are wrong"
+                       if rel > EXACT_REL_TOL else
+                       f"reference quantization moved the weight by only {moved:.4f}: not quantized")
+            else:
+                rel = rel_vs_original
+                ok = band[0] <= rel <= band[1]
+                check.update(rel_fro=rel, band=band, ok=ok, check="band")
+                why = (f"reconstruction error {rel:.4f} outside {band}. Below the band means the weight "
+                       f"was not actually quantized; above means the layout or the scales are wrong.")
             rec.calib_out_rel_err = rel
-            check = {"name": name, "rel_fro": rel, "band": band, "ok": ok, "decision": rec.decision}
-            if clip is not None:
-                check["rel_fro_vs_unclipped"] = float((w_after - w_before).norm() / w_before.norm().clamp(min=1e-12))
             res.checks.append(check)
             if not ok:
-                raise RuntimeError(
-                    f"swap verification failed for {name}: reconstruction error "
-                    f"{rel:.4f} outside {band}. Below the band means the weight was "
-                    f"not actually quantized; above means the layout or the scales "
-                    f"are wrong."
-                )
+                raise RuntimeError(f"swap verification failed for {name}: {why}")
 
     res.fingerprint_after = param_fingerprint(roots)
     return res
 
 
-def clipped_reference(weight, input_scale, clip_max, group_size):
-    """The weight QuantLinear quantizes when clipping: clamp(W*s) per group, mapped back by 1/s."""
+def quantized_reference(weight, input_scale, clip_max, group_size):
+    """What QuantLinear should hold, computed independently: Q(clamp(W*s)) mapped back by 1/s."""
     w = weight.float()
     s = input_scale.to(w.device).float().unsqueeze(0) if input_scale is not None else None
     w_eff = w * s if s is not None else w
-    bounds = clip_max.to(w.device).float().unsqueeze(-1)
-    w_eff = w_eff.reshape(w.shape[0], -1, group_size).clamp(-bounds, bounds).reshape_as(w)
-    return w_eff / s if s is not None else w_eff
+    if clip_max is not None:
+        bounds = clip_max.to(w.device).float().unsqueeze(-1)
+        w_eff = w_eff.reshape(w.shape[0], -1, group_size).clamp(-bounds, bounds).reshape_as(w)
+    q, scales, zeros = group_quantize_int4(w_eff, group_size)
+    # the kernel holds group scales/zeros and s_inv in bf16; mirror that rounding so the
+    # tolerance measures layout and scaling, not bf16 precision
+    w_hat = dequantize_int4(q, scales.to(torch.bfloat16).float(), zeros.to(torch.bfloat16).float(), group_size)
+    return w_hat * (1.0 / s.to(torch.bfloat16)).float() if s is not None else w_hat
 
 
 def assert_no_linear_left_in_scope(roots: Mapping[str, nn.Module], report: QuantReport) -> None:

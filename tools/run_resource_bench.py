@@ -199,6 +199,7 @@ def write_actions(path: Path, actions: dict) -> str:
     """Atomic .npz of {suite__sha16: (num_valid, 7) float32}; returns its sha256."""
     import numpy as np
 
+    path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.parent / f".{path.name}.{os.getpid()}.tmp"
     with open(tmp, "wb") as f:
         np.savez(f, **actions)
