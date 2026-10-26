@@ -1,4 +1,7 @@
-"""Pilot AWQ scale search on real training activations; no deployed AWQ claim."""
+"""Pilot AWQ scale search on real training activations; no deployed AWQ claim.
+
+Superseded: scales here are chosen on the calibration rows themselves, which overfits
+(see src/embodiq/quant/awq_official.py). Use tools/generate_awq_reference.py."""
 import argparse
 import hashlib
 import json

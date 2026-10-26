@@ -169,10 +169,9 @@ def test_plan_and_stage_tampering_rejected(tmp_path):
         p.execute_pipeline(root)
 
 
-@pytest.mark.parametrize('method', ['awq', 'hsa'])
-def test_pending_method_rejected_before_run_creation(method):
+def test_pending_method_rejected_before_run_creation():
     with pytest.raises(ValueError, match='pending'):
-        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', methods=[method])
+        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', methods=['hsa'])
 
 
 def test_dry_run_has_all_three_models_and_no_gpu(monkeypatch, capsys):

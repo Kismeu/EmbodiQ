@@ -18,13 +18,15 @@ import sys
 import time
 import uuid
 
-from embodiq.config import build_plan, load_config
-from embodiq.runner import (_atomic, _python_for_job, _resolve_checkpoint,
+from embodiq.config import AWQ_GENERATORS, build_plan, load_config
+from embodiq.runner import (_atomic, _python_for_job, _resolve_artifact, _resolve_checkpoint,
                             command_for_job, preflight_job)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'embodiq/pipeline/1'
-AVAILABLE = ('fp16', 'rtn')
+AVAILABLE = ('fp16', 'rtn', 'awq')
+# Generated AWQ artifacts are reused across runs by identity (see tools/generate_awq_reference.py).
+AWQ_CACHE = Path(os.environ.get('EMBODIQ_AWQ_CACHE') or ROOT / 'artifacts' / 'awq_reference' / 'cache')
 
 
 def digest(path):
@@ -41,7 +43,9 @@ def read(path):
 
 def capabilities():
     return {'models': ['openvla', 'vla_adapter', 'fastwam'],
-            'methods': {'fp16': 'ready', 'rtn': 'ready', 'awq': 'pending', 'hsa': 'pending'},
+            'methods': {'fp16': 'ready', 'rtn': 'ready', 'awq': 'ready', 'hsa': 'pending'},
+            # AWQ artifacts are generated for these models; the others need a provided one
+            'awq_generated_for': sorted(AWQ_GENERATORS),
             'benchmark': 'libero', 'profiles': ['formal'],
             'execution': 'local, sequential, exclusive GPU', 'fastwam_mode': 'first_frame'}
 
@@ -68,7 +72,7 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
     cfg.setdefault('profile', 'formal')
     for method in cfg['enabled_methods']:
         if method not in AVAILABLE:
-            raise ValueError(f'{method} is pending; automated execution supports fp16/rtn only')
+            raise ValueError(f'{method} is pending; automated execution supports {"/".join(AVAILABLE)} only')
         if not cfg.get('quantization', {}).get(method, {}).get('enabled', True):
             raise ValueError(f'{method} is disabled')
         q = cfg['quantization'][method]
@@ -82,8 +86,22 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
         raise ValueError('one-command evaluation requires the resource measurement stage')
     if not cfg.get('resource', {}).get('exclusive_gpu_required', True):
         raise ValueError('resource measurement requires an exclusive GPU')
-    build_plan(cfg)  # validate before creating any files
+    for job in build_plan(cfg):  # validate before creating any files
+        if job['quant'] == 'awq' and not job.get('artifact_generate'):
+            artifact = _artifact_path(job)
+            if artifact is None or not artifact.is_file():
+                raise ValueError(f'AWQ for {job["model"]}/{job["suite"]} needs a provided artifact at '
+                                 f'{artifact}; automatic generation supports {", ".join(sorted(AWQ_GENERATORS))} only')
     return cfg
+
+
+def _artifact_path(job):
+    """A provided artifact, with a relative artifact_root taken from the repository."""
+    if job.get('artifact_root') and not Path(job['artifact_root']).is_absolute():
+        job = dict(job, artifact_root=str(ROOT / job['artifact_root']))
+    if job.get('artifact') and not Path(job['artifact']).is_absolute():
+        job = dict(job, artifact=str(ROOT / job['artifact']))
+    return _resolve_artifact(job)
 
 
 def create_pipeline(config, out_root=None):
@@ -100,9 +118,20 @@ def create_pipeline(config, out_root=None):
         for k in ('repo_root', 'dataset_stats', 'checkpoint_root'):
             if job.get(k):
                 job[k] = str(Path(job[k]).resolve())
+        deps = []
+        if job.get('artifact_generate'):
+            # the plan names the artifact the quantize stage will write; rollout reads it
+            job['artifact'] = str(root / 'artifacts' / job['quant'] / job['model'] / f'{job["suite"]}.pt')
+            job['calibration_observations'] = str((ROOT / job['calibration_observations']).resolve())
+            qid = f'quantize.{job["model"]}.{job["quant"]}.{job["suite"]}'
+            stages.append({'job_id': qid, 'stage': 'quantize', 'job': job,
+                           'depends_on': [], 'status': 'planned', 'attempts': 0})
+            deps = [qid]
+        elif job['quant'] in {'awq', 'hsa'}:
+            job['artifact'] = str(_artifact_path(job).resolve())
         sid = f'rollout.{job["model"]}.{job["quant"]}.{job["suite"]}'
         stages.append({'job_id': sid, 'stage': 'rollout', 'job': job,
-                       'depends_on': [], 'status': 'planned', 'attempts': 0})
+                       'depends_on': deps, 'status': 'planned', 'attempts': 0})
     for model in config['models']:
         for method in config['enabled_methods']:
             deps = [s['job_id'] for s in stages if s['stage'] == 'rollout'
@@ -263,6 +292,12 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None):
     for key in ('resource_inputs_source', 'episode_source'):
         files.add(Path(plan[key]))
     for job in plan['jobs']:
+        if job.get('artifact_generate'):
+            # the calibration frames decide the generated artifact
+            obs = Path(job['calibration_observations']) / job['suite']
+            files.update(p for p in obs.rglob('*') if p.is_file() and p.suffix in {'.json', '.npz'})
+        elif job['quant'] in {'awq', 'hsa'}:
+            files.add(Path(job['artifact']))
         ckpt = Path(job['checkpoint'])
         weights = {ckpt} if ckpt.is_file() else {
             p for p in ckpt.rglob('*') if p.is_file() and
@@ -324,6 +359,13 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None):
 
 
 def stage_command(root, plan, stage, gpu):
+    if stage['stage'] == 'quantize':
+        j = stage['job']
+        _, env = command_for_job(dict(j, quant='fp16'), output=root, gpu=gpu)
+        return [j['python'], str(ROOT / 'tools/generate_awq_reference.py'), '--model', j['model'],
+                '--suite', j['suite'], '--checkpoint', j['checkpoint'], '--repo-root', j['repo_root'],
+                '--observations', j['calibration_observations'], '--scopes', ','.join(j['scopes']),
+                '--out', j['artifact'], '--cache', str(AWQ_CACHE)], env
     if stage['stage'] == 'rollout':
         j = stage['job']
         out = root / 'results' / j['quant'] / j['model'] / j['suite']

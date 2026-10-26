@@ -1,5 +1,6 @@
 """Train-only AWQ block search -> saved artifact reload -> shared rollout pilot.
 
+Superseded by tools/generate_awq_reference.py; kept for the record of the pilot.
 Only the first Qwen language block is quantized. This is not the full-scope AWQ
 benchmark and must not be compared to the full-scope RTN success-rate row.
 """

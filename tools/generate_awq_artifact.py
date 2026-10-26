@@ -1,5 +1,9 @@
 """Generate a full-scope AWQ artifact from the prepared LIBERO observations.
 
+Superseded as the default by tools/generate_awq_reference.py (official algorithm,
+used by the pipeline). This per-linear variant ('v2') stays for comparison: 97.2%
+vs 95.6% on libero_goal over 500 paired episodes, not significant (p=0.22).
+
 This uses the repository's explicit activation-aware per-Linear search. It is a
 real calibration artifact, but its metadata names the implementation so it is
 not confused with Han-Lab's block optimizer. The evaluator still validates every
