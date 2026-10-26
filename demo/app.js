@@ -813,7 +813,8 @@ const statusNames={success:'成功',timeout:'超时未完成',policy_error:'模�
 const rescueNames={critical_point:'存在不可逆点',recoverable_to_end:'始终可挽回（拖延型）',not_quantization_induced:'非量化引入'};
 const phaseNames={approach:'接近目标',holding:'夹持搬运',released:'松开之后'};
 const rescueShort={critical_point:'不可逆点',recoverable_to_end:'拖延型',not_quantization_induced:'非量化引入'};
-let episodeCounts=[],episodeRun='',episodeRows=[],episodeRevision=0,episodeView=null,rescueGroups=[],rescueJobsState=[],rescueLogKey='';
+const EPISODE_PAGE=200;
+let episodeCounts=[],episodeRun='',episodeRows=[],episodeRevision=0,episodePage={n:0,offset:0},episodeView=null,rescueGroups=[],rescueJobsState=[],rescueLogKey='';
 const jobStatusNames={starting:'正在启动',running:'正在分析',complete:'已完成',failed:'运行失败',stopped:'已停止',interrupted:'运行中断'};
 function setEpisodeRuns(options){
   const keep=episodeRun&&options.some(([,id])=>id===episodeRun)?episodeRun:options[0]?.[1]||'';
@@ -825,25 +826,30 @@ function episodeFilters(){
   fill('episode-model',run?.models,modelNames);fill('episode-method',run?.methods,methodNames);fill('episode-suite',run?.suites,suiteNames);
   $('episode-hint').textContent=run&&run.record==='off'?'该实验未开启诊断录制：可以浏览回合结果和成功率，但没有视频与动作可回看。新建评测时选择“仅失败回合”录制即可。':'读取后点击“回看”，查看视频、事件时间轴与每一步的动作。';
 }
-async function loadEpisodes(){
-  if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams();
+async function loadEpisodes(offset=0){
+  if(!episodeRun)return;const revision=++episodeRevision,params=new URLSearchParams({offset:String(offset),limit:String(EPISODE_PAGE)});
   for(const [key,id] of [['model','episode-model'],['method','episode-method'],['suite','episode-suite'],['status','episode-status'],['rescue','episode-rescue-filter']])if($(id).value)params.set(key,$(id).value);
   if($('episode-recorded').checked)params.set('recorded','1');
   $('load-episodes').disabled=true;$('load-episodes').textContent='正在读取…';notice();
   try{const [data,summary]=await Promise.all([api(`runs/${episodeRun}/episodes?${params}`),api(`runs/${episodeRun}/rescue-summary`)]);
-    if(revision!==episodeRevision)return;episodeRows=data.episodes;episodeCounts=data.counts||[];renderEpisodeOverview();renderEpisodeRows();renderRescueSummary(summary.groups);await refreshRescueJobs();}
+    if(revision!==episodeRevision)return;episodeRows=data.episodes;episodePage={n:data.n??data.episodes.length,offset:data.offset??0};episodeCounts=data.counts||[];renderEpisodeOverview();renderEpisodeRows();renderRescueSummary(summary.groups);await refreshRescueJobs();}
   catch(e){notice(e.message);}finally{$('load-episodes').disabled=false;$('load-episodes').textContent='读取回合';}
 }
 function renderEpisodeRows(){
-  const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=String(episodeRows.length);
+  const body=$('episode-rows');body.replaceChildren();$('episode-total').textContent=episodePage.n.toLocaleString('en-US');renderEpisodePager();
   if(!episodeRows.length){const tr=node('tr'),td=node('td',emptyEpisodeReason(),'empty');td.colSpan=7;tr.append(td);body.append(tr);return;}
-  for(const row of episodeRows.slice(0,500)){
+  for(const row of episodeRows){
     const tr=node('tr'),task=node('td');task.append(node('strong',`${suiteNames[row.suite]||row.suite} · 任务 ${row.task_id}`),node('span',`${modelNames[row.model]||row.model} · ${methodNames[row.method]||row.method}`,'muted block'));
     const open=node('button',row.recorded?'回看':'无录制','text-button');open.type='button';open.disabled=!row.recorded;open.onclick=()=>openEpisode(row);
     const recorded=node('td');recorded.append(open);
     tr.append(task,node('td',String(row.episode_idx)),node('td',statusNames[row.status]||row.status,row.status==='success'?'good':'bad'),node('td',String(row.env_steps??'—'),'num'),node('td',String(row.n_queries??'—'),'num'),rescueCell(row),recorded);body.append(tr);
   }
-  if(episodeRows.length>500){const tr=node('tr'),td=node('td',`仅显示前 500 条，共 ${episodeRows.length} 条；请用上方筛选缩小范围。`,'hint');td.colSpan=7;tr.append(td);body.append(tr);}
+}
+function renderEpisodePager(){
+  const {n,offset}=episodePage,pager=$('episode-pager');pager.hidden=n<=EPISODE_PAGE;if(pager.hidden)return;
+  const page=Math.floor(offset/EPISODE_PAGE)+1,pages=Math.ceil(n/EPISODE_PAGE);
+  $('episode-page-text').textContent=`第 ${(offset+1).toLocaleString('en-US')}–${Math.min(n,offset+EPISODE_PAGE).toLocaleString('en-US')} 条，共 ${n.toLocaleString('en-US')} 条（第 ${page} / ${pages} 页）`;
+  $('episode-prev').disabled=offset===0;$('episode-next').disabled=offset+EPISODE_PAGE>=n;
 }
 function selectedCounts(){
   return episodeCounts.filter(c=>[['model','episode-model'],['method','episode-method'],['suite','episode-suite']].every(([k,id])=>!$(id).value||c[k]===$(id).value));
@@ -1200,11 +1206,13 @@ function renderRescue(rescue,steps){
   el.append(dl);
 }
 $('episode-run').onchange=()=>{episodeRun=$('episode-run').value;episodeFilters();episodeRows=[];episodeCounts=[];renderEpisodeOverview();renderEpisodeRows();stopEpisodePlayer();$('episode-detail').hidden=true;};
-$('load-episodes').onclick=loadEpisodes;
+$('load-episodes').onclick=()=>loadEpisodes();
+$('episode-prev').onclick=()=>loadEpisodes(Math.max(0,episodePage.offset-EPISODE_PAGE));
+$('episode-next').onclick=()=>loadEpisodes(episodePage.offset+EPISODE_PAGE);
 $('episode-play').onclick=toggleEpisodePlay;
 $('episode-speed').onchange=()=>{if(episodeView)syncEpisode(true);};
 $('episode-show-rot').onchange=()=>{if(episodeView)renderEpisodeCharts();};
-for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=loadEpisodes;
+for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=()=>loadEpisodes();
 window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(()=>{renderTimeline();renderEpisodeCharts();},150);}});
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;

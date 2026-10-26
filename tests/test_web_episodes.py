@@ -294,3 +294,29 @@ def test_rename_and_delete_run(app, tmp_path, backend):  # noqa: F811
     with pytest.raises(APIError) as exc:
         app.status(run_id)
     assert exc.value.status == 404
+
+
+def test_episode_list_pages_and_rereads_only_changed_files(app, tmp_path, backend, monkeypatch):  # noqa: F811
+    from embodiq.web import server as srv
+    run_id, job, base, stem = recorded_run(app, tmp_path)
+    everything = app.episodes(run_id, {})
+    first = app.episodes(run_id, {'limit': ['3']})
+    second = app.episodes(run_id, {'limit': ['3'], 'offset': ['3']})
+    assert first['n'] == second['n'] == everything['n'] and (first['offset'], second['offset']) == (0, 3)
+    assert first['episodes'] + second['episodes'] == everything['episodes'][:6]
+    for bad in ({'limit': ['0']}, {'limit': ['5000']}, {'offset': ['-1']}, {'offset': ['x']}):
+        with pytest.raises(APIError):
+            app.episodes(run_id, bad)
+    reads = []
+    real = srv._episode_index
+    monkeypatch.setattr(srv, '_episode_index', lambda path: reads.append(path) or real(path))
+    srv.FILES.items.clear()
+    app.episodes(run_id, {})
+    n_files = len(reads)
+    app.episodes(run_id, {})
+    assert len(reads) == n_files                       # unchanged files come from the cache
+    result = next(base.rglob('*_task0_results.json'))
+    d = json.loads(result.read_text())
+    d['episodes'][0]['status'] = 'timeout' if d['episodes'][0]['status'] == 'success' else 'success'
+    result.write_text(json.dumps(d))
+    assert app.episodes(run_id, {})['episodes'] != everything['episodes'] and len(reads) == n_files + 1

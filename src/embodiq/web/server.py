@@ -80,6 +80,46 @@ def stage_progress(job, plan_job, now=None):
     return out
 
 
+class StatCache:
+    """Parsed files keyed by (path, size, mtime, inode): re-read only when the file changes.
+
+    Result and attribution files are written once (atomically) and then read on
+    every episode-list request; parsing hundreds of them per request is what made
+    large runs slow. Bounded, least recently used first out.
+    """
+
+    def __init__(self, max_entries=8192):
+        from collections import OrderedDict
+        self.items, self.max_entries, self.mutex = OrderedDict(), max_entries, threading.Lock()
+
+    def get(self, path, build):
+        st = path.stat()
+        key = (str(path), st.st_size, st.st_mtime_ns, st.st_ino)
+        with self.mutex:
+            if key in self.items:
+                self.items.move_to_end(key)
+                return self.items[key]
+        value = build(path)
+        with self.mutex:
+            self.items[key] = value
+            while len(self.items) > self.max_entries:
+                self.items.popitem(last=False)
+        return value
+
+
+def _episode_index(path):
+    """The compact per-episode fields the episode list needs from one result file."""
+    d = p.read(path)
+    return {'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
+            'episodes': [{'episode_idx': ep['episode_idx'], 'status': ep['status'], 'env_steps': ep.get('env_steps'),
+                          'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
+                          'initial_state_id': (ep.get('aux') or {}).get('initial_state_id'),
+                          'recording': (ep.get('aux') or {}).get('recording')} for ep in d['episodes']]}
+
+
+FILES = StatCache()
+EPISODE_PAGE = 200
+EPISODE_PAGE_MAX = 1000
 RECORDING_PATH = re.compile(r'episodes/[a-z0-9_]{1,40}/task[0-9]{1,3}/ep[0-9]{3,4}(_takeover[0-9]{4}|_reference)?\.(mp4|npz)')
 EPISODE_STATUSES = {'success', 'timeout', 'policy_error', 'env_error'}
 MAX_TRACE_POINTS = 1200
@@ -362,8 +402,14 @@ class Workbench:
         """Every finished episode of the run, filterable; results are read as written."""
         root = self.path(run_id)
         filters = {k: query[k][0] for k in ('model', 'method', 'suite', 'status') if k in query}
-        if set(query) - {'model', 'method', 'suite', 'status', 'recorded', 'rescue'} or any(len(v) != 1 for v in query.values()):
+        if set(query) - {'model', 'method', 'suite', 'status', 'recorded', 'rescue', 'offset', 'limit'} or any(len(v) != 1 for v in query.values()):
             raise APIError(400, '筛选参数无效')
+        try:
+            offset, limit = int(query.get('offset', ['0'])[0]), int(query.get('limit', [str(EPISODE_PAGE)])[0])
+        except ValueError:
+            raise APIError(400, '分页参数无效') from None
+        if offset < 0 or not 1 <= limit <= EPISODE_PAGE_MAX:
+            raise APIError(400, f'分页参数无效（每页 1–{EPISODE_PAGE_MAX} 条）')
         if 'status' in filters and filters['status'] not in EPISODE_STATUSES | {'failed'}:
             raise APIError(400, '回合状态无效')
         rescue_filter = query.get('rescue', [None])[0]
@@ -381,10 +427,10 @@ class Workbench:
                      'total': 0, 'success': 0, 'failed': 0, 'invalid': 0, 'failed_recorded': 0}
             counts.append(count)
             for path in rollout_records(root, job):
-                d = p.read(path)
+                d = FILES.get(path, _episode_index)
                 for ep in d['episodes']:
                     status = ep['status']
-                    recorded_ep = bool((ep.get('aux') or {}).get('recording'))
+                    recorded_ep = bool(ep['recording'])
                     count['total'] += 1
                     if status == 'success':
                         count['success'] += 1
@@ -395,7 +441,7 @@ class Workbench:
                         count['failed_recorded'] += recorded_ep
                     if 'status' in filters and not (status == filters['status'] or (filters['status'] == 'failed' and status != 'success')):
                         continue
-                    recording = (ep.get('aux') or {}).get('recording')
+                    recording = ep['recording']
                     if recorded_only and not recording:
                         continue
                     rescue = (self._rescue_for(base, job['suite'], d['task_id'], ep['episode_idx'], recording)
@@ -409,11 +455,12 @@ class Workbench:
                                  'task_id': d['task_id'], 'task_description': d.get('task_description', ''),
                                  'episode_idx': ep['episode_idx'], 'status': status, 'env_steps': ep.get('env_steps'),
                                  'n_queries': ep.get('n_queries'), 'seed': ep.get('seed'),
-                                 'initial_state_id': (ep.get('aux') or {}).get('initial_state_id'),
+                                 'initial_state_id': ep.get('initial_state_id'),
                                  'recorded': bool(recording), 'has_video': bool(recording and recording.get('video'))})
         rows.sort(key=lambda r: (r['model'], r['suite'], r['task_id'], r['episode_idx'], r['method']))
         return {'run_id': run_id, 'record': p.read(root / 'plan.json')['config'].get('record', 'off'),
-                'n': len(rows), 'episodes': rows, 'counts': counts}
+                'n': len(rows), 'offset': offset, 'limit': limit, 'episodes': rows[offset:offset + limit],
+                'counts': counts}
 
     def _rescues(self, root):
         """Per quantized job: recorded failures (task ids) and their attribution records."""
@@ -582,7 +629,7 @@ class Workbench:
         path = base / 'rescue' / suite / f'task{task}_ep{ep}.json'
         if not recording or path.is_symlink() or not path.is_file():
             return None
-        rescue = p.read(path)
+        rescue = FILES.get(path, p.read)
         if rescue.get('source', {}).get('trace_sha256') != recording.get('trace_sha256'):
             return None
         return rescue
