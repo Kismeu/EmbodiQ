@@ -18,7 +18,8 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-EMB = ROOT.parent
+# the sibling model repositories; EMB_ROOT (env/common.sh) also covers a git worktree checkout
+EMB = Path(os.environ.get("EMB_ROOT") or ROOT.parent)
 OUT = ROOT / "results/baseline_unified_v3_20260919"
 ENVS = Path("/data/jyc/tools/anaconda3/envs")
 SUITES = ["libero_spatial", "libero_object", "libero_goal", "libero_10"]
