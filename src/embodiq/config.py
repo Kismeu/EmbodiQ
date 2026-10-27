@@ -17,7 +17,7 @@ SCHEMA = "embodiq/experiment-config/1"
 MODELS = {"openvla", "vla_adapter", "fastwam"}
 METHODS = {"fp16", "rtn", "awq", "hsa"}
 SUITES = {"libero_spatial", "libero_object", "libero_goal", "libero_10"}
-AWQ_GENERATORS = {"vla_adapter"}  # models with an automatic AWQ artifact generator
+AWQ_GENERATORS = {"vla_adapter", "openvla", "fastwam"}  # models with an automatic AWQ artifact generator
 _SCOPE_KEYS = {"openvla": {"llm"}, "vla_adapter": {"llm", "vision_dino", "vision_siglip", "projector", "action_head"}, "fastwam": {"video_dit", "action_dit"}}
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 

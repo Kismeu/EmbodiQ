@@ -171,6 +171,8 @@ def plan_quantization(
                 finish("bf16", hit[0], hit[1]); continue
             if any(re.search(p, full) for p in extra_skip):
                 finish("bf16", SkipReason.IN_SKIPLIST); continue
+            if full in spec.keep_bf16 and scope in scopes:
+                finish("bf16", SkipReason.KEPT_SENSITIVE); continue
             if scope not in scopes:
                 finish("bf16", SkipReason.SCOPE_DISABLED); continue
             if scope == "dead":
@@ -199,4 +201,9 @@ def plan_quantization(
 
             finish("int4" if spec.w_bit == 4 else "int8", None, g=g)
 
+    kept = {r.name for r in report.layers if r.skip_reason == SkipReason.KEPT_SENSITIVE}
+    unknown = sorted(set(spec.keep_bf16) - kept)
+    if unknown:
+        raise ValueError(f"keep_bf16 names {len(unknown)} layers that are not quantizable linears in the "
+                         f"selected scopes (e.g. {unknown[:3]}); check the layer names")
     return report

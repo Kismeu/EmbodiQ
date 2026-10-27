@@ -75,6 +75,8 @@
       "w_bit": 4,
       "group_size": 128,
       "generate": [
+        "fastwam",
+        "openvla",
         "vla_adapter"
       ],
       "calibration_observations": "calib/observations_training_v1",

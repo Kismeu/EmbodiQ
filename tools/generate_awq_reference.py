@@ -1,4 +1,4 @@
-"""AWQ artifact for VLA-Adapter following the reference algorithm (see embodiq.quant.awq_official).
+"""AWQ artifact for VLA-Adapter, OpenVLA or FastWAM following the reference algorithm (see embodiq.quant.awq_official).
 
     python tools/generate_awq_reference.py --suite libero_goal \
         --checkpoint /data/jyc/data/VLA-Adapter/LIBERO-Goal-Pro --repo-root <VLA-Adapter> \
@@ -64,31 +64,40 @@ def publish(src: Path, out: Path, meta: dict) -> None:
 
 def compute_identity(args, manifests) -> tuple[str, str, str, str]:
     """(identity, checkpoint hash, calibration hash, producer code hash) for these arguments."""
-    ckpt_hash = hashlib.sha256(json.dumps({str(p.relative_to(args.checkpoint)): sha_file(p)
-                                           for p in sorted(args.checkpoint.rglob("*")) if p.is_file()},
-                                          sort_keys=True).encode()).hexdigest()
+    files = [args.checkpoint] if args.checkpoint.is_file() else sorted(p for p in args.checkpoint.rglob("*") if p.is_file())
+    if not files:
+        raise ValueError(f"no checkpoint files under {args.checkpoint}")
+    ckpt_hash = hashlib.sha256(json.dumps({(p.name if p == args.checkpoint else str(p.relative_to(args.checkpoint))): sha_file(p)
+                                           for p in files}, sort_keys=True).encode()).hexdigest()
     cal_hash = hashlib.sha256("".join(sha_file(p) for p in manifests).encode()).hexdigest()
     code_hash = hashlib.sha256("".join(sha_file(ROOT / f) for f in PRODUCER_FILES).encode()).hexdigest()
     identity = hashlib.sha256(json.dumps({
         "model": args.model, "suite": args.suite, "checkpoint": ckpt_hash, "calibration": cal_hash,
         "code": code_hash, "samples": args.samples, "clip_rows": args.clip_rows,
+        "dataset_stats": sha_file(args.dataset_stats) if getattr(args, "dataset_stats", None) else None,
         "scopes": sorted(x.strip() for x in args.scopes.split(",") if x.strip())}, sort_keys=True).encode()).hexdigest()
     return identity, ckpt_hash, cal_hash, code_hash
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter",))
+    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter", "openvla", "fastwam"))
     ap.add_argument("--suite", required=True)
     ap.add_argument("--checkpoint", type=Path, required=True)
     ap.add_argument("--repo-root", type=Path, required=True)
+    ap.add_argument("--dataset-stats", type=Path, help="FastWAM action normalization statistics")
     ap.add_argument("--observations", type=Path, default=ROOT / "calib/observations_training_v1")
     ap.add_argument("--samples", type=int, default=128)
     ap.add_argument("--clip-rows", type=int, default=1024, help="input rows per layer for clipping (>= 512)")
-    ap.add_argument("--scopes", default="llm,vision_dino,vision_siglip,projector,action_head")
+    ap.add_argument("--scopes", default=None, help="default: the model's formal scope")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cache", type=Path, help="reuse/store artifacts by identity under this directory")
     args = ap.parse_args(argv)
+    if args.scopes is None:
+        args.scopes = {"vla_adapter": "llm,vision_dino,vision_siglip,projector,action_head", "openvla": "llm",
+                       "fastwam": "video_dit,action_dit"}[args.model]
+    if (args.model == "fastwam") != (args.dataset_stats is not None):
+        ap.error("--dataset-stats is required for, and only for, --model fastwam")
     if args.clip_rows < 512:
         ap.error("--clip-rows must be >= 512 (reference n_sample_token)")
     manifests = [args.observations / args.suite / f"task{t}" / "manifest.json" for t in range(10)]
@@ -108,11 +117,10 @@ def main(argv=None) -> int:
     import torch
     from embodiq.backends.compat import tf_cpu_guard
     tf_cpu_guard.apply()
-    from embodiq.backends.adapter.policy import VLAAdapterPolicy
     from embodiq.core.rollout import build_observation
     from embodiq.quant.artifact import FORMAT, tensor_sha256
-    from embodiq.quant.awq_official import (IMPLEMENTATION, CallCapture, clip_allowed, clip_for, resolve,
-                                            search_group_scale, vla_adapter_groups)
+    from embodiq.quant.awq_official import (GROUPS, IMPLEMENTATION, CallCapture, clip_allowed, clip_for,
+                                            inspect_module, resolve, search_group_scale)
     from embodiq.quant.calibration import ActivationCollector
     from embodiq.quant.spec import QuantSpec
     from embodiq.quant.walker import plan_quantization
@@ -125,7 +133,16 @@ def main(argv=None) -> int:
     rows = [rows[i] for i in pick]
 
     t0 = time.time()
-    policy = VLAAdapterPolicy(str(args.checkpoint), args.suite, device_index=0)
+    if args.model == "openvla":
+        from embodiq.backends.openvla.policy import OpenVLAPolicy
+        policy = OpenVLAPolicy(str(args.checkpoint), args.suite, device_index=0)
+    elif args.model == "fastwam":
+        from embodiq.backends.fastwam.policy import FastWAMPolicy
+        policy = FastWAMPolicy(str(args.checkpoint), args.suite, repo_root=str(args.repo_root),
+                               dataset_stats=str(args.dataset_stats), device_index=0)
+    else:
+        from embodiq.backends.adapter.policy import VLAAdapterPolicy
+        policy = VLAAdapterPolicy(str(args.checkpoint), args.suite, device_index=0)
     policy.load()
     try:
         roots = policy.quantization_roots()
@@ -133,7 +150,7 @@ def main(argv=None) -> int:
         scopes = {x.strip() for x in args.scopes.split(",") if x.strip()}
         report = plan_quantization(roots, args.model, spec, enabled_scopes=scopes)
         int4 = [r.name for r in report.layers if r.decision == "int4"]
-        groups, unscaled = vla_adapter_groups(int4)
+        groups, unscaled = GROUPS[args.model](int4)
         linears = {n: resolve(roots, n) for n in int4}
         inspect = {g.inspect: resolve(roots, g.inspect) for g in groups}
         print(f"{len(int4)} int4 layers, {len(groups)} groups, unscaled {len(unscaled)}; "
@@ -141,6 +158,16 @@ def main(argv=None) -> int:
         rows_per_call = max(8, -(-args.clip_rows // len(rows)))
         with CallCapture(inspect) as cap, ActivationCollector(linears, max_rows=args.clip_rows,
                                                                rows_per_call=rows_per_call, seed=42) as col:
+            prefill_only = None
+            if args.model == "openvla":
+                # decoding the action tokens one at a time: replay only the prefill call of each step
+                def gate(module, a, kw):
+                    x = kw.get("inputs_embeds") if kw.get("inputs_embeds") is not None else kw.get("input_ids")
+                    if x is None and a:
+                        x = a[0]
+                    cap.enabled = x is not None and x.shape[1] > 1
+                prefill_only = resolve(roots, "language_model.model").register_forward_pre_hook(
+                    gate, with_kwargs=True)
             for i, (mp, m, o) in enumerate(rows, 1):
                 fp = mp.parent / o["file"]
                 if sha_file(fp) != o["sha256"]:
@@ -151,6 +178,8 @@ def main(argv=None) -> int:
                     policy.act(build_observation(raw, o["frame_id"], m["instruction"]))
                 if i % 32 == 0:
                     print(f"  captured {i}/{len(rows)}", flush=True)
+            if prefill_only is not None:
+                prefill_only.remove()
         stats = col.export(allow_missing=True)
         calls = cap.calls
         print(f"captured in {time.time() - t0:.0f}s", flush=True)
@@ -166,7 +195,8 @@ def main(argv=None) -> int:
             for n in g.linears[1:]:
                 if not torch.allclose(stats[n]["mean_abs"], mean_abs, rtol=1e-3, atol=1e-6):
                     raise ValueError(f"group {g.inspect}: {n} does not share its input")
-            best = search_group_scale(inspect[g.inspect], [linears[n] for n in g.linears], calls[g.inspect],
+            members = [linears[n] for n in g.linears]
+            best = search_group_scale(inspect_module(g, inspect[g.inspect], members), members, calls[g.inspect],
                                       mean_abs)
             for n in g.linears:
                 scales[n] = best["scale"]

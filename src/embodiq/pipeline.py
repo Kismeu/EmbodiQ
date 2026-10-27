@@ -408,7 +408,8 @@ def stage_command(root, plan, stage, gpu):
         return [j['python'], str(ROOT / 'tools/generate_awq_reference.py'), '--model', j['model'],
                 '--suite', j['suite'], '--checkpoint', j['checkpoint'], '--repo-root', j['repo_root'],
                 '--observations', j['calibration_observations'], '--scopes', ','.join(j['scopes']),
-                '--out', j['artifact'], '--cache', str(AWQ_CACHE)], env
+                '--out', j['artifact'], '--cache', str(AWQ_CACHE),
+                *(['--dataset-stats', j['dataset_stats']] if j.get('dataset_stats') else [])], env
     if stage['stage'] == 'rollout':
         j = stage['job']
         out = root / 'results' / j['quant'] / j['model'] / j['suite']

@@ -26,12 +26,16 @@ def adapter_config(tmp_path, methods=('fp16', 'awq')):
     return cfg
 
 
-def test_provided_artifact_is_required_for_models_without_a_generator():
-    with pytest.raises(ValueError, match='OpenVLA 的 AWQ 需要事先生成的量化参数文件'):
-        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['openvla'], methods=['awq'],
-                         suites=['libero_spatial'])
-    assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['vla_adapter'],
-                            methods=['awq'], suites=['libero_goal'])
+def test_provided_artifact_is_required_for_models_without_a_generator(tmp_path):
+    cfg = json.loads((p.ROOT / 'configs/stage_fp16_rtn.json').read_text())
+    cfg['quantization']['awq']['generate'] = ['vla_adapter']  # FastWAM's generation switched off
+    path = tmp_path / 'cfg.json'
+    path.write_text(json.dumps(cfg))
+    with pytest.raises(ValueError, match='FastWAM 的 AWQ 需要事先生成的量化参数文件'):
+        p.prepare_config(path, models=['fastwam'], methods=['awq'], suites=['libero_spatial'])
+    for model in ('vla_adapter', 'openvla', 'fastwam'):
+        assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=[model],
+                                methods=['awq'], suites=['libero_goal'])
 
 
 def test_generated_artifact_gets_a_quantize_stage_before_its_rollout(tmp_path):
@@ -205,3 +209,17 @@ def test_publish_from_a_build_file_next_to_the_output(tmp_path):
     build.write_bytes(b'artifact')
     g.publish(build, out, {'identity': 'i', 'artifact_sha256': g.sha_file(build)})
     assert out.read_bytes() == b'artifact' and g.matches(out, 'i')
+
+
+def test_identity_covers_a_single_file_checkpoint(tmp_path):
+    import argparse
+    g = generator()
+    ckpt = tmp_path / 'model.pt'
+    ckpt.write_bytes(b'w1')
+    args = argparse.Namespace(model='fastwam', suite='libero_goal', checkpoint=ckpt, samples=128, clip_rows=1024,
+                              scopes='video_dit,action_dit', dataset_stats=None)
+    first = g.compute_identity(args, [])[0]
+    ckpt.write_bytes(b'w2')
+    assert g.compute_identity(args, [])[0] != first
+    with pytest.raises(ValueError):
+        g.compute_identity(argparse.Namespace(**{**vars(args), 'checkpoint': tmp_path / 'empty'}), [])
