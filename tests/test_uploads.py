@@ -138,7 +138,7 @@ def test_uploaded_code_is_never_executed_or_scheduled(transport, app, tmp_path):
     assert doc['status'] == 'pending' and not marker.exists()
     request = body(); request['weights'] = {'openvla': {'libero_spatial': doc['id']}}
     assert transport('/api/preview', request)[0] == 400
-    request.pop('weights'); request['methods'] = ['awq']
+    request.pop('weights'); request['methods'] = ['hsa']  # a pending method: refused, never run
     assert transport('/api/runs', request)[0] == 400
     assert not list(app.root.iterdir()) and not marker.exists()
 
