@@ -41,6 +41,14 @@ OpenVLA decodes its 7 action tokens one at a time; calibration replays only the
 prefill call of each step (``CallCapture.enabled`` is switched off for cached
 single-token decode calls), as the reference calibrates on whole sequences.
 
+FastWAM (Wan2.2 mixture of transformers, video and action experts, ``video_dit`` and
+``action_dit`` scopes): the experts' self-attention is computed jointly over both
+experts' tokens (fastwam mot.MoT), so no ``self_attn`` module can be replayed alone.
+Deviation 3: for q/k/v the loss is the MSE of their concatenated outputs
+(``Group.joint``) instead of the attention output. Cross-attention (its q on the
+tokens; k/v on the text context) and the FFN are called as whole modules and use
+the reference loss; o and ffn.2 are inspected on their own output.
+
 Groups for VLA-Adapter (one ``Group`` per shared input):
 
 =====================  ==============================  ==========================
@@ -76,17 +84,19 @@ IMPLEMENTATION = "awq_reference_port_v2"
 N_GRID = 20
 FLOOR = 0.01  # of max mean|x|; see deviation 1
 CLIP_SKIP = ("q_", "k_", "query", "key", "Wqkv", "qkv")
+CLIP_SKIP_LEAVES = ("q", "k")  # Wan DiT names its query/key projections plainly
 
 
 @dataclass(frozen=True)
 class Group:
-    inspect: str               # module whose output measures the loss
+    inspect: str               # module whose output measures the loss (its calls are replayed)
     linears: tuple[str, ...]   # full layer names sharing one input scale
+    joint: bool = False        # inspect = the first linear's input; loss on the linears' own outputs
 
 
 def clip_allowed(name: str) -> bool:
     leaf = name.rsplit(".", 1)[-1]
-    return not any(token in leaf for token in CLIP_SKIP)
+    return leaf not in CLIP_SKIP_LEAVES and not any(token in leaf for token in CLIP_SKIP)
 
 
 def vla_adapter_groups(layer_names) -> tuple[list[Group], list[str]]:
@@ -123,10 +133,10 @@ def _group_builder(layer_names):
     names = set(layer_names)
     groups: list[Group] = []
 
-    def add(inspect, *linears):
+    def add(inspect, *linears, joint=False):
         present = tuple(n for n in linears if n in names)
         if present:
-            groups.append(Group(inspect, present))
+            groups.append(Group(inspect, present, joint))
 
     def blocks(prefix):
         ids = sorted({int(n[len(prefix):].split(".", 1)[0]) for n in names if n.startswith(prefix)})
@@ -144,6 +154,38 @@ def openvla_groups(layer_names) -> tuple[list[Group], list[str]]:
     # one quantization root: layer names carry no root prefix (walker.plan_quantization)
     _llm_groups(add, blocks, scale_o=True, prefix="language_model.model.layers.")
     return done()
+
+
+def fastwam_groups(layer_names) -> tuple[list[Group], list[str]]:
+    """Groups for FastWAM's int4 layers; returns (groups, int4 layers left unscaled)."""
+    add, blocks, done = _group_builder(layer_names)
+    for expert in ("video_expert.blocks.", "action_expert.blocks."):
+        for p in blocks(expert):
+            # self-attention is joint across experts: loss on q/k/v's own outputs (deviation 3)
+            add(f"{p}.self_attn.q", f"{p}.self_attn.q", f"{p}.self_attn.k", f"{p}.self_attn.v", joint=True)
+            add(f"{p}.self_attn.o", f"{p}.self_attn.o")
+            add(f"{p}.cross_attn", f"{p}.cross_attn.q")
+            add(f"{p}.cross_attn", f"{p}.cross_attn.k", f"{p}.cross_attn.v")
+            add(f"{p}.cross_attn.o", f"{p}.cross_attn.o")
+            add(f"{p}.ffn", f"{p}.ffn.0")
+            add(f"{p}.ffn.2", f"{p}.ffn.2")
+    return done()
+
+
+class JointLinears(torch.nn.Module):
+    """Linears sharing one input, as one module whose output is theirs concatenated."""
+
+    def __init__(self, linears):
+        super().__init__()
+        self.linears = torch.nn.ModuleList(linears)
+
+    def forward(self, x, *args, **kwargs):
+        return torch.cat([layer(x) for layer in self.linears], dim=-1)
+
+
+def inspect_module(group, module, linears):
+    """What a group's loss is measured on: the captured module, or its own linears (``joint``)."""
+    return JointLinears(linears) if group.joint else module
 
 
 def resolve(roots, full_name):
@@ -229,4 +271,4 @@ def clip_for(layer, samples, scale, group_size=128):
     return search_clip(layer.weight, samples, scale, group_size=group_size)["clip_max"]
 
 
-GROUPS = {"vla_adapter": vla_adapter_groups, "openvla": openvla_groups}
+GROUPS = {"vla_adapter": vla_adapter_groups, "openvla": openvla_groups, "fastwam": fastwam_groups}

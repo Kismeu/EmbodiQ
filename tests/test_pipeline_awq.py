@@ -26,11 +26,14 @@ def adapter_config(tmp_path, methods=('fp16', 'awq')):
     return cfg
 
 
-def test_provided_artifact_is_required_for_models_without_a_generator():
+def test_provided_artifact_is_required_for_models_without_a_generator(tmp_path):
+    cfg = json.loads((p.ROOT / 'configs/stage_fp16_rtn.json').read_text())
+    cfg['quantization']['awq']['generate'] = ['vla_adapter']  # FastWAM's generation switched off
+    path = tmp_path / 'cfg.json'
+    path.write_text(json.dumps(cfg))
     with pytest.raises(ValueError, match='FastWAM 的 AWQ 需要事先生成的量化参数文件'):
-        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['fastwam'], methods=['awq'],
-                         suites=['libero_spatial'])
-    for model in ('vla_adapter', 'openvla'):
+        p.prepare_config(path, models=['fastwam'], methods=['awq'], suites=['libero_spatial'])
+    for model in ('vla_adapter', 'openvla', 'fastwam'):
         assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=[model],
                                 methods=['awq'], suites=['libero_goal'])
 

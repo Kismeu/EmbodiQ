@@ -95,7 +95,7 @@ def test_http_capabilities_assets_preview_and_empty_list(http, app):
     status, caps = http('/api/capabilities')
     assert status == 200 and caps['csrf_token'] == app.token
     assert caps['methods']['awq'] == 'ready' and caps['methods']['hsa'] == 'pending'
-    assert caps['awq_generated_for'] == ['openvla', 'vla_adapter']
+    assert caps['awq_generated_for'] == ['fastwam', 'openvla', 'vla_adapter']
     for path in ('/', '/style.css', '/app.js'):
         status, content = http(path)
         assert status == 200 and content
@@ -140,7 +140,7 @@ def test_reject_cross_origin_mutations(http, app, headers):
 
 
 @pytest.mark.parametrize('updates', [
-    {'profile':'legacy'}, {'profile':None}, {'models':['fastwam'],'methods':['awq']}, {'methods':['hsa']}, {'models':[]}, {'suites':['unknown']},
+    {'profile':'legacy'}, {'profile':None}, {'methods':['hsa']}, {'models':[]}, {'suites':['unknown']},
     {'models':['openvla','openvla']}, {'gpu':-1}, {'gpu':True}, {'gpu':1.5},
     {'wait_seconds':float('nan')}, {'config':'/tmp/arbitrary.json'}, {'models':[{}]},
 ])

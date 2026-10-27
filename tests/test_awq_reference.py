@@ -1,8 +1,8 @@
 """AWQ reference port: grouping for VLA-Adapter, shared group scales, clip rule."""
 import torch
 
-from embodiq.quant.awq_official import (CallCapture, Group, clip_allowed, openvla_groups, search_group_scale,
-                                        vla_adapter_groups)
+from embodiq.quant.awq_official import (CallCapture, Group, JointLinears, clip_allowed, fastwam_groups, inspect_module,
+                                        openvla_groups, search_group_scale, vla_adapter_groups)
 
 
 def _names():
@@ -113,3 +113,36 @@ def test_capture_can_be_switched_off_for_decode_calls():
         lin(torch.randn(1, 1, 4))      # one cached decode step: not replayed
         cap.enabled = True
     assert [a[0].shape[1] for a, _ in cap.calls["lin"]] == [5]
+
+
+def test_fastwam_groups_and_clip_rule():
+    leaves = ("self_attn.q", "self_attn.k", "self_attn.v", "self_attn.o", "cross_attn.q", "cross_attn.k",
+              "cross_attn.v", "cross_attn.o", "ffn.0", "ffn.2")
+    names = [f"{e}.blocks.{i}.{m}" for e in ("video_expert", "action_expert") for i in range(30) for m in leaves]
+    groups, unscaled = fastwam_groups(names)
+    B = "action_expert.blocks.7"
+    by = {(g.inspect, g.linears, g.joint) for g in groups}
+    assert (f"{B}.self_attn.q", (f"{B}.self_attn.q", f"{B}.self_attn.k", f"{B}.self_attn.v"), True) in by
+    assert (f"{B}.cross_attn", (f"{B}.cross_attn.k", f"{B}.cross_attn.v"), False) in by
+    assert (f"{B}.ffn", (f"{B}.ffn.0",), False) in by
+    assert unscaled == [] and sum(len(g.linears) for g in groups) == 600
+    # Wan's plainly named query/key projections are not clipped, like q_proj/k_proj
+    assert not clip_allowed(f"{B}.self_attn.q") and not clip_allowed(f"{B}.cross_attn.k")
+    assert clip_allowed(f"{B}.self_attn.v") and clip_allowed(f"{B}.ffn.0")
+
+
+def test_joint_group_measures_its_own_outputs():
+    torch.manual_seed(0)
+    q, k = torch.nn.Linear(256, 32), torch.nn.Linear(256, 48)
+    module = inspect_module(Group("q", ("q", "k"), joint=True), q, [q, k])
+    x = torch.randn(4, 256)
+    assert isinstance(module, JointLinears) and torch.equal(module(x), torch.cat([q(x), k(x)], -1))
+    calls = []
+    for _ in range(6):
+        x = torch.randn(16, 256)
+        x[:, :4] *= 25
+        calls.append(((x,), {}))
+    mean_abs = torch.cat([c[0][0] for c in calls]).abs().mean(0)
+    best = search_group_scale(module, [q, k], calls, mean_abs)
+    assert best["loss"] <= best["rtn_loss"] and best["ratio"] > 0
+    assert inspect_module(Group("m", ("a",)), q, [q]) is q

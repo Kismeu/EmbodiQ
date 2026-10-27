@@ -41,7 +41,7 @@
 <div class="form-divider"></div><h3>诊断录制</h3>
 <label for="record">保存回合视频与可重放轨迹</label><select id="record"><option value="off">不录制</option><option value="failures">仅失败回合</option><option value="all">全部回合</option></select>
 <p class="hint">用途：在“回合回看”中播放失败过程、查看每一步动作，并对失败做归因分析。代价：每个保留的回合约 0.3–1 MB，评测总时长略有增加；评测结果与资源指标不受影响。</p>
-<details class="technical"><summary>精度与方法说明</summary><p>原始精度采用 BF16，即 16 位浮点数。四位量化采用 RTN（就近舍入），每 128 个权重一组。AWQ（激活感知量化）同为每 128 个权重一组的四位量化，先用训练演示帧校准、按官方算法为每组输入通道选择缩放；VLA-Adapter 的 AWQ 量化参数在评测前自动生成，OpenVLA、FastWAM 需提供已生成的量化参数。HSA 暂未接入。</p></details>
+<details class="technical"><summary>精度与方法说明</summary><p>原始精度采用 BF16，即 16 位浮点数。四位量化采用 RTN（就近舍入），每 128 个权重一组。AWQ（激活感知量化）同为每 128 个权重一组的四位量化，先用训练演示帧校准、按官方算法为每组输入通道选择缩放；三个模型的 AWQ 量化参数都在评测前自动生成（权重与校准数据不变时复用）。HSA 暂未接入。</p></details>
 </div>
 <aside class="panel submit-panel"><h2>本次评测</h2><dl id="selection-summary"></dl><div class="estimate" id="estimate" aria-live="polite">正在读取配置…</div><p id="profile-note" class="hint">按统一任务协议执行正式评测。</p><button class="primary" id="submit" type="submit" disabled>开始评测</button><p class="hint after-submit">提交后可在“任务管理”查看进度。</p></aside>
 </form>

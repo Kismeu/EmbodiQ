@@ -1,4 +1,4 @@
-"""AWQ artifact for VLA-Adapter or OpenVLA following the reference algorithm (see embodiq.quant.awq_official).
+"""AWQ artifact for VLA-Adapter, OpenVLA or FastWAM following the reference algorithm (see embodiq.quant.awq_official).
 
     python tools/generate_awq_reference.py --suite libero_goal \
         --checkpoint /data/jyc/data/VLA-Adapter/LIBERO-Goal-Pro --repo-root <VLA-Adapter> \
@@ -72,16 +72,18 @@ def compute_identity(args, manifests) -> tuple[str, str, str, str]:
     identity = hashlib.sha256(json.dumps({
         "model": args.model, "suite": args.suite, "checkpoint": ckpt_hash, "calibration": cal_hash,
         "code": code_hash, "samples": args.samples, "clip_rows": args.clip_rows,
+        "dataset_stats": sha_file(args.dataset_stats) if getattr(args, "dataset_stats", None) else None,
         "scopes": sorted(x.strip() for x in args.scopes.split(",") if x.strip())}, sort_keys=True).encode()).hexdigest()
     return identity, ckpt_hash, cal_hash, code_hash
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter", "openvla"))
+    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter", "openvla", "fastwam"))
     ap.add_argument("--suite", required=True)
     ap.add_argument("--checkpoint", type=Path, required=True)
     ap.add_argument("--repo-root", type=Path, required=True)
+    ap.add_argument("--dataset-stats", type=Path, help="FastWAM action normalization statistics")
     ap.add_argument("--observations", type=Path, default=ROOT / "calib/observations_training_v1")
     ap.add_argument("--samples", type=int, default=128)
     ap.add_argument("--clip-rows", type=int, default=1024, help="input rows per layer for clipping (>= 512)")
@@ -90,7 +92,10 @@ def main(argv=None) -> int:
     ap.add_argument("--cache", type=Path, help="reuse/store artifacts by identity under this directory")
     args = ap.parse_args(argv)
     if args.scopes is None:
-        args.scopes = {"vla_adapter": "llm,vision_dino,vision_siglip,projector,action_head", "openvla": "llm"}[args.model]
+        args.scopes = {"vla_adapter": "llm,vision_dino,vision_siglip,projector,action_head", "openvla": "llm",
+                       "fastwam": "video_dit,action_dit"}[args.model]
+    if (args.model == "fastwam") != (args.dataset_stats is not None):
+        ap.error("--dataset-stats is required for, and only for, --model fastwam")
     if args.clip_rows < 512:
         ap.error("--clip-rows must be >= 512 (reference n_sample_token)")
     manifests = [args.observations / args.suite / f"task{t}" / "manifest.json" for t in range(10)]
@@ -112,8 +117,8 @@ def main(argv=None) -> int:
     tf_cpu_guard.apply()
     from embodiq.core.rollout import build_observation
     from embodiq.quant.artifact import FORMAT, tensor_sha256
-    from embodiq.quant.awq_official import (GROUPS, IMPLEMENTATION, CallCapture, clip_allowed, clip_for, resolve,
-                                            search_group_scale)
+    from embodiq.quant.awq_official import (GROUPS, IMPLEMENTATION, CallCapture, clip_allowed, clip_for,
+                                            inspect_module, resolve, search_group_scale)
     from embodiq.quant.calibration import ActivationCollector
     from embodiq.quant.spec import QuantSpec
     from embodiq.quant.walker import plan_quantization
@@ -127,10 +132,15 @@ def main(argv=None) -> int:
 
     t0 = time.time()
     if args.model == "openvla":
-        from embodiq.backends.openvla.policy import OpenVLAPolicy as Policy
+        from embodiq.backends.openvla.policy import OpenVLAPolicy
+        policy = OpenVLAPolicy(str(args.checkpoint), args.suite, device_index=0)
+    elif args.model == "fastwam":
+        from embodiq.backends.fastwam.policy import FastWAMPolicy
+        policy = FastWAMPolicy(str(args.checkpoint), args.suite, repo_root=str(args.repo_root),
+                               dataset_stats=str(args.dataset_stats), device_index=0)
     else:
-        from embodiq.backends.adapter.policy import VLAAdapterPolicy as Policy
-    policy = Policy(str(args.checkpoint), args.suite, device_index=0)
+        from embodiq.backends.adapter.policy import VLAAdapterPolicy
+        policy = VLAAdapterPolicy(str(args.checkpoint), args.suite, device_index=0)
     policy.load()
     try:
         roots = policy.quantization_roots()
@@ -183,7 +193,8 @@ def main(argv=None) -> int:
             for n in g.linears[1:]:
                 if not torch.allclose(stats[n]["mean_abs"], mean_abs, rtol=1e-3, atol=1e-6):
                     raise ValueError(f"group {g.inspect}: {n} does not share its input")
-            best = search_group_scale(inspect[g.inspect], [linears[n] for n in g.linears], calls[g.inspect],
+            members = [linears[n] for n in g.linears]
+            best = search_group_scale(inspect_module(g, inspect[g.inspect], members), members, calls[g.inspect],
                                       mean_abs)
             for n in g.linears:
                 scales[n] = best["scale"]
