@@ -178,7 +178,8 @@ class QuantReport:
         # lm_head stay bf16. Quoting either one alone misstates the result --
         # and for VLA-Adapter, where the LLM is only 0.5 B of 1.2 B, the gap is
         # far wider.
-        inscope = [r for r in self.layers if r.decision != "bf16"]
+        # layers kept in bf16 on purpose (keep_bf16) are part of the quantized range and cost bf16
+        inscope = [r for r in self.layers if r.decision != "bf16" or r.skip_reason == SkipReason.KEPT_SENSITIVE]
         in_fp = sum(r.bytes_fp for r in inscope)
         in_q = sum(r.bytes_q for r in inscope)
         # Per-scope breakdown so "which part did we actually shrink" is visible.

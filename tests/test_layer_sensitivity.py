@@ -52,3 +52,16 @@ def test_walker_keeps_named_layers_and_rejects_unknown_names():
     with pytest.raises(ValueError, match='not quantizable'):
         plan_quantization({'model': model}, 'openvla', QuantSpec(keep_bf16=('language_model.typo',)),
                           enabled_scopes={'llm'})
+
+
+def test_kept_layers_count_against_in_scope_compression():
+    torch = pytest.importorskip('torch')
+    from embodiq.quant.walker import plan_quantization
+    model = torch.nn.Module()
+    model.language_model = torch.nn.Module()
+    model.language_model.model = torch.nn.Module()
+    model.language_model.model.layers = torch.nn.ModuleList([torch.nn.ModuleDict({'q': torch.nn.Linear(256, 256), 'k': torch.nn.Linear(256, 256)})])
+    plain = plan_quantization({'model': model}, 'openvla', QuantSpec(), enabled_scopes={'llm'}).accounting()
+    mixed = plan_quantization({'model': model}, 'openvla', QuantSpec(keep_bf16=('language_model.model.layers.0.q',)),
+                              enabled_scopes={'llm'}).accounting()
+    assert mixed['bits_per_param_in_scope'] == pytest.approx((plain['bits_per_param_in_scope'] + 16) / 2)
