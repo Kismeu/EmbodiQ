@@ -209,3 +209,17 @@ def test_publish_from_a_build_file_next_to_the_output(tmp_path):
     build.write_bytes(b'artifact')
     g.publish(build, out, {'identity': 'i', 'artifact_sha256': g.sha_file(build)})
     assert out.read_bytes() == b'artifact' and g.matches(out, 'i')
+
+
+def test_identity_covers_a_single_file_checkpoint(tmp_path):
+    import argparse
+    g = generator()
+    ckpt = tmp_path / 'model.pt'
+    ckpt.write_bytes(b'w1')
+    args = argparse.Namespace(model='fastwam', suite='libero_goal', checkpoint=ckpt, samples=128, clip_rows=1024,
+                              scopes='video_dit,action_dit', dataset_stats=None)
+    first = g.compute_identity(args, [])[0]
+    ckpt.write_bytes(b'w2')
+    assert g.compute_identity(args, [])[0] != first
+    with pytest.raises(ValueError):
+        g.compute_identity(argparse.Namespace(**{**vars(args), 'checkpoint': tmp_path / 'empty'}), [])

@@ -64,9 +64,11 @@ def publish(src: Path, out: Path, meta: dict) -> None:
 
 def compute_identity(args, manifests) -> tuple[str, str, str, str]:
     """(identity, checkpoint hash, calibration hash, producer code hash) for these arguments."""
-    ckpt_hash = hashlib.sha256(json.dumps({str(p.relative_to(args.checkpoint)): sha_file(p)
-                                           for p in sorted(args.checkpoint.rglob("*")) if p.is_file()},
-                                          sort_keys=True).encode()).hexdigest()
+    files = [args.checkpoint] if args.checkpoint.is_file() else sorted(p for p in args.checkpoint.rglob("*") if p.is_file())
+    if not files:
+        raise ValueError(f"no checkpoint files under {args.checkpoint}")
+    ckpt_hash = hashlib.sha256(json.dumps({(p.name if p == args.checkpoint else str(p.relative_to(args.checkpoint))): sha_file(p)
+                                           for p in files}, sort_keys=True).encode()).hexdigest()
     cal_hash = hashlib.sha256("".join(sha_file(p) for p in manifests).encode()).hexdigest()
     code_hash = hashlib.sha256("".join(sha_file(ROOT / f) for f in PRODUCER_FILES).encode()).hexdigest()
     identity = hashlib.sha256(json.dumps({
