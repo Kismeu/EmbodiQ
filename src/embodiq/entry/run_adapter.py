@@ -167,6 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--suite", required=True, choices=sorted(SUITE_TO_CKPT))
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--quant", default="fp16", choices=sorted(QUANT_PRESETS))
+    ap.add_argument("--keep-bf16", type=Path,
+                    help="JSON list of layer names kept in bf16 (mixed precision; see tools/layer_sensitivity.py)")
     ap.add_argument("--quant-artifact", type=Path,
                     help="AWQ/HSA artifact from 1.2/1.3 (embodiq/quant-artifact/1); "
                          "required for --quant awq|hsa, rejected otherwise")
@@ -192,6 +194,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
+    if args.keep_bf16 is not None and args.quant == "fp16":
+        ap.error("--keep-bf16 applies to quantized runs only")
     if args.quant in ARTIFACT_QUANTS and args.quant_artifact is None:
         ap.error(f"--quant {args.quant} requires --quant-artifact: the scale/residual "
                  f"search is produced by 1.2/1.3 and this entry refuses to run RTN "
@@ -243,12 +247,16 @@ def main(argv: list[str] | None = None) -> int:
         # supplementary presets carry their own.
         scope = preset.get("scopes") or MODEL_SCOPES[args.model]
         hsa = HSASpec(rho=args.hsa_rho) if preset["method"] == "hsa" else None
-        spec = QuantSpec(method=preset["method"], hsa=hsa)
+        from embodiq.quant.spec import load_keep_list
+        spec = QuantSpec(method=preset["method"], hsa=hsa,
+                         keep_bf16=load_keep_list(args.keep_bf16) if args.keep_bf16 else ())
         quant_apply = make_quant_apply(spec, scopes=set(scope),
                                        artifact=args.quant_artifact, verbose=True)
         quant_meta = {"method": spec.method, "mode": "packed", "w_bits": spec.w_bit,
                       "group_size": spec.group_size, "scope": list(scope),
                       "kernel": "tinygemm", "spec_id": spec.id, "spec_hash": spec.spec_hash}
+        if spec.keep_bf16:
+            quant_meta["keep_bf16"] = list(spec.keep_bf16)
         if hsa is not None:
             quant_meta["hsa"] = dataclasses.asdict(hsa)
 

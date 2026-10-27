@@ -402,3 +402,16 @@ def test_metadata_reaches_the_result_json(roots, tmp_path):
                 "source_checkpoint_sha256", "calibration", "scope", "artifact_sha256",
                 "w_bit", "group_size", "method_overhead_bytes"):
         assert meta.get(key), f"{key} missing from artifact metadata"
+
+
+def test_awq_artifact_binds_when_some_layers_are_kept_in_bf16(roots, tmp_path):
+    names = int4_names(plan(roots, QuantSpec(method="awq")))
+    art = QuantArtifact.load(save(tmp_path, awq_payload(roots, names)))   # covers every int4 layer
+    spec = QuantSpec(method="awq", keep_bf16=(names[0],))
+    bound = art.bind(roots, plan(roots, spec), spec, "openvla", scopes={"llm"})
+    assert set(bound.input_scales) == set(names[1:])    # the kept layer gets nothing applied
+    # but an artifact layer that is neither planned nor kept is still an error
+    spec = QuantSpec(method="awq")
+    short = QuantArtifact.load(save(tmp_path, awq_payload(roots, names[1:]), name="short.pt"))
+    with pytest.raises(ArtifactError):
+        short.bind(roots, plan(roots, spec), spec, "openvla", scopes={"llm"})

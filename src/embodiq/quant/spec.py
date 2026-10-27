@@ -26,9 +26,21 @@ class SkipReason(str, Enum):
     DEAD_WEIGHT = "module unreachable at inference"
     CONSTANT_INPUT = "input is constant at inference; error folds into bias"
     SCOPE_DISABLED = "scope not selected"
+    KEPT_SENSITIVE = "kept in bf16: selected as quantization-sensitive"
 
 
 Decision = Literal["int4", "int8", "bf16"]
+
+
+def load_keep_list(path) -> tuple[str, ...]:
+    """Layer names to keep in bf16, from a JSON list or a layer_sensitivity.py selection file."""
+    import json
+    from pathlib import Path
+    doc = json.loads(Path(path).read_text())
+    names = doc["keep_bf16"] if isinstance(doc, dict) else doc
+    if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
+        raise ValueError(f"{path}: expected a non-empty list of layer names")
+    return tuple(sorted(set(names)))
 
 
 @dataclass(frozen=True)
@@ -49,6 +61,9 @@ class QuantSpec:
     simulated: bool = False
     kernel: Literal["auto", "tinygemm", "dequant"] = "auto"
     hsa: Optional["HSASpec"] = None
+    # Mixed precision: exact layer names kept in bf16 (tools/layer_sensitivity.py picks
+    # them). Part of the spec hash, so such runs never compare as plain W4.
+    keep_bf16: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -56,13 +71,18 @@ class QuantSpec:
         base = f"{self.method}-w{self.w_bit}g{g}"
         if self.hsa is not None:
             base += f"-rho{self.hsa.rho * 100:g}"
+        if self.keep_bf16:
+            base += f"-keep{len(self.keep_bf16)}"
         if self.simulated:
             base += "-sim"
         return base
 
     @property
     def spec_hash(self) -> str:
-        payload = json.dumps(asdict(self), sort_keys=True, default=str)
+        fields = asdict(self)
+        if not fields["keep_bf16"]:
+            del fields["keep_bf16"]  # plain W4 keeps the hash it had before mixed precision existed
+        payload = json.dumps(fields, sort_keys=True, default=str)
         return hashlib.sha256(payload.encode()).hexdigest()[:8]
 
     def bits_per_param(self, group_size: int) -> float:

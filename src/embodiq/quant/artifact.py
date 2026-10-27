@@ -70,7 +70,7 @@ from typing import Mapping, Optional
 import torch
 import torch.nn as nn
 
-from embodiq.quant.spec import QuantReport, QuantSpec
+from embodiq.quant.spec import QuantReport, QuantSpec, SkipReason
 
 FORMAT = "embodiq/quant-artifact/1"
 METHODS = ("awq", "hsa")
@@ -224,7 +224,9 @@ class QuantArtifact:
         # int8-fallback layers are excluded on purpose: a per-output-channel INT8
         # module takes neither a group-wise input scale nor a group clip.
         planned = {r.name for r in report.layers if r.decision == "int4"}
-        have = set(self.layers)
+        # layers deliberately kept in bf16 (QuantSpec.keep_bf16) are simply not used
+        kept = {r.name for r in report.layers if r.skip_reason == SkipReason.KEPT_SENSITIVE}
+        have = set(self.layers) - kept
         if have != planned:
             extra, absent = sorted(have - planned), sorted(planned - have)
             raise ArtifactError(
@@ -240,7 +242,7 @@ class QuantArtifact:
         n_residual_units = 0
         records = {r.name: r for r in report.layers}
 
-        for name in sorted(self.layers):
+        for name in sorted(have):
             row = self.layers[name]
             if not isinstance(row, dict):
                 raise ArtifactError(f"{self.path}: layer {name} is not a dict")

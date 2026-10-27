@@ -208,7 +208,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
-                task_rows: list[dict], fastwam_mode: str, *, job=None,
+                task_rows: list[dict], fastwam_mode: str, *, job=None, keep_bf16=(),
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -245,7 +245,7 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
         from embodiq.quant.api import make_quant_apply
         from embodiq.quant.spec import HSASpec, QuantSpec
 
-        spec = QuantSpec(method=quant, hsa=HSASpec() if quant == "hsa" else None)
+        spec = QuantSpec(method=quant, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep_bf16)
         scope = MODEL_SCOPES[model]
         quant_apply = make_quant_apply(spec, scopes=set(scope), artifact=artifact,
                                        verbose=False)
@@ -379,6 +379,7 @@ def main() -> int:
     ap.add_argument("--model", choices=base.REPO.keys())
     ap.add_argument("--quant", default="fp16", choices=("fp16", "rtn", "awq", "hsa"))
     ap.add_argument("--quant-artifact", type=Path)
+    ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--fastwam-mode", default="first_frame",
                     choices=("first_frame", "idm"))
     ap.add_argument("--gpu", type=int, default=0)
@@ -402,9 +403,13 @@ def main() -> int:
         ap.error(f"--quant {args.quant} requires --quant-artifact (or a --job-plan naming one per suite)")
     if args.quant not in ("awq", "hsa") and args.quant_artifact is not None:
         ap.error(f"--quant {args.quant} takes no artifact")
+    if args.keep_bf16 is not None and args.quant == "fp16":
+        ap.error("--keep-bf16 applies to quantized runs only")
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
 
+    from embodiq.quant.spec import load_keep_list
+    keep_bf16 = load_keep_list(args.keep_bf16) if args.keep_bf16 else ()
     inputs = load_inputs(args.inputs)
     suites = [s for s in (args.suites.split(",") if args.suites else base.SUITES) if s]
     unknown = [s for s in suites if s not in base.SUITES]
@@ -472,6 +477,7 @@ def main() -> int:
                 args.model, suite, args.quant,
                 Path(jobs[suite]['artifact']) if args.quant in ('awq', 'hsa') and jobs else args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
+                keep_bf16=keep_bf16,
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))
             doc["suites"][suite] = report
