@@ -1,7 +1,8 @@
 """AWQ reference port: grouping for VLA-Adapter, shared group scales, clip rule."""
 import torch
 
-from embodiq.quant.awq_official import Group, clip_allowed, search_group_scale, vla_adapter_groups
+from embodiq.quant.awq_official import (CallCapture, Group, clip_allowed, openvla_groups, search_group_scale,
+                                        vla_adapter_groups)
 
 
 def _names():
@@ -90,3 +91,25 @@ def test_silent_channels_are_not_shrunk_below_the_floor():
     s = best["scale"]
     assert best["ratio"] > 0
     assert float(s.min() / s.max()) >= 0.01 ** best["ratio"] - 1e-6
+
+
+def test_openvla_groups_follow_the_reference_llama_mapping():
+    names = [f"language_model.model.layers.{i}.{m}" for i in range(32)
+             for m in ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+                       "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")]
+    groups, unscaled = openvla_groups(names)
+    L = "language_model.model.layers.3"
+    by = {(g.inspect, g.linears) for g in groups}
+    assert (f"{L}.self_attn.o_proj", (f"{L}.self_attn.o_proj",)) in by    # MHA: o is scaled (by v)
+    assert (f"{L}.self_attn", (f"{L}.self_attn.q_proj", f"{L}.self_attn.k_proj", f"{L}.self_attn.v_proj")) in by
+    assert unscaled == [] and len(groups) == 32 * 4 and sum(len(g.linears) for g in groups) == 224
+
+
+def test_capture_can_be_switched_off_for_decode_calls():
+    lin = torch.nn.Linear(4, 4)
+    with CallCapture({"lin": lin}) as cap:
+        lin(torch.randn(1, 5, 4))      # prefill: kept
+        cap.enabled = False
+        lin(torch.randn(1, 1, 4))      # one cached decode step: not replayed
+        cap.enabled = True
+    assert [a[0].shape[1] for a, _ in cap.calls["lin"]] == [5]

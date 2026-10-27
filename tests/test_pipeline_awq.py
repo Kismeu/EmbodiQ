@@ -27,11 +27,12 @@ def adapter_config(tmp_path, methods=('fp16', 'awq')):
 
 
 def test_provided_artifact_is_required_for_models_without_a_generator():
-    with pytest.raises(ValueError, match='OpenVLA 的 AWQ 需要事先生成的量化参数文件'):
-        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['openvla'], methods=['awq'],
+    with pytest.raises(ValueError, match='FastWAM 的 AWQ 需要事先生成的量化参数文件'):
+        p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['fastwam'], methods=['awq'],
                          suites=['libero_spatial'])
-    assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=['vla_adapter'],
-                            methods=['awq'], suites=['libero_goal'])
+    for model in ('vla_adapter', 'openvla'):
+        assert p.prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json', models=[model],
+                                methods=['awq'], suites=['libero_goal'])
 
 
 def test_generated_artifact_gets_a_quantize_stage_before_its_rollout(tmp_path):

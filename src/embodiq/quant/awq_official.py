@@ -34,6 +34,13 @@ carries the same ``input_scale`` and QuantLinear multiplies its input by ``1/s``
 run time. For a shared ``s`` that is the same function up to bf16 rounding; it costs
 one elementwise multiply per linear and keeps the artifact format unchanged.
 
+OpenVLA (LLaMA-2 7B language model, ``llm`` scope only) uses the reference's LLaMA
+groups as they are: q/k/v (self_attn), o_proj scaled by v_proj (multi-head attention:
+v and o have the same shape, unlike Qwen2's GQA), gate/up (mlp), down_proj.
+OpenVLA decodes its 7 action tokens one at a time; calibration replays only the
+prefill call of each step (``CallCapture.enabled`` is switched off for cached
+single-token decode calls), as the reference calibrates on whole sequences.
+
 Groups for VLA-Adapter (one ``Group`` per shared input):
 
 =====================  ==============================  ==========================
@@ -84,22 +91,8 @@ def clip_allowed(name: str) -> bool:
 
 def vla_adapter_groups(layer_names) -> tuple[list[Group], list[str]]:
     """Groups for the int4 layers present; returns (groups, int4 layers left unscaled)."""
-    names = set(layer_names)
-    groups: list[Group] = []
-
-    def add(inspect, *linears):
-        present = tuple(n for n in linears if n in names)
-        if present:
-            groups.append(Group(inspect, present))
-
-    def blocks(prefix):
-        ids = sorted({int(n[len(prefix):].split(".", 1)[0]) for n in names if n.startswith(prefix)})
-        return [f"{prefix}{i}" for i in ids]
-
-    for p in blocks("model.language_model.model.layers."):
-        add(f"{p}.self_attn", f"{p}.self_attn.q_proj", f"{p}.self_attn.k_proj", f"{p}.self_attn.v_proj")
-        add(f"{p}.mlp", f"{p}.mlp.gate_proj", f"{p}.mlp.up_proj")
-        add(f"{p}.mlp.down_proj", f"{p}.mlp.down_proj")
+    add, blocks, done = _group_builder(layer_names)
+    _llm_groups(add, blocks, scale_o=False)  # Qwen2 GQA: v (896->128) cannot carry o_proj's scale
     for vit in ("model.vision_backbone.featurizer.blocks.", "model.vision_backbone.fused_featurizer.blocks."):
         for p in blocks(vit):
             add(f"{p}.attn", f"{p}.attn.qkv")
@@ -114,11 +107,50 @@ def vla_adapter_groups(layer_names) -> tuple[list[Group], list[str]]:
         add(p, f"{p}.k_task", f"{p}.v_task")
         add(f"{p}.o_proj", f"{p}.o_proj")
         add(f"{p}.ffn", f"{p}.ffn.1")
-    covered = {n for g in groups for n in g.linears}
-    return groups, sorted(names - covered)
+    return done()
+
+
+def _llm_groups(add, blocks, *, scale_o, prefix="model.language_model.model.layers."):
+    for p in blocks(prefix):
+        add(f"{p}.self_attn", f"{p}.self_attn.q_proj", f"{p}.self_attn.k_proj", f"{p}.self_attn.v_proj")
+        if scale_o:
+            add(f"{p}.self_attn.o_proj", f"{p}.self_attn.o_proj")
+        add(f"{p}.mlp", f"{p}.mlp.gate_proj", f"{p}.mlp.up_proj")
+        add(f"{p}.mlp.down_proj", f"{p}.mlp.down_proj")
+
+
+def _group_builder(layer_names):
+    names = set(layer_names)
+    groups: list[Group] = []
+
+    def add(inspect, *linears):
+        present = tuple(n for n in linears if n in names)
+        if present:
+            groups.append(Group(inspect, present))
+
+    def blocks(prefix):
+        ids = sorted({int(n[len(prefix):].split(".", 1)[0]) for n in names if n.startswith(prefix)})
+        return [f"{prefix}{i}" for i in ids]
+
+    def done():
+        covered = {n for g in groups for n in g.linears}
+        return groups, sorted(names - covered)
+    return add, blocks, done
+
+
+def openvla_groups(layer_names) -> tuple[list[Group], list[str]]:
+    """Groups for OpenVLA's int4 layers (LLaMA); returns (groups, int4 layers left unscaled)."""
+    add, blocks, done = _group_builder(layer_names)
+    # one quantization root: layer names carry no root prefix (walker.plan_quantization)
+    _llm_groups(add, blocks, scale_o=True, prefix="language_model.model.layers.")
+    return done()
 
 
 def resolve(roots, full_name):
+    """The module a layer name refers to; names carry the root's name only when there are several roots."""
+    if len(roots) == 1:
+        (only,) = roots.values()
+        return only.get_submodule(full_name)
     root, _, local = full_name.partition(".")
     return roots[root].get_submodule(local) if local else roots[root]
 
@@ -128,10 +160,13 @@ class CallCapture:
 
     def __init__(self, modules: dict):
         self.modules, self.calls, self.handles = modules, {n: [] for n in modules}, []
+        self.enabled = True  # switched off by the caller for calls that must not be replayed
 
     def __enter__(self):
         for name, module in self.modules.items():
             def hook(mod, args, kwargs, name=name):
+                if not self.enabled:
+                    return
                 kw = dict(kwargs)
                 if kw.get("past_key_value") is not None:
                     cache = kw["past_key_value"]
@@ -192,3 +227,6 @@ def search_group_scale(inspect, linears, calls, mean_abs, *, group_size=128, n_g
 
 def clip_for(layer, samples, scale, group_size=128):
     return search_clip(layer.weight, samples, scale, group_size=group_size)["clip_max"]
+
+
+GROUPS = {"vla_adapter": vla_adapter_groups, "openvla": openvla_groups}

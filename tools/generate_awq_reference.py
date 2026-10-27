@@ -1,4 +1,4 @@
-"""AWQ artifact for VLA-Adapter following the reference algorithm (see embodiq.quant.awq_official).
+"""AWQ artifact for VLA-Adapter or OpenVLA following the reference algorithm (see embodiq.quant.awq_official).
 
     python tools/generate_awq_reference.py --suite libero_goal \
         --checkpoint /data/jyc/data/VLA-Adapter/LIBERO-Goal-Pro --repo-root <VLA-Adapter> \
@@ -78,17 +78,19 @@ def compute_identity(args, manifests) -> tuple[str, str, str, str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter",))
+    ap.add_argument("--model", default="vla_adapter", choices=("vla_adapter", "openvla"))
     ap.add_argument("--suite", required=True)
     ap.add_argument("--checkpoint", type=Path, required=True)
     ap.add_argument("--repo-root", type=Path, required=True)
     ap.add_argument("--observations", type=Path, default=ROOT / "calib/observations_training_v1")
     ap.add_argument("--samples", type=int, default=128)
     ap.add_argument("--clip-rows", type=int, default=1024, help="input rows per layer for clipping (>= 512)")
-    ap.add_argument("--scopes", default="llm,vision_dino,vision_siglip,projector,action_head")
+    ap.add_argument("--scopes", default=None, help="default: the model's formal scope")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--cache", type=Path, help="reuse/store artifacts by identity under this directory")
     args = ap.parse_args(argv)
+    if args.scopes is None:
+        args.scopes = {"vla_adapter": "llm,vision_dino,vision_siglip,projector,action_head", "openvla": "llm"}[args.model]
     if args.clip_rows < 512:
         ap.error("--clip-rows must be >= 512 (reference n_sample_token)")
     manifests = [args.observations / args.suite / f"task{t}" / "manifest.json" for t in range(10)]
@@ -108,11 +110,10 @@ def main(argv=None) -> int:
     import torch
     from embodiq.backends.compat import tf_cpu_guard
     tf_cpu_guard.apply()
-    from embodiq.backends.adapter.policy import VLAAdapterPolicy
     from embodiq.core.rollout import build_observation
     from embodiq.quant.artifact import FORMAT, tensor_sha256
-    from embodiq.quant.awq_official import (IMPLEMENTATION, CallCapture, clip_allowed, clip_for, resolve,
-                                            search_group_scale, vla_adapter_groups)
+    from embodiq.quant.awq_official import (GROUPS, IMPLEMENTATION, CallCapture, clip_allowed, clip_for, resolve,
+                                            search_group_scale)
     from embodiq.quant.calibration import ActivationCollector
     from embodiq.quant.spec import QuantSpec
     from embodiq.quant.walker import plan_quantization
@@ -125,7 +126,11 @@ def main(argv=None) -> int:
     rows = [rows[i] for i in pick]
 
     t0 = time.time()
-    policy = VLAAdapterPolicy(str(args.checkpoint), args.suite, device_index=0)
+    if args.model == "openvla":
+        from embodiq.backends.openvla.policy import OpenVLAPolicy as Policy
+    else:
+        from embodiq.backends.adapter.policy import VLAAdapterPolicy as Policy
+    policy = Policy(str(args.checkpoint), args.suite, device_index=0)
     policy.load()
     try:
         roots = policy.quantization_roots()
@@ -133,7 +138,7 @@ def main(argv=None) -> int:
         scopes = {x.strip() for x in args.scopes.split(",") if x.strip()}
         report = plan_quantization(roots, args.model, spec, enabled_scopes=scopes)
         int4 = [r.name for r in report.layers if r.decision == "int4"]
-        groups, unscaled = vla_adapter_groups(int4)
+        groups, unscaled = GROUPS[args.model](int4)
         linears = {n: resolve(roots, n) for n in int4}
         inspect = {g.inspect: resolve(roots, g.inspect) for g in groups}
         print(f"{len(int4)} int4 layers, {len(groups)} groups, unscaled {len(unscaled)}; "
@@ -141,6 +146,16 @@ def main(argv=None) -> int:
         rows_per_call = max(8, -(-args.clip_rows // len(rows)))
         with CallCapture(inspect) as cap, ActivationCollector(linears, max_rows=args.clip_rows,
                                                                rows_per_call=rows_per_call, seed=42) as col:
+            prefill_only = None
+            if args.model == "openvla":
+                # decoding the action tokens one at a time: replay only the prefill call of each step
+                def gate(module, a, kw):
+                    x = kw.get("inputs_embeds") if kw.get("inputs_embeds") is not None else kw.get("input_ids")
+                    if x is None and a:
+                        x = a[0]
+                    cap.enabled = x is not None and x.shape[1] > 1
+                prefill_only = resolve(roots, "language_model.model").register_forward_pre_hook(
+                    gate, with_kwargs=True)
             for i, (mp, m, o) in enumerate(rows, 1):
                 fp = mp.parent / o["file"]
                 if sha_file(fp) != o["sha256"]:
@@ -151,6 +166,8 @@ def main(argv=None) -> int:
                     policy.act(build_observation(raw, o["frame_id"], m["instruction"]))
                 if i % 32 == 0:
                     print(f"  captured {i}/{len(rows)}", flush=True)
+            if prefill_only is not None:
+                prefill_only.remove()
         stats = col.export(allow_missing=True)
         calls = cap.calls
         print(f"captured in {time.time() - t0:.0f}s", flush=True)
