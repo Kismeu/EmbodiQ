@@ -145,3 +145,11 @@ def test_select_progress_is_read_from_the_tool_log(tmp_path, text, expected):
     log.write_text(text)
     out = stage_progress({'stage': 'select', 'log': str(log), 'started': 100}, None, now=105)
     assert {k: out[k] for k in expected} == expected
+
+
+def test_cli_accepts_every_registered_method():
+    from embodiq.config import METHODS
+    from embodiq.ctl.cli import _parser
+    for command in (['launch', 'x.json', '--methods'], ['rescue', 'run', '--model', 'vla_adapter', '--suite', 'libero_goal', '--method']):
+        for method in sorted(METHODS - ({'fp16'} if command[0] == 'rescue' else set())):
+            _parser().parse_args(command + [method])
