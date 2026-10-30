@@ -26,7 +26,7 @@
 <label for="run-name">评测名称 <span class="muted">可选</span></label><input id="run-name" type="text" maxlength="60" placeholder="例如：VLA-Adapter 量化对比（任务目标）" autocomplete="off">
 <p class="hint">用于在列表中识别这次评测，之后可在“任务管理”中修改。不填写时按时间与模型自动命名。</p>
 <fieldset><legend>选择模型</legend><div id="models" class="choices model-choices"></div></fieldset>
-<fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化（RTN、AWQ）用于比较压缩后的任务表现与资源占用。</p></fieldset>
+<fieldset><legend>量化方法</legend><div id="methods" class="choices"></div><p class="hint">原始精度作为对照；四位量化（RTN、AWQ）用于比较压缩后的任务表现与资源占用。“四位量化＋敏感层”在 RTN 基础上把对量化最敏感、约 2% 参数的层保留为原精度，评测前自动选层。</p></fieldset>
 <fieldset><legend>任务集合 <span class="muted">LIBERO</span></legend><div id="suites" class="choices suite-choices"></div></fieldset>
 <p class="hint">每个任务集合包含 10 项任务，每项运行 50 回合；每个“模型 × 方法 × 任务集合”组合共 500 回合。</p>
 <details class="technical" id="weight-details"><summary>权重来源 <span>可使用自己上传的权重</span></summary><p class="hint">默认使用服务器已配置的权重。上传完整权重后，可按模型和任务集合替换；模型推理环境仍沿用现有配置。<a href="#assets">上传模型与文件</a></p><div id="weight-sources"></div><p id="weight-source-status" class="hint"></p></details>

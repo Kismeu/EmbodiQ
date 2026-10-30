@@ -130,6 +130,8 @@ def preflight_job(job: dict) -> list[str]:
         reasons.append("checkpoint_unresolved")
     elif not checkpoint.exists():
         reasons.append(f"checkpoint_missing:{checkpoint}")
+    if job.get("keep_generate") and not job.get("keep_file"):
+        reasons.append(f"{job['quant']}_keep_list_selected_by_pipeline_only")
     if job.get("artifact_generate") and not job.get("artifact"):
         # the managed pipeline plans the generated artifact's path; other runners cannot make it
         reasons.append(f"{job['quant']}_artifact_generated_by_pipeline_only")
@@ -183,6 +185,10 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
         cmd += ["--save-videos"]
     if job.get("record", "off") != "off":
         cmd += ["--record", job["record"]]
+    if job["quant"] == "rtn_mixed":
+        if not job.get("keep_file"):
+            raise ValueError("rtn_mixed requires the keep list of a select stage")
+        cmd += ["--keep-bf16", str(job["keep_file"])]
     if job["quant"] in {"awq", "hsa"}:
         artifact = _resolve_artifact(job)
         if artifact is None or not artifact.is_file():

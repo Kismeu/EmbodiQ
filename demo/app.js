@@ -1,12 +1,12 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const modelNames = {openvla:'OpenVLA', vla_adapter:'VLA-Adapter', fastwam:'FastWAM'};
-const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', awq:'四位量化（AWQ）', hsa:'HSA · 待接入'};
+const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', rtn_mixed:'四位量化＋敏感层（RTN）',awq:'四位量化（AWQ）', hsa:'HSA · 待接入'};
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
 const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],episodes:['回合回看','播放失败回合，逐步对照量化模型与原始精度的动作。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
-let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
+let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', reportMethod='rtn', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
 let lastPreview=null,gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
 let uploadCaps=null,assetRows=[],assetFiles=[],assetBusy=false,assetPaused=false,assetRequest=null,assetsRefreshing=false;
@@ -324,6 +324,7 @@ async function preview(){
     lastPreview=data;
     $('estimate').replaceChildren(node('span',`共 ${data.episodes.toLocaleString('en-US')} 回合，${data.total_stages} 个执行阶段`),
       node('small',`粗略预计 ${duration(data.estimated_seconds)}（按以往每回合耗时估算，实际取决于显卡与负载）`,'block'));
+    if(data.select_stages)$('estimate').append(node('small',`含 ${data.select_stages} 个敏感层选择阶段，VLA-Adapter 每个约 35 分钟，FastWAM 更久；相同权重与数据此前算过时直接复用。`,'block'));
     if(data.quantize_stages)$('estimate').append(node('small',`含 ${data.quantize_stages} 个 AWQ 量化参数生成阶段，每个约 15 分钟；相同权重与校准数据此前生成过时直接复用。`,'block'));
     if(data.large)$('estimate').append(node('small','规模较大，提交前会再次确认。','block warn-text'));
     $('submit').disabled=submitting;
@@ -332,7 +333,7 @@ async function preview(){
 function stageName(job){
   const [kind,model,method,suite]=job.job_id.split('.');
   if(kind==='report')return {title:'生成评测报告',context:'汇总成功率、响应时间和显存'};
-  return {title:kind==='rollout'?'机器人任务评测':kind==='resource'?'速度与显存测量':kind==='quantize'?'生成 AWQ 量化参数':'执行阶段',context:[modelNames[model]||model,methodNames[method]||method,suiteNames[suite]].filter(Boolean).join(' · ')};
+  return {title:kind==='rollout'?'机器人任务评测':kind==='resource'?'速度与显存测量':kind==='quantize'?'生成 AWQ 量化参数':kind==='select'?'选择保留原精度的敏感层':'执行阶段',context:[modelNames[model]||model,methodNames[method]||method,suiteNames[suite]].filter(Boolean).join(' · ')};
 }
 function stageLabel(job){const name=stageName(job);return `${name.title} · ${name.context}`;}
 function dateLabel(run){
@@ -343,7 +344,7 @@ function runLabel(run){return run.name?`${run.name} · ${dateLabel(run)} · ${ru
 function setOptions(id,options,value){
   const signature=JSON.stringify(options);if($(id).dataset.options!==signature){$(id).replaceChildren(...options.map(([text,v])=>new Option(text,v)));$(id).dataset.options=signature;}$(id).value=value;
 }
-function clearReport(){reportMode='performance';++reportRevision;reportData=null;reportSuite='all';$('report').replaceChildren(node('p','选择已完成的实验，点击“读取结果”查看。','empty'));}
+function clearReport(){reportMode='performance';++reportRevision;reportData=null;reportSuite='all';reportMethod='rtn';$('report').replaceChildren(node('p','选择已完成的实验，点击“读取结果”查看。','empty'));}
 function selectRun(id){
   if(id!==current){current=id;clearReport();$('log-stage').value='';if($('recording-details').open)recordingUsage();}
   const run=allRuns.find(x=>x.run_id===id);if(run)renderStatus(run);renderRunList();
@@ -356,6 +357,11 @@ function duration(seconds){if(!finite(seconds))return '';const s=Math.max(0,Math
 function stageProgressText(job){
   const p=job.progress;if(!p)return '';
   const spent=p.elapsed_s!=null?`已用 ${duration(p.elapsed_s)}`:'';
+  if(job.job_id.startsWith('select.')){
+    if(p.state==='reused')return '相同权重与数据的选层结果此前已算出，直接复用';
+    if(p.state==='selecting')return `逐组评估量化敏感度：${p.done} / ${p.total} 组${spent?` · ${spent}`:''}`;
+    return `正在加载模型（${spent||'刚开始'}）`;
+  }
   if(job.job_id.startsWith('quantize.')){
     if(p.state==='reused')return '内容相同的量化参数此前已生成，直接复用';
     if(p.state==='calibrating')return `采集校准激活：${p.done} / ${p.total} 帧${spent?` · ${spent}`:''}`;
@@ -534,7 +540,10 @@ for(const [id,action,extra] of [['cancel','cancel'],['resume','resume',{}],['res
 const finite=value=>typeof value==='number'&&Number.isFinite(value);
 function metric(value,digits=2){return finite(value)?value.toFixed(digits):'—';}
 function percent(value,digits=2){return finite(value)?metric(value*100,digits)+'%':'—';}
-const methodShort={fp16:'原始精度',rtn:'RTN'};
+const methodShort={fp16:'原始精度',rtn:'RTN',rtn_mixed:'RTN+敏感层',awq:'AWQ',hsa:'HSA'};
+// The quantized method the charts compare with original precision (switch on the results page).
+const QUANT_ORDER=['rtn','rtn_mixed','awq','hsa'];
+const qShort=()=>methodShort[reportMethod]||reportMethod;
 // Signed change with an arrow; colour follows whether the direction is an improvement.
 function deltaNode(value,unit,higherIsBetter,digits=1){
   if(!finite(value))return node('span','—','delta flat');
@@ -571,12 +580,12 @@ function successDomain(cells){
   const values=cells.map(c=>c.success_rate).filter(finite);
   return [Math.max(0,Math.floor((Math.min(...values,1)*100-2)/10)*10),100];
 }
-// Dumbbell: hollow gray = original precision, filled blue = RTN; the connector is the change.
+// Dumbbell: hollow gray = original precision, filled blue = the compared quantized method; the connector is the change.
 function successChart(title,subtitle,rows,domain,width=520){
   const section=node('section',undefined,'trend-card'),heading=node('h3',title);heading.append(node('small',subtitle));section.append(heading);
   const left=86,right=84,top=26,rowH=42,height=top+rows.length*rowH+6,[lo,hi]=domain;
   const x=v=>left+(Math.max(lo,Math.min(hi,v*100))-lo)/(hi-lo)*(width-left-right);
-  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':`${title} 成功率：原始精度与 RTN 对比`,class:'trend-svg'});
+  const svg=svgNode('svg',{viewBox:`0 0 ${width} ${height}`,role:'group','aria-label':`${title} 成功率：原始精度与 ${qShort()} 对比`,class:'trend-svg'});
   const step=[10,20,30,50].find(t=>(width-left-right)*t/(hi-lo)>=44)||50;
   for(let t=lo;t<=hi;t+=step){const px=left+(t-lo)/(hi-lo)*(width-left-right);
     svg.append(svgNode('line',{x1:px,y1:top-6,x2:px,y2:height-4,class:t===lo?'viz-axis':'viz-grid'}),svgNode('text',{x:px,y:12,'text-anchor':'middle',class:'viz-tick'},`${t}%`));}
@@ -585,8 +594,8 @@ function successChart(title,subtitle,rows,domain,width=520){
     const delta=finite(base)&&finite(quant)?(quant-base)*100:null;
     const lines=[`${title} · ${row.label}`];
     if(row.base)lines.push(`原始精度  ${percent(base,1)}（${row.base.n_success??'?'}/${row.base.n_episodes} 回合）`);
-    if(row.quant)lines.push(`RTN  ${percent(quant,1)}（${row.quant.n_success??'?'}/${row.quant.n_episodes} 回合）`);
-    if(finite(delta))lines.push(`成功率差值  ${delta>=0?'+':'−'}${Math.abs(delta).toFixed(2)}%（RTN − 原始精度）`);
+    if(row.quant)lines.push(`${qShort()}  ${percent(quant,1)}（${row.quant.n_success??'?'}/${row.quant.n_episodes} 回合）`);
+    if(finite(delta))lines.push(`成功率差值  ${delta>=0?'+':'−'}${Math.abs(delta).toFixed(2)}%（${qShort()} − 原始精度）`);
     const hit=svgNode('rect',{x:0,y:cy-rowH/2+2,width,height:rowH-4,rx:6,class:'viz-hit',tabindex:0,role:'img','aria-label':lines.join('；')});hit.dataset.tip=lines.join('\n');
     g.append(hit,svgNode('text',{x:4,y:cy+4.5,class:'viz-row-label'},row.label));
     if(finite(base)&&finite(quant))g.append(svgNode('line',{x1:x(base),y1:cy,x2:x(quant),y2:cy,class:'viz-link'}));
@@ -609,21 +618,21 @@ function successCharts(cells,suite,width=chartWidth()){
   if(suite==='all'){
     for(const model of Object.keys(modelNames)){
       const suites=suiteOrder.filter(s=>cells.some(c=>c.model===model&&c.suite===s));if(!suites.length)continue;
-      wrap.append(successChart(modelNames[model],`${suites.length} 个任务集合`,suites.map(s=>({label:suiteNames[s]||s,base:find(model,'fp16',s),quant:find(model,'rtn',s)})),domain,width));
+      wrap.append(successChart(modelNames[model],`${suites.length} 个任务集合`,suites.map(s=>({label:suiteNames[s]||s,base:find(model,'fp16',s),quant:find(model,reportMethod,s)})),domain,width));
     }
   }else{
     const models=Object.keys(modelNames).filter(m=>cells.some(c=>c.model===m));
-    wrap.append(successChart(suiteNames[suite]||suite,suiteDescriptions[suite]||'',models.map(m=>({label:modelNames[m],base:find(m,'fp16',suite),quant:find(m,'rtn',suite)})),domain,width));
+    wrap.append(successChart(suiteNames[suite]||suite,suiteDescriptions[suite]||'',models.map(m=>({label:modelNames[m],base:find(m,'fp16',suite),quant:find(m,reportMethod,suite)})),domain,width));
   }
   return wrap;
 }
-// Headline tiles: per model, what RTN costs or saves relative to original precision.
+// Headline tiles: per model, what the compared method costs or saves relative to original precision.
 function modelTiles(rows,successKey){
   const wrap=node('div',undefined,'result-overview');
   for(const model of Object.keys(modelNames)){
-    const base=rows.find(r=>r.model===model&&r.method==='fp16'),quant=rows.find(r=>r.model===model&&r.method==='rtn');if(!base&&!quant)continue;
+    const base=rows.find(r=>r.model===model&&r.method==='fp16'),quant=rows.find(r=>r.model===model&&r.method===reportMethod);if(!base&&!quant)continue;
     const main=quant||base,tile=node('section',undefined,'model-tile'),title=node('h3',modelNames[model]||model);
-    title.append(node('small',quant&&base?'RTN 相对原始精度':methodShort[main.method]));tile.append(title);
+    title.append(node('small',quant&&base?`${qShort()} 相对原始精度`:methodShort[main.method]));tile.append(title);
     const metrics=node('div',undefined,'tile-metrics');
     for(const [label,key,fmt,unit,higher,kind] of [['成功率',successKey,v=>metric(v*100,2),'%',true,'difference'],['峰值显存','steady_nvml_gib',v=>metric(v,1),'GiB',false,'relative'],['单次推理耗时','query_ms',v=>metric(v,0),'ms',false,'relative']]){
       const cell=node('div'),value=node('strong',fmt(main[key]));if(finite(main[key]))value.append(node('small',unit));cell.append(node('span',label),value);
@@ -640,7 +649,7 @@ function pairedBars(title,description,rows,key,format,unit){
   const section=node('section',undefined,'chart');section.append(node('h3',title),node('p',description,'hint'));
   const max=Math.max(...rows.map(r=>r[key]).filter(finite),1e-9);
   for(const model of Object.keys(modelNames)){
-    const pair=['fp16','rtn'].map(m=>rows.find(r=>r.model===model&&r.method===m));if(!pair.some(Boolean))continue;
+    const pair=['fp16',reportMethod].map(m=>rows.find(r=>r.model===model&&r.method===m));if(!pair.some(Boolean))continue;
     const group=node('div',undefined,'bar-group'),head=node('div',undefined,'bar-group-head');head.append(node('span',modelNames[model]||model));
     if(pair[0]&&pair[1])head.append(deltaNode(relative(pair[1][key],pair[0][key]),'%',false,0));group.append(head);
     pair.forEach((row,i)=>{if(!row)return;const value=row[key],line=node('div',undefined,'bar-line'),track=node('div',undefined,'bar-track'),bar=node('i',undefined,`bar ${i?'quant':'base'}`);
@@ -665,9 +674,9 @@ function comparisonConclusions(rows,successKey){
   section.append(node('h3','本次对比结论'),node('p','相对原始精度，按当前所选任务集合计算。','hint'));
   const list=node('ul');
   for(const model of Object.keys(modelNames)){
-    const base=rows.find(r=>r.model===model&&r.method==='fp16'),quant=rows.find(r=>r.model===model&&r.method==='rtn');if(!base&&!quant)continue;
+    const base=rows.find(r=>r.model===model&&r.method==='fp16'),quant=rows.find(r=>r.model===model&&r.method===reportMethod);if(!base&&!quant)continue;
     const item=node('li'),parts=[];item.append(node('strong',modelNames[model]));
-    if(!base||!quant)parts.push(`当前仅有${base?'原始精度':'RTN'}结果，缺少配对结果，暂不能计算变化`);
+    if(!base||!quant)parts.push(`当前仅有${base?'原始精度':qShort()}结果，缺少配对结果，暂不能计算变化`);
     else{
       if(finite(base[successKey])&&finite(quant[successKey])){
         const delta=100*(quant[successKey]-base[successKey]);
@@ -686,7 +695,7 @@ function comparisonConclusions(rows,successKey){
 function tradeoffFigure(rows,successKey,key,width=chartWidth()){
   const info=tradeoffMetrics[key],section=node('section',undefined,'tradeoff-card');
   section.append(node('h3',`成功率与${info.label}`));
-  section.append(node('p','左上方表示成功率更高、资源占用更低；箭头由原始精度指向 RTN。','hint'));
+  section.append(node('p',`左上方表示成功率更高、资源占用更低；箭头由原始精度指向 ${qShort()}。`,'hint'));
   const valid=rows.filter(r=>finite(r[key])&&r[key]>=0&&finite(r[successKey])&&r[successKey]>=0&&r[successKey]<=1);
   if(!valid.length){section.append(node('p','当前选择没有同时包含成功率与资源指标的结果。','empty'));return section;}
   const height=380,left=50,right=28,top=64,bottom=60,plotWidth=width-left-right,plotHeight=height-top-bottom;
@@ -705,7 +714,7 @@ function tradeoffFigure(rows,successKey,key,width=chartWidth()){
   svg.append(svgNode('text',{x:left+plotWidth/2,y:height-9,'text-anchor':'middle',class:'viz-row-label'},info.axis));
   const occupied=[];
   for(const model of Object.keys(modelNames)){
-    const pair=['fp16','rtn'].map(method=>valid.find(r=>r.model===model&&r.method===method)),[base,quant]=pair;
+    const pair=['fp16',reportMethod].map(method=>valid.find(r=>r.model===model&&r.method===method)),[base,quant]=pair;
     if(!base&&!quant)continue;
     if(base&&quant){
       const dx=x(quant[key])-x(base[key]),dy=y(quant[successKey])-y(base[successKey]),length=Math.hypot(dx,dy);
@@ -739,7 +748,7 @@ function tradeoffPanel(rows,successKey){
 }
 function legend(rows){
   const el=node('div',undefined,'chart-legend');
-  for(const [method,cls,label] of [['fp16','base','原始精度（BF16）'],['rtn','quant','RTN 四位量化']])if(rows.some(r=>r.method===method)){const item=node('span');item.append(node('i',undefined,`key ${cls}`),document.createTextNode(label));el.append(item);}
+  for(const [method,cls,label] of [['fp16','base','原始精度（BF16）'],[reportMethod,'quant',methodNames[reportMethod]||reportMethod]])if(rows.some(r=>r.method===method)){const item=node('span');item.append(node('i',undefined,`key ${cls}`),document.createTextNode(label));el.append(item);}
   return el;
 }
 // Standalone SVG export: inline the light-theme tokens so the file renders anywhere.
@@ -747,15 +756,15 @@ const exportStyle='.viz-grid{stroke:#eceef1}.viz-axis{stroke:#c9cdd4}.viz-tick{f
 function downloadSuccessChart(cells,suite){
   const cards=[...successCharts(cells,suite,560).children],width=600;let y=96;
   const doc=svgNode('svg',{xmlns:'http://www.w3.org/2000/svg',width});doc.append(svgNode('style',{},exportStyle),svgNode('rect',{width:'100%',height:'100%',fill:'#fff'}));
-  doc.append(svgNode('text',{x:32,y:40,fill:'#14171c','font-size':20,'font-weight':600},'EmbodiQ · 任务成功率：原始精度 vs RTN'));
-  doc.append(svgNode('circle',{cx:38,cy:66,r:5,class:'viz-base'}),svgNode('text',{x:50,y:70,class:'viz-tick'},'原始精度（BF16）'),svgNode('circle',{cx:170,cy:66,r:6,class:'viz-quant'}),svgNode('text',{x:182,y:70,class:'viz-tick'},'RTN 四位量化 · 右侧为 RTN 成功率及变化'));
+  doc.append(svgNode('text',{x:32,y:40,fill:'#14171c','font-size':20,'font-weight':600},`EmbodiQ · 任务成功率：原始精度 vs ${qShort()}`));
+  doc.append(svgNode('circle',{cx:38,cy:66,r:5,class:'viz-base'}),svgNode('text',{x:50,y:70,class:'viz-tick'},'原始精度（BF16）'),svgNode('circle',{cx:170,cy:66,r:6,class:'viz-quant'}),svgNode('text',{x:182,y:70,class:'viz-tick'},`${methodNames[reportMethod]||reportMethod} · 右侧为 ${qShort()} 成功率及变化`));
   for(const card of cards){
     const svg=card.querySelector('svg'),[, , w,h]=svg.getAttribute('viewBox').split(' ').map(Number);
     doc.append(svgNode('text',{x:32,y:y+18,fill:'#14171c','font-size':15,'font-weight':600},card.querySelector('h3').firstChild.textContent));
     svg.setAttribute('x',32);svg.setAttribute('y',y+28);svg.setAttribute('width',width-64);svg.setAttribute('height',h*(width-64)/w);doc.append(svg);
     y+=28+h*(width-64)/w+24;
   }
-  doc.append(svgNode('text',{x:32,y:y+8,class:'viz-tick'},'成功率变化 = RTN − 原始精度；例如 90% → 87%，显示 −3%。'));y+=32;
+  doc.append(svgNode('text',{x:32,y:y+8,class:'viz-tick'},`成功率变化 = ${qShort()} − 原始精度；例如 90% → 87%，显示 −3%。`));y+=32;
   doc.setAttribute('height',y);doc.setAttribute('viewBox',`0 0 ${width} ${y}`);
   const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(doc)],{type:'image/svg+xml'}));
   const link=node('a');link.href=url;link.download='success-rates.svg';link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -766,7 +775,7 @@ function downloadTradeoffChart(rows,successKey){
   doc.append(svgNode('style',{},exportStyle+'.tradeoff-arrow{stroke:#8d929b;stroke-width:1.6}.tradeoff-arrowhead{fill:none;stroke:#8d929b;stroke-width:1.4}.tradeoff-hit{fill:transparent}.tradeoff-model{fill:#454b56;font-size:12px;font-weight:600}'),svgNode('rect',{width:'100%',height:'100%',fill:'#fff'}));
   doc.append(svgNode('text',{x:32,y:34,fill:'#14171c','font-size':20,'font-weight':600},`EmbodiQ · 成功率与${tradeoffMetrics[tradeoffMetric].label}`));
   doc.append(svgNode('text',{x:32,y:57,class:'viz-tick'},reportSuite==='all'?'当前所选任务集合均值':suiteNames[reportSuite]));
-  doc.append(svgNode('circle',{cx:40,cy:80,r:6,class:'viz-base'}),svgNode('text',{x:54,y:84,class:'viz-tick'},'原始精度（BF16）'),svgNode('circle',{cx:196,cy:80,r:5,class:'viz-quant'}),svgNode('text',{x:210,y:84,class:'viz-tick'},'RTN 四位量化 · 箭头由原始精度指向 RTN'));
+  doc.append(svgNode('circle',{cx:40,cy:80,r:6,class:'viz-base'}),svgNode('text',{x:54,y:84,class:'viz-tick'},'原始精度（BF16）'),svgNode('circle',{cx:196,cy:80,r:5,class:'viz-quant'}),svgNode('text',{x:210,y:84,class:'viz-tick'},`${methodNames[reportMethod]||reportMethod} · 箭头由原始精度指向 ${qShort()}`));
   chart.setAttribute('x',32);chart.setAttribute('y',100);chart.setAttribute('width',width-64);chart.setAttribute('height',380);doc.append(chart);
   doc.append(svgNode('text',{x:32,y:508,class:'viz-tick'},tradeoffNotes[tradeoffMetric]||'左上方表示成功率更高、资源占用更低。缺失指标不绘入图中。'));
   const url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(doc)],{type:'image/svg+xml'}));
@@ -775,7 +784,9 @@ function downloadTradeoffChart(rows,successKey){
 function renderReport(){
   if(!reportData)return;const data=reportData,container=$('report');container.replaceChildren();tip.hidden=true;reportWidth=chartWidth();
   const order=(list,key)=>value=>list.indexOf(value[key]);
-  const cells=data.cells.filter(c=>reportSuite==='all'||c.suite===reportSuite).sort((a,b)=>order(Object.keys(modelNames),'model')(a)-order(Object.keys(modelNames),'model')(b)||order(suiteOrder,'suite')(a)-order(suiteOrder,'suite')(b)||order(['fp16','rtn'],'method')(a)-order(['fp16','rtn'],'method')(b));
+  const quantMethods=QUANT_ORDER.filter(m=>data.cells.some(c=>c.method===m));
+  if(quantMethods.length&&!quantMethods.includes(reportMethod))reportMethod=quantMethods[0];
+  const cells=data.cells.filter(c=>reportSuite==='all'||c.suite===reportSuite).sort((a,b)=>order(Object.keys(modelNames),'model')(a)-order(Object.keys(modelNames),'model')(b)||order(suiteOrder,'suite')(a)-order(suiteOrder,'suite')(b)||order(['fp16',...QUANT_ORDER],'method')(a)-order(['fp16',...QUANT_ORDER],'method')(b));
   const rows=reportSuite==='all'?data.aggregates:cells,successKey=reportSuite==='all'?'selected_suites_success_rate':'success_rate';
   const label=node('div',undefined,`report-label${data.formal?' formal':''}`);
   label.append(node('span',data.formal?'✓ 正式评测 · 结果已通过完整性检查':'! 结果未满足正式评测条件'));
@@ -783,6 +794,9 @@ function renderReport(){
   container.append(label);
   const toolbar=node('div',undefined,'report-toolbar'),tabs=node('div',undefined,'suite-tabs');tabs.setAttribute('aria-label','筛选任务集合');
   for(const [value,text] of [['all','全部集合'],...suiteOrder.filter(s=>data.cells.some(c=>c.suite===s)).map(s=>[s,suiteNames[s]||s])]){const button=node('button',text);button.type='button';button.setAttribute('aria-pressed',String(reportSuite===value));button.onclick=()=>{reportSuite=value;renderReport();[...$('report').querySelectorAll('.suite-tabs button')].find(b=>b.getAttribute('aria-pressed')==='true')?.focus();};tabs.append(button);}
+  if(quantMethods.length>1){const methods=node('div',undefined,'suite-tabs method-tabs');methods.setAttribute('aria-label','与原始精度对比的量化方法');
+    for(const m of quantMethods){const button=node('button',`对比 ${methodShort[m]||m}`);button.type='button';button.setAttribute('aria-pressed',String(reportMethod===m));button.onclick=()=>{reportMethod=m;renderReport();[...$('report').querySelectorAll('.method-tabs button')].find(b=>b.getAttribute('aria-pressed')==='true')?.focus();};methods.append(button);}
+    toolbar.append(methods);}
   toolbar.append(tabs,node('span',reportSuite==='all'?'成功率与耗时为所选集合均值，显存为峰值':'仅显示当前集合','muted'));container.append(toolbar);
   container.append(modelTiles(rows,successKey));
   container.append(node('p',changeNote,'change-note'));
@@ -794,12 +808,12 @@ function renderReport(){
   if(reportMode==='performance'){
     reportWidth=chartWidth();
     const [lo]=successDomain(cells);
-    container.append(node('p',`每行连线表示量化前后的变化；横轴从 ${lo}% 起，以放大差异。右侧为 RTN 成功率及与原始精度的差值。`,'chart-description'));
+    container.append(node('p',`每行连线表示量化前后的变化；横轴从 ${lo}% 起，以放大差异。右侧为 ${qShort()} 成功率及与原始精度的差值。`,'chart-description'));
     container.append(successCharts(cells,reportSuite));
   }else if(reportMode==='tradeoffs'){
     container.append(tradeoffPanel(rows,successKey));
   }else{
-    container.append(node('p','条形从零开始；组标题旁为 RTN 相对原始精度的变化，越低越好。','chart-description'));
+    container.append(node('p',`条形从零开始；组标题旁为 ${qShort()} 相对原始精度的变化，越低越好。`,'chart-description'));
     const charts=node('div',undefined,'chart-grid');
     charts.append(pairedBars('运行峰值显存','GiB · 越低越节省显存',rows,'steady_nvml_gib',v=>metric(v,2),'GiB'),pairedBars('平均单次推理耗时','毫秒 / 次 · 越短越好；适合在同一模型内比较',rows,'query_ms',v=>metric(v,1),'ms'));
     container.append(charts);

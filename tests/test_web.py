@@ -252,3 +252,14 @@ def test_stage_progress_reads_loading_and_episode_lines(tmp_path):
                    + '[libero_spatial] task 3 episode 1/50 status=success successes=1 errors=0\n')
     got = stage_progress(job, plan_job, now=200.0)
     assert (got['episodes_done'], got['tasks_started']) == (151, 4)
+
+
+@pytest.mark.parametrize('page', ['src/embodiq/web/static/index.html', 'demo/index.html'])
+def test_every_element_the_script_uses_exists_on_the_page(page):
+    import re
+    js = (p.ROOT / 'src/embodiq/web/static/app.js').read_text()
+    used = set(re.findall(r"\$\('([a-z0-9-]+)'\)", js))
+    have = set(re.findall(r'id="([a-z0-9-]+)"', (p.ROOT / page).read_text()))
+    assert not used - have, f'{page} lacks {sorted(used - have)}'
+    if page.startswith('demo'):
+        assert (p.ROOT / 'demo/app.js').read_text() == js   # the demo runs the same script

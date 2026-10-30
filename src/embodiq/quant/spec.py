@@ -43,6 +43,23 @@ def load_keep_list(path) -> tuple[str, ...]:
     return tuple(sorted(set(names)))
 
 
+def keep_selection(path) -> tuple[tuple[str, ...], dict]:
+    """(names, provenance) of a keep list: its sha256 and, from layer_sensitivity.py, the budget.
+
+    The provenance identifies the selection, not the names: each suite's list differs,
+    but a method row ("RTN + 2% kept") is one condition across suites.
+    """
+    import hashlib
+    import json
+    from pathlib import Path
+    names = load_keep_list(path)
+    doc = json.loads(Path(path).read_text())
+    meta = {"sha256": hashlib.sha256(Path(path).read_bytes()).hexdigest(), "n_layers": len(names),
+            "budget": doc.get("budget") if isinstance(doc, dict) else None,
+            "schema": doc.get("schema") if isinstance(doc, dict) else None}
+    return names, meta
+
+
 @dataclass(frozen=True)
 class QuantSpec:
     method: Literal["rtn", "awq", "hsa"] = "rtn"

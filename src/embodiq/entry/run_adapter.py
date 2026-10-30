@@ -61,6 +61,9 @@ ARTIFACT_QUANTS = ("awq", "awq-llm", "hsa")
 QUANT_PRESETS = {
     "fp16": None,
     "rtn": {"method": "rtn"},
+    # RTN with the most quantization-sensitive layers kept in bf16 (--keep-bf16 from
+    # tools/layer_sensitivity.py); its own method row, reported as "rtn_mixed".
+    "rtn_mixed": {"method": "rtn", "mixed": True},
     "awq": {"method": "awq"},
     # Supplementary experiment: public-AWQ-style language-only adaptation.
     # It is intentionally outside the formal shared-scope matrix.
@@ -196,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--fastwam-mode applies only to --model fastwam")
     if args.keep_bf16 is not None and args.quant == "fp16":
         ap.error("--keep-bf16 applies to quantized runs only")
+    if args.quant == "rtn_mixed" and args.keep_bf16 is None:
+        ap.error("--quant rtn_mixed requires --keep-bf16 (a layer_sensitivity.py selection)")
     if args.quant in ARTIFACT_QUANTS and args.quant_artifact is None:
         ap.error(f"--quant {args.quant} requires --quant-artifact: the scale/residual "
                  f"search is produced by 1.2/1.3 and this entry refuses to run RTN "
@@ -247,9 +252,9 @@ def main(argv: list[str] | None = None) -> int:
         # supplementary presets carry their own.
         scope = preset.get("scopes") or MODEL_SCOPES[args.model]
         hsa = HSASpec(rho=args.hsa_rho) if preset["method"] == "hsa" else None
-        from embodiq.quant.spec import load_keep_list
-        spec = QuantSpec(method=preset["method"], hsa=hsa,
-                         keep_bf16=load_keep_list(args.keep_bf16) if args.keep_bf16 else ())
+        from embodiq.quant.spec import keep_selection
+        keep, selection = keep_selection(args.keep_bf16) if args.keep_bf16 else ((), None)
+        spec = QuantSpec(method=preset["method"], hsa=hsa, keep_bf16=keep)
         quant_apply = make_quant_apply(spec, scopes=set(scope),
                                        artifact=args.quant_artifact, verbose=True)
         quant_meta = {"method": spec.method, "mode": "packed", "w_bits": spec.w_bit,
@@ -257,6 +262,11 @@ def main(argv: list[str] | None = None) -> int:
                       "kernel": "tinygemm", "spec_id": spec.id, "spec_hash": spec.spec_hash}
         if spec.keep_bf16:
             quant_meta["keep_bf16"] = list(spec.keep_bf16)
+            quant_meta["keep_selection"] = selection
+            # the plain spec, for "same condition across suites" (each suite keeps other layers)
+            quant_meta["base_spec_hash"] = QuantSpec(method=spec.method, hsa=hsa).spec_hash
+        if preset.get("mixed"):
+            quant_meta["method"] = args.quant
         if hsa is not None:
             quant_meta["hsa"] = dataclasses.asdict(hsa)
 

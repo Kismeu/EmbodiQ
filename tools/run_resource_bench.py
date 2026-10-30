@@ -208,7 +208,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
-                task_rows: list[dict], fastwam_mode: str, *, job=None, keep_bf16=(),
+                task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None,
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -243,14 +243,19 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
     if quant != "fp16":
         from embodiq.entry.run_adapter import MODEL_SCOPES
         from embodiq.quant.api import make_quant_apply
-        from embodiq.quant.spec import HSASpec, QuantSpec
+        from embodiq.quant.spec import HSASpec, QuantSpec, keep_selection
 
-        spec = QuantSpec(method=quant, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep_bf16)
+        keep, selection = keep_selection(keep_file) if keep_file else ((), None)
+        base_method = "rtn" if quant == "rtn_mixed" else quant
+        spec = QuantSpec(method=base_method, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep)
         scope = MODEL_SCOPES[model]
         quant_apply = make_quant_apply(spec, scopes=set(scope), artifact=artifact,
                                        verbose=False)
         quant_meta = {"method": quant, "scope": list(scope), "spec_id": spec.id,
                       "spec_hash": spec.spec_hash}
+        if keep:
+            quant_meta.update(keep_selection=selection,
+                              base_spec_hash=QuantSpec(method=base_method).spec_hash)
 
     checkpoint = Path(job['checkpoint']) if job else base.checkpoint(model, suite)
     policy = PolicyClass(str(checkpoint), suite, device_index=0,
@@ -377,7 +382,7 @@ def main() -> int:
     ap.add_argument("--make-inputs", action="store_true",
                     help="build the shared 200-input manifest and exit")
     ap.add_argument("--model", choices=base.REPO.keys())
-    ap.add_argument("--quant", default="fp16", choices=("fp16", "rtn", "awq", "hsa"))
+    ap.add_argument("--quant", default="fp16", choices=("fp16", "rtn", "rtn_mixed", "awq", "hsa"))
     ap.add_argument("--quant-artifact", type=Path)
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--fastwam-mode", default="first_frame",
@@ -408,8 +413,8 @@ def main() -> int:
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
 
-    from embodiq.quant.spec import load_keep_list
-    keep_bf16 = load_keep_list(args.keep_bf16) if args.keep_bf16 else ()
+    if args.quant == "rtn_mixed" and args.keep_bf16 is None and args.job_plan is None:
+        ap.error("--quant rtn_mixed requires --keep-bf16 (or a --job-plan naming one per suite)")
     inputs = load_inputs(args.inputs)
     suites = [s for s in (args.suites.split(",") if args.suites else base.SUITES) if s]
     unknown = [s for s in suites if s not in base.SUITES]
@@ -422,8 +427,10 @@ def main() -> int:
                 if j['model'] == args.model and j['quant'] == args.quant}
         if not set(suites).issubset(jobs):
             ap.error('job plan is missing a requested model/method/suite')
-        if args.quant not in {'fp16', 'rtn', 'awq'}:
-            ap.error('managed resource execution currently supports fp16/rtn/awq only')
+        if args.quant not in {'fp16', 'rtn', 'rtn_mixed', 'awq'}:
+            ap.error('managed resource execution currently supports fp16/rtn/rtn_mixed/awq only')
+        if args.keep_bf16 is not None:
+            ap.error('with --job-plan the keep list comes from the plan')
         if args.quant_artifact is not None:
             ap.error('with --job-plan the artifact comes from the plan')
         if any(j['fastwam_mode'] != args.fastwam_mode for j in jobs.values()):
@@ -477,7 +484,7 @@ def main() -> int:
                 args.model, suite, args.quant,
                 Path(jobs[suite]['artifact']) if args.quant in ('awq', 'hsa') and jobs else args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
-                keep_bf16=keep_bf16,
+                keep_file=Path(jobs[suite]['keep_file']) if args.quant == 'rtn_mixed' and jobs else args.keep_bf16,
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))
             doc["suites"][suite] = report

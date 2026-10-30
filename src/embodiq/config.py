@@ -15,7 +15,7 @@ from typing import Any
 
 SCHEMA = "embodiq/experiment-config/1"
 MODELS = {"openvla", "vla_adapter", "fastwam"}
-METHODS = {"fp16", "rtn", "awq", "hsa"}
+METHODS = {"fp16", "rtn", "rtn_mixed", "awq", "hsa"}
 SUITES = {"libero_spatial", "libero_object", "libero_goal", "libero_10"}
 AWQ_GENERATORS = {"vla_adapter", "openvla", "fastwam"}  # models with an automatic AWQ artifact generator
 _SCOPE_KEYS = {"openvla": {"llm"}, "vla_adapter": {"llm", "vision_dino", "vision_siglip", "projector", "action_head"}, "fastwam": {"video_dit", "action_dit"}}
@@ -108,6 +108,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     generate = quant.get("awq", {}).get("generate", [])
     if not isinstance(generate, list) or set(generate) - AWQ_GENERATORS:
         errors.append(f"quantization.awq.generate must be drawn from {sorted(AWQ_GENERATORS)}")
+    budget = quant.get("rtn_mixed", {}).get("budget", 0.02)
+    if "rtn_mixed" in methods and (not isinstance(budget, (int, float)) or not 0 < budget <= 0.2):
+        errors.append("quantization.rtn_mixed.budget must be in (0, 0.2]")
     for method in ("awq", "hsa"):
         q = quant.get(method, {})
         if method in methods and q.get("enabled", False) and not (q.get("artifact_root") or q.get("artifact")):
@@ -170,6 +173,12 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                 }
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
+                if method == "rtn_mixed":
+                    # layers kept in bf16 are chosen by a select stage of the managed pipeline
+                    job["keep_generate"] = True
+                    job["keep_budget"] = q.get("budget", 0.02)
+                    job["calibration_observations"] = q.get("calibration_observations",
+                                                            "calib/observations_training_v1")
                 if method == "awq" and family in q.get("generate", []):
                     # produced by a quantize stage of the managed pipeline, not provided
                     job["artifact_generate"] = True

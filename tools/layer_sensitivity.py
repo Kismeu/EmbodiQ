@@ -15,17 +15,46 @@ Frames come from the development split of the calibration observations, skipping
 fixed inputs the resource benchmark scores fidelity on, so the selection is not judged on
 the frames it was chosen on. The output (``keep_bf16`` plus the per-unit table) is read by
 ``--keep-bf16`` of the evaluator and the resource benchmark.
+
+As a pipeline stage (``--cache``) it behaves like tools/generate_awq_reference.py: a sidecar
+``<out>.json`` records the selection's sha256 and an identity over everything that decides
+it (checkpoint, frames, excluded inputs, code, budget); an identical selection is copied
+from the cache, and a rerun with a matching ``--out`` is a no-op.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+PRODUCER_FILES = ("tools/layer_sensitivity.py", "src/embodiq/quant/awq_official.py", "src/embodiq/quant/swap.py",
+                  "src/embodiq/quant/pack.py", "src/embodiq/quant/walker.py")
+
+
+def cache_helpers():
+    """sha_file / sidecar / matches / publish, shared with the AWQ generator (unchanged there)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("generate_awq_reference", ROOT / "tools/generate_awq_reference.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def compute_identity(args, files_hash, sha_file) -> str:
+    ckpt = [args.checkpoint] if args.checkpoint.is_file() else sorted(p for p in args.checkpoint.rglob("*") if p.is_file())
+    return hashlib.sha256(json.dumps({
+        "model": args.model, "suite": args.suite, "method": args.method, "budget": args.budget, "frames": args.frames,
+        "checkpoint": {str(p.relative_to(args.checkpoint)) if p != args.checkpoint else p.name: sha_file(p) for p in ckpt},
+        "artifact": sha_file(args.artifact) if args.artifact else None,
+        "dataset_stats": sha_file(args.dataset_stats) if args.dataset_stats else None,
+        "exclude_inputs": sha_file(args.exclude_inputs) if args.exclude_inputs.is_file() else None,
+        "observations": files_hash,
+        "code": [sha_file(ROOT / f) for f in PRODUCER_FILES]}, sort_keys=True).encode()).hexdigest()
 
 
 def select(units, budget_params):
@@ -54,11 +83,26 @@ def main(argv=None) -> int:
     ap.add_argument("--frames", type=int, default=0, help="evenly spaced subset; default all remaining frames")
     ap.add_argument("--budget", type=float, default=0.02, help="fraction of int4 parameters kept in bf16")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--cache", type=Path, help="reuse/store selections by identity under this directory")
+    ap.add_argument("--label", default="rtn_mixed", help="method name recorded in the sidecar")
     args = ap.parse_args(argv)
     if (args.method == "awq") != (args.artifact is not None):
         ap.error("--artifact is required for, and only for, --method awq")
     if not 0 < args.budget < 1:
         ap.error("--budget must be in (0, 1)")
+    helpers = cache_helpers()
+    manifests = [args.observations / args.suite / f"task{t}" / "manifest.json" for t in range(10)]
+    identity = compute_identity(args, [helpers.sha_file(m) for m in manifests], helpers.sha_file)
+    if args.out.exists() or helpers.sidecar(args.out).exists():
+        if helpers.matches(args.out, identity):
+            print(f"{args.out} is up to date (identity {identity[:12]})", flush=True)
+            return 0
+        ap.error(f"{args.out} exists with a different identity")
+    cached = args.cache / args.model / args.suite / f"{identity}.json" if args.cache else None
+    if cached is not None and helpers.matches(cached, identity):
+        helpers.publish(cached, args.out, json.loads(helpers.sidecar(cached).read_text()))
+        print(f"reused {cached} (identity {identity[:12]})", flush=True)
+        return 0
     sys.path[:0] = [str(ROOT / "src"), str(args.repo_root.resolve())]
     import numpy as np
     import torch
@@ -168,8 +212,19 @@ def main(argv=None) -> int:
                "int4_params": total, "kept_params": used, "kept_fraction": used / total,
                "error_fully_quantized": full, "error_with_selection": selected_error,
                "keep_bf16": keep, "units": sorted(table, key=lambda u: -u["gain"])}
+        doc["identity"] = identity
         args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(doc, indent=1))
+        build = args.out.with_name(f".{args.out.name}.{os.getpid()}.build")
+        build.write_text(json.dumps(doc, indent=1))
+        meta = {"identity": identity, "artifact_sha256": helpers.sha_file(build), "method": args.label,
+                "model_family": args.model, "suite": args.suite, "budget": args.budget,
+                "kept_layers": len(keep), "created": time.strftime("%FT%T%z")}
+        try:
+            if cached is not None:
+                helpers.publish(build, cached, meta)
+            helpers.publish(build, args.out, meta)
+        finally:
+            build.unlink(missing_ok=True)
         print(f"wrote {args.out}: keep {len(keep)} layers ({100 * used / total:.2f}% of int4 params); "
               f"error {full:.5f} -> {selected_error:.5f} ({time.time() - t0:.0f}s)", flush=True)
     finally:
