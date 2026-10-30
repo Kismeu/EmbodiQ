@@ -36,7 +36,10 @@ def condition_identity(policy: dict, quant: dict, protocol: dict | None = None) 
                                          'chunk_size','default_replan_steps','torch_dtype','gripper')},
         runtime={k:extra.get(k) for k in ('action_infer_mode','sigma_shift','num_inference_steps',
                                         'compile_action_infer','input_hw')},
-        quant={k:quant.get(k) for k in ('method','mode','w_bits','group_size','spec_hash','hsa')},
+        # mixed precision keeps different layers per suite: one condition = base spec + selection budget
+        quant={**{k:quant.get(k) for k in ('method','mode','w_bits','group_size','hsa')},
+               'spec_hash':quant.get('base_spec_hash') or quant.get('spec_hash'),
+               **({'keep_budget':quant['keep_selection'].get('budget')} if quant.get('keep_selection') else {})},
         scope=sorted(quant.get('scope',[])),
         implementation=quant.get('implementation',artifact.get('implementation')),
         implementation_version=quant.get('implementation_version',artifact.get('implementation_version')),

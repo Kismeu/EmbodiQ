@@ -68,7 +68,7 @@ METHOD_SOURCES: dict[str, tuple[str, ...]] = {
     "awq": ("results/stage6_awq_full",),
     "hsa": ("results/stage7_hsa_full",),
 }
-METHOD_LABELS = {"fp16": "原精度", "rtn": "RTN", "awq": "AWQ", "hsa": "HSA"}
+METHOD_LABELS = {"fp16": "原精度", "rtn": "RTN", "rtn_mixed": "RTN+敏感层", "awq": "AWQ", "hsa": "HSA"}
 BASELINE_METHOD = "fp16"
 EXPECTED_TASKS = 10
 EXPECTED_EPISODES_PER_TASK = 50

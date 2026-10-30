@@ -53,8 +53,10 @@ def validate_rollout(root, plan, job):
         scope = [] if job['quant'] == 'fp16' else job['scopes']
         if set(d['quant'].get('scope', [])) != set(scope):
             raise ValueError(f'quantization scope mismatch in {path}')
-        if job['quant'] == 'rtn' and (d['quant'].get('mode'), d['quant'].get('w_bits'), d['quant'].get('group_size')) != ('packed', 4, 128):
+        if job['quant'] in ('rtn', 'rtn_mixed') and (d['quant'].get('mode'), d['quant'].get('w_bits'), d['quant'].get('group_size')) != ('packed', 4, 128):
             raise ValueError(f'RTN precision/backend mismatch in {path}')
+        if (d['quant'].get('keep_selection') or {}).get('sha256') != keep_sha256(job):
+            raise ValueError(f'keep list mismatch in {path}')
         if job['quant'] in {'awq', 'hsa'} and (d['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
             raise ValueError(f'{job["quant"]} artifact mismatch in {path}')
         conditions.add(matrix.condition_identity(d['policy'], d['quant'], d['protocol']))
@@ -174,6 +176,8 @@ def validate_resource(root, plan, model, method):
             raise ValueError('resource quant spec mismatch')
         if method in {'awq', 'hsa'} and (b['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
             raise ValueError('resource artifact mismatch')
+        if (b['quant'].get('keep_selection') or {}).get('sha256') != keep_sha256(job):
+            raise ValueError('resource keep list mismatch')
         if any(not finite_positive(b['memory'].get(k)) for k in ('weights_bytes', 'peak_alloc_bytes', 'nvml_peak_bytes', 'load_peak_alloc_bytes')):
             raise ValueError('invalid resource memory metrics')
         if not finite_positive(b['latency']['query_s'].get('mean')) or not finite_positive(b['latency'].get('per_env_step_s')):
@@ -224,9 +228,14 @@ def artifact_sha256(job):
     return digest(job['artifact']) if job['quant'] in {'awq', 'hsa'} else None
 
 
-def validate_quantize(root, plan, job):
-    """A generated artifact: present, matching its sidecar, for this model/suite/checkpoint plan."""
-    out = Path(job['artifact'])
+def keep_sha256(job):
+    """The keep list a mixed-precision job must run with; None otherwise."""
+    return digest(job['keep_file']) if job['quant'] == 'rtn_mixed' else None
+
+
+def validate_quantize(root, plan, job, key='artifact'):
+    """A generated artifact or keep list: present, matching its sidecar, for this model/suite."""
+    out = Path(job[key])
     meta_path = out.with_name(out.name + '.json')
     if not out.is_file() or not meta_path.is_file():
         raise ValueError(f'quantize stage wrote no artifact: {out}')
@@ -241,6 +250,8 @@ def validate_quantize(root, plan, job):
 def validate_stage(root, plan, stage):
     if stage['stage'] == 'quantize':
         return validate_quantize(root, plan, stage['job'])
+    if stage['stage'] == 'select':
+        return validate_quantize(root, plan, stage['job'], key='keep_file')
     if stage['stage'] == 'rollout':
         return validate_rollout(root, plan, stage['job'])
     if stage['stage'] == 'resource':
@@ -360,6 +371,10 @@ def generate_report(root):
         doc['caveats'].append(f'评测进行中更新过代码（{change["at"][:16].replace("T", " ")}，{len(change["changed_files"])} 个源码文件）：'
                               f'已完成的 {len(change["kept"])} 个阶段保留旧代码的结果，其余 {len(change["redone"])} 个阶段用新代码从头重跑；'
                               '各阶段对应的代码版本记录在 run.json。')
+    if 'rtn_mixed' in plan['config']['enabled_methods']:
+        budget = plan['config']['quantization']['rtn_mixed'].get('budget', 0.02)
+        doc['caveats'].append(f'RTN+敏感层bf16：每个模型与任务集合用开发帧（不含资源专测的固定输入）逐组评估量化敏感度，'
+                              f'在 {budget:.0%} 参数预算内把最敏感的层保留为 bf16；保留层计入量化范围的比特/参数。')
     if 'awq' in plan['config']['enabled_methods']:
         doc['caveats'].append('AWQ 按官方算法（mit-han-lab/llm-awq）在训练演示校准帧上生成量化参数；'
                               '为适应稀疏激活，每通道激活统计设下限（最大值的 1%）。')
@@ -376,7 +391,7 @@ def generate_report(root):
           '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 单次推理耗时（毫秒） | P95 单次推理耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
           '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     model_names = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
-    method_names = {'fp16': '原始精度', 'rtn': 'RTN', 'awq': 'AWQ'}
+    method_names = {'fp16': '原始精度', 'rtn': 'RTN', 'rtn_mixed': 'RTN+敏感层bf16', 'awq': 'AWQ'}
     def fmt(x, multiplier=1):
         return '—' if x is None else f'{x * multiplier:.2f}'
     def fmt4(x):

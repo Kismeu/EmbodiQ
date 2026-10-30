@@ -68,6 +68,15 @@
       "w_bit": 4,
       "group_size": 128
     },
+    "rtn_mixed": {
+      "method": "rtn_mixed",
+      "enabled": true,
+      "w_bit": 4,
+      "group_size": 128,
+      "budget": 0.02,
+      "selection": "tools/layer_sensitivity.py",
+      "calibration_observations": "calib/observations_training_v1"
+    },
     "awq": {
       "method": "awq",
       "enabled": true,

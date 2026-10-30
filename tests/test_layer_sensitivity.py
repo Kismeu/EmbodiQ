@@ -65,3 +65,33 @@ def test_kept_layers_count_against_in_scope_compression():
     mixed = plan_quantization({'model': model}, 'openvla', QuantSpec(keep_bf16=('language_model.model.layers.0.q',)),
                               enabled_scopes={'llm'}).accounting()
     assert mixed['bits_per_param_in_scope'] == pytest.approx((plain['bits_per_param_in_scope'] + 16) / 2)
+
+
+def test_cached_selection_is_reused_and_rerun_is_a_no_op(tmp_path, capsys):
+    import argparse
+    t = tool()
+    obs = tmp_path / 'obs'
+    for k in range(10):
+        (obs / 'libero_goal' / f'task{k}').mkdir(parents=True)
+        (obs / 'libero_goal' / f'task{k}' / 'manifest.json').write_text('{"observations": []}')
+    ckpt = tmp_path / 'ckpt'
+    ckpt.mkdir()
+    (ckpt / 'w.safetensors').write_bytes(b'w')
+    exclude = tmp_path / 'inputs.json'
+    exclude.write_text('{"tasks": []}')
+    argv = ['--model', 'vla_adapter', '--suite', 'libero_goal', '--checkpoint', str(ckpt), '--repo-root', str(tmp_path),
+            '--observations', str(obs), '--exclude-inputs', str(exclude), '--cache', str(tmp_path / 'cache')]
+    args = argparse.Namespace(model='vla_adapter', suite='libero_goal', method='rtn', budget=0.02, frames=0,
+                              checkpoint=ckpt, artifact=None, dataset_stats=None, exclude_inputs=exclude)
+    h = t.cache_helpers()
+    identity = t.compute_identity(args, [h.sha_file(obs / 'libero_goal' / f'task{k}' / 'manifest.json') for k in range(10)], h.sha_file)
+    built = tmp_path / 'built.json'
+    built.write_text('{"keep_bf16": ["x"]}')
+    h.publish(built, tmp_path / 'cache' / 'vla_adapter' / 'libero_goal' / f'{identity}.json',
+              {'identity': identity, 'artifact_sha256': h.sha_file(built)})
+    out = tmp_path / 'run' / 'keep.json'
+    assert t.main(argv + ['--out', str(out)]) == 0 and 'reused' in capsys.readouterr().out
+    assert t.main(argv + ['--out', str(out)]) == 0 and 'up to date' in capsys.readouterr().out
+    exclude.write_text('{"tasks": [], "changed": 1}')   # other fixed inputs: another selection
+    with pytest.raises(SystemExit):
+        t.main(argv + ['--out', str(out)])

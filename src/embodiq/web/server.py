@@ -29,6 +29,8 @@ SKIPPED_LINE = re.compile(r'\] task (\d+): already done, skipping')
 # tools/generate_awq_reference.py: one capture pass over the calibration frames, then the search
 CAPTURED_LINE = re.compile(r'captured (\d+)/(\d+)')
 SEARCHED_LINE = re.compile(r'searched (\d+)/(\d+) groups')
+# tools/layer_sensitivity.py: one pass per unit
+UNITS_LINE = re.compile(r'(\d+)/(\d+) units \(')
 LOG_SCAN_BYTES = 4 << 20
 
 
@@ -55,6 +57,15 @@ def stage_progress(job, plan_job, now=None):
             text += (chunk[start:] if start >= 0 else chunk) + '\n'
     if len(logs) > 1:
         out['gpus'] = [s['gpu'] for s in job['shards']]
+    if job.get('stage') == 'select':
+        units = UNITS_LINE.findall(text)
+        if 'reused ' in text or 'up to date' in text:
+            out['state'] = 'reused'
+        elif units:
+            out.update(state='selecting', done=int(units[-1][0]), total=int(units[-1][1]))
+        else:
+            out['state'] = 'loading'
+        return out
     if job.get('stage') == 'quantize':
         searched, captured = SEARCHED_LINE.findall(text), CAPTURED_LINE.findall(text)
         if 'reused ' in text or 'up to date' in text:
@@ -148,7 +159,9 @@ SECONDS_PER_EPISODE = {'vla_adapter': 6, 'fastwam': 10, 'openvla': 60}
 STAGE_OVERHEAD_S = 120
 MAX_GPUS = 16
 RESCUE_EXPORT_TYPES = {'csv': 'text/csv; charset=utf-8', 'json': 'application/json; charset=utf-8'}
-AWQ_GENERATE_S = 900  # one VLA-Adapter suite; a cached artifact takes seconds
+AWQ_GENERATE_S = 900
+# one sensitivity pass per unit over 30 frames; a cached selection takes seconds
+SELECT_S = {'vla_adapter': 2000, 'openvla': 2400, 'fastwam': 6000}  # one VLA-Adapter suite; a cached artifact takes seconds
 LARGE_RUN = {'episodes': 2000, 'seconds': 2 * 3600}
 RESCUE_JOB_KEY = re.compile(r'[a-z0-9_]{1,40}\.[a-z0-9_]{1,20}\.[a-z0-9_]{1,40}')
 RESCUE_FILTERS = {'critical_point', 'recoverable_to_end', 'not_quantization_induced', 'any', 'none'}
@@ -228,13 +241,15 @@ class Workbench:
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
         episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
         quantize = sum(1 for j in jobs if j.get('artifact_generate'))
+        select = [j for j in jobs if j.get('keep_generate')]
         # rollouts and AWQ generation spread over the GPUs; measurements run one at a time
         parallel = (sum(len(j['task_ids']) * j['trials'] * SECONDS_PER_EPISODE.get(j['model'], 30) for j in jobs)
-                    + len(jobs) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S)
+                    + len(jobs) * STAGE_OVERHEAD_S + quantize * AWQ_GENERATE_S
+                    + sum(SELECT_S.get(j['model'], 3000) for j in select))
         seconds = parallel / len(gpus) + resources * STAGE_OVERHEAD_S
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
-                'quantize_stages': quantize,
-                'total_stages': len(jobs) + resources + quantize + 1, 'episodes': episodes,
+                'quantize_stages': quantize, 'select_stages': len(select),
+                'total_stages': len(jobs) + resources + quantize + len(select) + 1, 'episodes': episodes,
                 'estimated_seconds': seconds,
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
                 'gpu': gpus[0], 'gpus': gpus, 'wait_seconds': wait, 'record': cfg['record']}

@@ -24,9 +24,11 @@ from embodiq.runner import (_atomic, _python_for_job, _resolve_artifact, _resolv
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'embodiq/pipeline/1'
-AVAILABLE = ('fp16', 'rtn', 'awq')
+AVAILABLE = ('fp16', 'rtn', 'rtn_mixed', 'awq')
 # Generated AWQ artifacts are reused across runs by identity (see tools/generate_awq_reference.py).
 AWQ_CACHE = Path(os.environ.get('EMBODIQ_AWQ_CACHE') or ROOT / 'artifacts' / 'awq_reference' / 'cache')
+# Mixed-precision keep lists (tools/layer_sensitivity.py), reused across runs the same way.
+KEEP_CACHE = Path(os.environ.get('EMBODIQ_KEEP_CACHE') or ROOT / 'artifacts' / 'keep_bf16' / 'cache')
 
 
 def digest(path):
@@ -43,7 +45,7 @@ def read(path):
 
 def capabilities():
     return {'models': ['openvla', 'vla_adapter', 'fastwam'],
-            'methods': {'fp16': 'ready', 'rtn': 'ready', 'awq': 'ready', 'hsa': 'pending'},
+            'methods': {'fp16': 'ready', 'rtn': 'ready', 'rtn_mixed': 'ready', 'awq': 'ready', 'hsa': 'pending'},
             # AWQ artifacts are generated for these models; the others need a provided one
             'awq_generated_for': sorted(AWQ_GENERATORS),
             'benchmark': 'libero', 'profiles': ['formal'],
@@ -77,7 +79,7 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
         if not cfg.get('quantization', {}).get(method, {}).get('enabled', True):
             raise ValueError(f'{method} is disabled')
         q = cfg['quantization'][method]
-        if method == 'rtn' and (q.get('w_bit', 4) != 4 or q.get('group_size', 128) != 128):
+        if method in ('rtn', 'rtn_mixed') and (q.get('w_bit', 4) != 4 or q.get('group_size', 128) != 128):
             raise ValueError('automated RTN currently requires W4/group128')
     if cfg.get('runtime', {}).get('fastwam_mode', 'first_frame') != 'first_frame':
         raise ValueError('automated comparison currently requires first_frame')
@@ -132,6 +134,14 @@ def create_pipeline(config, out_root=None):
             deps = [qid]
         elif job['quant'] in {'awq', 'hsa'}:
             job['artifact'] = str(_artifact_path(job).resolve())
+        if job.get('keep_generate'):
+            # the select stage writes the layers kept in bf16; rollout and measurement read them
+            job['keep_file'] = str(root / 'artifacts' / 'keep_bf16' / job['model'] / f'{job["suite"]}.json')
+            job['calibration_observations'] = str((ROOT / job['calibration_observations']).resolve())
+            sel = f'select.{job["model"]}.{job["quant"]}.{job["suite"]}'
+            stages.append({'job_id': sel, 'stage': 'select', 'job': job,
+                           'depends_on': [], 'status': 'planned', 'attempts': 0})
+            deps = [sel]
         sid = f'rollout.{job["model"]}.{job["quant"]}.{job["suite"]}'
         stages.append({'job_id': sid, 'stage': 'rollout', 'job': job,
                        'depends_on': deps, 'status': 'planned', 'attempts': 0})
@@ -319,8 +329,8 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None,
     for key in ('resource_inputs_source', 'episode_source'):
         files.add(Path(plan[key]))
     for job in plan['jobs']:
-        if job.get('artifact_generate'):
-            # the calibration frames decide the generated artifact
+        if job.get('artifact_generate') or job.get('keep_generate'):
+            # the calibration frames decide the generated artifact / keep list
             obs = Path(job['calibration_observations']) / job['suite']
             files.update(p for p in obs.rglob('*') if p.is_file() and p.suffix in {'.json', '.npz'})
         elif job['quant'] in {'awq', 'hsa'}:
@@ -409,6 +419,16 @@ def stage_command(root, plan, stage, gpu):
                 '--suite', j['suite'], '--checkpoint', j['checkpoint'], '--repo-root', j['repo_root'],
                 '--observations', j['calibration_observations'], '--scopes', ','.join(j['scopes']),
                 '--out', j['artifact'], '--cache', str(AWQ_CACHE),
+                *(['--dataset-stats', j['dataset_stats']] if j.get('dataset_stats') else [])], env
+    if stage['stage'] == 'select':
+        j = stage['job']
+        _, env = command_for_job(dict(j, quant='fp16'), output=root, gpu=gpu)
+        return [j['python'], str(ROOT / 'tools/layer_sensitivity.py'), '--model', j['model'],
+                '--suite', j['suite'], '--method', 'rtn', '--checkpoint', j['checkpoint'],
+                '--repo-root', j['repo_root'], '--observations', j['calibration_observations'],
+                '--exclude-inputs', str(root / 'resource_bench/inputs_v1.json'),
+                '--budget', str(j['keep_budget']), '--label', j['quant'],
+                '--out', j['keep_file'], '--cache', str(KEEP_CACHE),
                 *(['--dataset-stats', j['dataset_stats']] if j.get('dataset_stats') else [])], env
     if stage['stage'] == 'rollout':
         j = stage['job']
@@ -730,8 +750,8 @@ def _stage_outputs(root, plan, stage):
     if stage['stage'] == 'rollout':
         j = stage['job']
         return [root / 'results' / j['quant'] / j['model'] / j['suite']]
-    if stage['stage'] == 'quantize':
-        out = Path(stage['job']['artifact'])
+    if stage['stage'] in ('quantize', 'select'):
+        out = Path(stage['job']['artifact' if stage['stage'] == 'quantize' else 'keep_file'])
         return [out, out.with_name(out.name + '.json')]
     if stage['stage'] == 'resource':
         stem = root / 'resource_bench' / f'{stage["model"]}_{stage["method"]}'
