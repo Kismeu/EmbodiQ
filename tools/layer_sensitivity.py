@@ -45,10 +45,12 @@ def cache_helpers():
     return module
 
 
-def compute_identity(args, files_hash, sha_file) -> str:
+def compute_identity(args, files_hash, sha_file, *, with_budget=True) -> str:
+    """Identity of a selection; without the budget, of the per-unit measurement it is chosen from."""
     ckpt = [args.checkpoint] if args.checkpoint.is_file() else sorted(p for p in args.checkpoint.rglob("*") if p.is_file())
     return hashlib.sha256(json.dumps({
-        "model": args.model, "suite": args.suite, "method": args.method, "budget": args.budget, "frames": args.frames,
+        "model": args.model, "suite": args.suite, "method": args.method, "frames": args.frames,
+        **({"budget": args.budget} if with_budget else {"measurement": True}),
         "checkpoint": {str(p.relative_to(args.checkpoint)) if p != args.checkpoint else p.name: sha_file(p) for p in ckpt},
         "artifact": sha_file(args.artifact) if args.artifact else None,
         "dataset_stats": sha_file(args.dataset_stats) if args.dataset_stats else None,
@@ -92,7 +94,12 @@ def main(argv=None) -> int:
         ap.error("--budget must be in (0, 1)")
     helpers = cache_helpers()
     manifests = [args.observations / args.suite / f"task{t}" / "manifest.json" for t in range(10)]
-    identity = compute_identity(args, [helpers.sha_file(m) for m in manifests], helpers.sha_file)
+    files_hash = [helpers.sha_file(m) for m in manifests]
+    identity = compute_identity(args, files_hash, helpers.sha_file)
+    # the per-unit measurement does not depend on the budget: other budgets reuse it
+    units_cache = (args.cache / args.model / args.suite /
+                   f"units-{compute_identity(args, files_hash, helpers.sha_file, with_budget=False)}.json"
+                   if args.cache else None)
     if args.out.exists() or helpers.sidecar(args.out).exists():
         if helpers.matches(args.out, identity):
             print(f"{args.out} is up to date (identity {identity[:12]})", flush=True)
@@ -191,15 +198,28 @@ def main(argv=None) -> int:
         full = error()
         print(f"{len(units)} units over {len(int4)} int4 layers; {len(obs)} frames; "
               f"fully quantized error {full:.5f} ({time.time() - t0:.0f}s)", flush=True)
-        table = []
-        for i, names in enumerate(units, 1):
-            restore(names, original)
-            err = error()
-            restore(names, quantized)
-            table.append({"layers": names, "params": sum(layers[n].weight.numel() for n in names),
-                          "error": err, "gain": full - err})
-            if i % 25 == 0:
-                print(f"  {i}/{len(units)} units ({time.time() - t0:.0f}s)", flush=True)
+        table = None
+        if units_cache is not None and units_cache.is_file():
+            saved = json.loads(units_cache.read_text())
+            # the cached measurement must be of this very model state (the forward pass is deterministic)
+            if abs(saved["error_fully_quantized"] - full) <= 1e-9 and len(saved["units"]) == len(units):
+                table = saved["units"]
+                print(f"reused per-unit measurement {units_cache.name[:18]} ({len(table)} units)", flush=True)
+        if table is None:
+            table = []
+            for i, names in enumerate(units, 1):
+                restore(names, original)
+                err = error()
+                restore(names, quantized)
+                table.append({"layers": names, "params": sum(layers[n].weight.numel() for n in names),
+                              "error": err, "gain": full - err})
+                if i % 25 == 0:
+                    print(f"  {i}/{len(units)} units ({time.time() - t0:.0f}s)", flush=True)
+            if units_cache is not None:
+                units_cache.parent.mkdir(parents=True, exist_ok=True)
+                tmp = units_cache.with_name(f".{units_cache.name}.{os.getpid()}.tmp")
+                tmp.write_text(json.dumps({"error_fully_quantized": full, "units": table}))
+                os.replace(tmp, units_cache)
         total = sum(layers[n].weight.numel() for n in int4)
         chosen, used = select(table, args.budget * total)
         keep = sorted(n for u in chosen for n in u["layers"])

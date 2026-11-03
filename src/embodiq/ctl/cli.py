@@ -57,6 +57,7 @@ def _parser() -> argparse.ArgumentParser:
                         help='诊断录制：为回合保存视频与可重放轨迹（failures 仅保留失败回合）')
     launch.add_argument('--wait-seconds', type=float, default=0, help='GPU 忙碌时最多等待秒数；超时保留可恢复状态')
     launch.add_argument('--out-root', default=None)
+    launch.add_argument('--name', default=None, help='评测名称（显示在工作台的任务列表中）')
     launch.add_argument('--dry-run', action='store_true', help='只显示计划，不创建运行或占用 GPU')
     resume_run = sub.add_parser('resume-run', help='恢复整个一键评测流程，跳过已校验完成阶段')
     resume_run.add_argument('path')
@@ -192,7 +193,15 @@ def main(argv: list[str] | None = None) -> int:
                               'resource_jobs': len(config['models']) * len(config['enabled_methods']),
                               'report_jobs': 1, 'jobs': jobs}, ensure_ascii=False, indent=2))
             return 0
+        from embodiq.web.server import APIError, clean_name
+        try:
+            name = clean_name(args.name)  # checked before the run exists
+        except APIError as exc:
+            raise SystemExit(f'--name: {exc.message}') from None
         path, state = create_pipeline(config, args.out_root)
+        if name:
+            from embodiq.runner import _atomic
+            _atomic(path / 'meta.json', {'name': name})
         print(f'run: {path}', flush=True)
         return execute_pipeline(path, gpus=args.gpu, wait_seconds=args.wait_seconds)
     if args.command == "validate-config":
