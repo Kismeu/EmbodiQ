@@ -605,6 +605,78 @@ class Workbench:
                                                       if r['category'] == 'critical_point' and r['episode_steps'])})
         return {'run_id': run_id, 'groups': groups}
 
+    # -- several runs side by side ----------------------------------------------
+    def _variant(self, plan, method):
+        """What distinguishes rows of one method across runs (rtn_mixed: its budget)."""
+        if method == 'rtn_mixed':
+            return f"{plan['config']['quantization']['rtn_mixed'].get('budget', 0.02):g}"
+        return ''
+
+    def _outcomes(self, root, plan, model, method, suite):
+        job = next(j for j in plan['jobs'] if (j['model'], j['quant'], j['suite']) == (model, method, suite))
+        out = {}
+        for path in rollout_records(root, job):
+            d = FILES.get(path, _episode_index)
+            for ep in d['episodes']:
+                if ep['status'] != 'env_error':
+                    out[(d['task_id'], ep['episode_idx'])] = ep['status'] == 'success'
+        return out
+
+    def summary(self, run_ids):
+        """Completed runs merged into one table: success per model x method x suite, paired with FP16.
+
+        Only reports that pass the run's own integrity check are used. A cell present in
+        several runs is a conflict: the first selected run is used and the others listed.
+        The FP16 pairing is episode by episode (same seeds and initial states) with McNemar.
+        """
+        from embodiq.core.protocol import mcnemar_delta
+        if not run_ids or len(run_ids) > 50 or len(set(run_ids)) != len(run_ids):
+            raise APIError(400, '请选择 1–50 个不重复的实验')
+        cells, sources, skipped, conflicts = {}, {}, [], []
+        for run_id in run_ids:
+            try:
+                doc = self.report(run_id)
+            except APIError as exc:
+                skipped.append({'run_id': run_id, 'reason': exc.message})
+                continue
+            root = self.path(run_id)
+            plan = p.read(root / 'plan.json')
+            for c in doc['cells']:
+                key = (c['model'], c['method'], self._variant(plan, c['method']), c['suite'])
+                if key in cells:
+                    conflicts.append({'model': key[0], 'method': key[1], 'variant': key[2], 'suite': key[3],
+                                      'used': cells[key]['run_id'], 'ignored': run_id})
+                    continue
+                cells[key] = {**{k: c.get(k) for k in ('n_episodes', 'n_success', 'success_rate', 'query_ms',
+                                                       'steady_nvml_gib', 'bits_per_param_in_scope',
+                                                       'action_mean_abs_err')}, 'run_id': run_id}
+                sources[key] = (root, plan)
+        rows = {}
+        for (model, method, variant, suite), cell in cells.items():
+            row = rows.setdefault((model, method, variant), {'model': model, 'method': method, 'variant': variant,
+                                                              'suites': {}})
+            base_key = (model, 'fp16', '', suite)
+            if method != 'fp16' and base_key in cells:
+                a = self._outcomes(*sources[base_key], model, 'fp16', suite)
+                b = self._outcomes(*sources[(model, method, variant, suite)], model, method, suite)
+                keys = sorted(set(a) & set(b))
+                if keys:
+                    test = mcnemar_delta([(a[k], b[k]) for k in keys])
+                    cell.update(paired_n=len(keys), delta_pts=test['delta_pts'], p_value=test['p_value'])
+            row['suites'][suite] = cell
+        order = {'fp16': 0, 'rtn': 1, 'rtn_mixed': 2, 'awq': 3, 'hsa': 4}
+        out = []
+        for row in sorted(rows.values(), key=lambda r: (r['model'], order.get(r['method'], 9), r['variant'])):
+            got = row['suites']
+            if len(got) == 4 and all(c.get('success_rate') is not None for c in got.values()):
+                row['four_suite_mean'] = sum(c['success_rate'] for c in got.values()) / 4
+                if all('delta_pts' in c for c in got.values()):
+                    row['four_suite_delta_pts'] = sum(c['delta_pts'] for c in got.values()) / 4
+            out.append(row)
+        names = {r['run_id']: r.get('name') or '' for r in self.runs()['runs']}
+        return {'runs': [{'run_id': r, 'name': names.get(r, '')} for r in run_ids], 'rows': out,
+                'conflicts': conflicts, 'skipped': skipped}
+
     def rescue_export(self, run_id, fmt):
         """One row per analysed failure (CSV), or the rows plus the summary (JSON)."""
         rows = []
@@ -1019,6 +1091,9 @@ class Handler(BaseHTTPRequestHandler):
                 raise APIError(404, '接口不存在')
             if len(route) == 4 and route[:2] == ['api', 'runs'] and route[3] == 'rescue-summary' and not post:
                 return self.reply(200, app.rescue_summary(route[2]))
+            if route == ['api', 'summary'] and not post:
+                ids = [x for x in parse_qs(url.query).get('runs', [''])[0].split(',') if x]
+                return self.reply(200, app.summary(ids))
             if (len(route) == 4 and route[:2] == ['api', 'runs'] and not post
                     and route[3] in ('rescue-export.csv', 'rescue-export.json')):
                 fmt = route[3].rsplit('.', 1)[1]

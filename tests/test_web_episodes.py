@@ -377,3 +377,22 @@ def test_attribution_skips_failures_whose_recording_was_cleaned(tmp_path):
     (rollout / rec(1)['trace']).parent.mkdir(parents=True)
     (rollout / rec(1)['trace']).write_bytes(b'kept')
     assert [ep['episode_idx'] for _, _, ep, _ in failed_episodes(rollout, 'libero_goal', None, None)] == [1]
+
+
+def test_summary_merges_runs_pairs_with_fp16_and_reports_conflicts(app, http, tmp_path, backend):  # noqa: F811
+    cfg = json.loads(Path(app.config).read_text())
+    runs = []
+    for _ in range(2):
+        root, _ = p.create_pipeline(cfg, app.root)
+        assert p.execute_pipeline(root) == 0
+        runs.append(root.name)
+    tampered, *_ = recorded_run(app, tmp_path)   # edits results after its report: fails the integrity check
+    status, doc = http(f'/api/summary?runs={runs[0]},{runs[1]},{tampered}')
+    assert status == 200
+    by = {(r['model'], r['method']): r for r in doc['rows']}
+    rtn = next(iter(by[('openvla', 'rtn')]['suites'].values()))
+    assert rtn['run_id'] == runs[0] and rtn['paired_n'] == 500 and rtn['delta_pts'] == 0 and rtn['p_value'] == 1
+    assert 'delta_pts' not in next(iter(by[('openvla', 'fp16')]['suites'].values()))
+    assert doc['conflicts'] and all(c['used'] == runs[0] and c['ignored'] == runs[1] for c in doc['conflicts'])
+    assert [s['run_id'] for s in doc['skipped']] == [tampered]
+    assert http('/api/summary?runs=')[0] == 400

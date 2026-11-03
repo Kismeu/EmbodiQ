@@ -430,7 +430,7 @@ async function refresh(){
     if(!allRuns.some(run=>run.run_id===current)){current=allRuns[0]?.run_id||'';clearReport();}
     const options=allRuns.length?allRuns.map(run=>[runLabel(run),run.run_id]):[['暂无实验','']];
     setOptions('runs',options,current);setOptions('report-run',options,current);setEpisodeRuns(options);
-    renderRunList();if(current){renderStatus(allRuns.find(run=>run.run_id===current));await logs();}
+    renderRunList();renderSummaryRuns();if(current){renderStatus(allRuns.find(run=>run.run_id===current));await logs();}
     if(data.errors.length)notice(`${data.errors.length} 条实验记录无法读取，请检查运行目录。`);
   }catch(e){$('connection').textContent='连接中断';$('connection').className='offline';notice(e.message);}finally{refreshing=false;}
 }
@@ -557,6 +557,53 @@ const metricHelp={'单次推理耗时':'模型从收到一帧观测（图像、�
 // A header whose name (without its unit) has an explanation gets an ⓘ with the text on hover and focus.
 function helpIcon(text){const key=text.replace(/（[^）]*）$/,'').replace(/^(平均|所选集合平均)/,''),help=metricHelp[text.replace(/（[^）]*）$/,'')]||metricHelp[key];
   if(!help)return null;const i=node('span','ⓘ','help-icon');i.tabIndex=0;i.setAttribute('role','img');i.setAttribute('aria-label',help);i.dataset.tip=help;return i;}
+// Several completed runs side by side (server: Workbench.summary).
+let summaryData=null;
+function renderSummaryRuns(){
+  const wrap=$('summary-runs'),kept=new Set([...wrap.querySelectorAll('input:checked')].map(x=>x.value)),first=!wrap.dataset.ready;
+  const done=allRuns.filter(r=>r.phase==='complete'&&r.source!=='archive');
+  wrap.replaceChildren(...done.map(r=>{const label=node('label',undefined,'choice'),box=node('input');box.type='checkbox';box.value=r.run_id;
+    box.checked=first||kept.has(r.run_id);box.onchange=()=>{$('load-summary').disabled=!wrap.querySelector('input:checked');};
+    const text=node('span',runLabel(r));text.append(node('small',`${r.methods.map(m=>methodNames[m]||m).join('、')} · ${r.suites.map(s=>suiteNames[s]||s).join('、')}`));
+    label.append(box,text);return label;}));
+  if(!done.length)wrap.append(node('p','还没有已完成的评测。','hint'));
+  wrap.dataset.ready='1';$('load-summary').disabled=!wrap.querySelector('input:checked');
+}
+function summaryLabel(r){return `${modelNames[r.model]||r.model} · ${methodNames[r.method]||r.method}${r.variant?`（保留 ${(+r.variant*100).toFixed(0)}%）`:''}`;}
+function pText(p){return !finite(p)?'':p<0.001?'p<0.001':`p=${p<0.01?p.toFixed(3):p.toFixed(2)}`;}
+function renderSummary(data){
+  summaryData=data;const out=$('summary');out.replaceChildren();
+  const suites=suiteOrder.filter(s=>data.rows.some(r=>r.suites[s]));
+  if(!data.rows.length){out.append(node('p','所选实验没有可用的结果。','empty'));}
+  else{
+    const rows=data.rows.map(r=>{
+      const cells=suites.map(s=>{const c=r.suites[s];if(!c)return '—';const box=node('span',undefined,'summary-cell');
+        box.append(node('b',percent(c.success_rate,1)));
+        if(finite(c.delta_pts)){const sig=finite(c.p_value)&&c.p_value<0.05,flat=Math.abs(c.delta_pts)<.05;
+          box.append(node('small',`${flat?'±0.0':c.delta_pts>0?'+'+c.delta_pts.toFixed(1):'−'+Math.abs(c.delta_pts).toFixed(1)} · ${pText(c.p_value)}`,flat||!sig?'muted':c.delta_pts>0?'good':'bad'));}
+        box.title=`${c.n_success}/${c.n_episodes} 回合 · 来自实验 ${c.run_id}${finite(c.paired_n)?` · 与原始精度配对 ${c.paired_n} 回合`:''}`;return box;});
+      const mean=finite(r.four_suite_mean)?node('span',undefined,'summary-cell'):'—';
+      if(finite(r.four_suite_mean)){mean.append(node('b',percent(r.four_suite_mean,1)));if(finite(r.four_suite_delta_pts))mean.append(node('small',`${r.four_suite_delta_pts>=0?'+':'−'}${Math.abs(r.four_suite_delta_pts).toFixed(1)}`,'muted'));}
+      return [summaryLabel(r),...cells,mean];});
+    out.append(table(['模型 · 方法',...suites.map(s=>suiteNames[s]||s),'四集合平均'],rows,1));
+    out.append(node('p','每格上行为成功率；下行为相对同一模型原始精度的差值（百分点）与 McNemar 检验的 p 值，绿色/红色表示 p<0.05 的提升/下降。“四集合平均”只在四个集合都有结果时给出。将鼠标移到格子上可看到回合数与来源实验。','hint'));
+    const csv=node('button','导出 CSV');csv.type='button';csv.onclick=()=>exportSummary(suites);out.append(csv);
+  }
+  if(data.conflicts.length)out.append(node('p',`有 ${data.conflicts.length} 个格子在多个所选实验中重复，已采用列表中靠前的实验：${data.conflicts.slice(0,3).map(c=>`${summaryLabel(c)} · ${suiteNames[c.suite]||c.suite}`).join('；')}${data.conflicts.length>3?' 等':''}。`,'hint warn-text'));
+  for(const s of data.skipped)out.append(node('p',`未纳入 ${s.run_id}：${s.reason}`,'hint warn-text'));
+}
+function exportSummary(suites){
+  const head=['model','method','variant',...suites.flatMap(s=>[`${s}_success_rate`,`${s}_n`,`${s}_delta_pts_vs_fp16`,`${s}_p_value`,`${s}_run_id`]),'four_suite_mean'];
+  const lines=[head.join(',')];
+  for(const r of summaryData.rows)lines.push([r.model,r.method,r.variant,...suites.flatMap(s=>{const c=r.suites[s]||{};return [c.success_rate??'',c.n_episodes??'',c.delta_pts??'',c.p_value??'',c.run_id??''];}),r.four_suite_mean??''].join(','));
+  const url=URL.createObjectURL(new Blob(['﻿'+lines.join('\n')],{type:'text/csv'}));const a=node('a');a.href=url;a.download='embodiq_summary.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+}
+$('load-summary').onclick=async()=>{
+  const ids=[...$('summary-runs').querySelectorAll('input:checked')].map(x=>x.value);if(!ids.length)return;
+  $('load-summary').disabled=true;$('summary').replaceChildren(node('p','正在汇总…','hint'));
+  try{renderSummary(await api(`summary?runs=${ids.join(',')}`));}catch(e){$('summary').replaceChildren(node('p',readableError(e.message),'hint warn-text'));}
+  finally{$('load-summary').disabled=false;}
+};
 function table(headers,rows,numericFrom=headers.length){
   const wrap=node('div',undefined,'table-wrap'),el=node('table'),head=node('thead'),heading=node('tr'),body=node('tbody');
   headers.forEach((text,i)=>{const th=node('th',text,i>=numericFrom?'num':undefined),h=helpIcon(text);if(h)th.append(h);heading.append(th);});head.append(heading);
@@ -910,6 +957,8 @@ function emptyEpisodeReason(){
 function rescueCell(row){
   const td=node('td');
   if(row.status==='success'){td.textContent='—';return td;}
+  // failure attribution hands control to original precision, so it does not apply to original precision itself
+  if(row.method==='fp16'){const s=node('span','不适用','muted');s.title='失败归因用原始精度模型接管量化模型；原始精度自身的失败不做归因';td.append(s);return td;}
   if(!row.rescue){td.append(node('span','尚未分析','muted'));return td;}
   td.append(node('span',rescueShort[row.rescue.category]||row.rescue.category,`rescue-tag ${row.rescue.category}`));
   if(row.rescue.t_star!=null)td.append(node('span',` ${row.rescue.t_star} → ${row.rescue.t_lost} 步`,'muted'));

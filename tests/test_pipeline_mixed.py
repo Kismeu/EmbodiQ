@@ -153,3 +153,17 @@ def test_cli_accepts_every_registered_method():
     for command in (['launch', 'x.json', '--methods'], ['rescue', 'run', '--model', 'vla_adapter', '--suite', 'libero_goal', '--method']):
         for method in sorted(METHODS - ({'fp16'} if command[0] == 'rescue' else set())):
             _parser().parse_args(command + [method])
+
+
+def test_cli_launch_records_a_run_name(tmp_path, backend, monkeypatch):
+    from embodiq.ctl.cli import main
+    cfg = adapter_config(tmp_path, methods=('fp16',))
+    path = tmp_path / 'cfg.json'
+    path.write_text(json.dumps(cfg))
+    monkeypatch.setattr(p, 'execute_pipeline', lambda *a, **k: 0)
+    assert main(['launch', str(path), '--name', '预算 1% · 任务目标', '--out-root', str(tmp_path / 'runs')]) == 0
+    (run,) = (tmp_path / 'runs').iterdir()
+    assert p.read(run / 'meta.json') == {'name': '预算 1% · 任务目标'}
+    with pytest.raises(SystemExit):
+        main(['launch', str(path), '--name', 'x' * 61, '--out-root', str(tmp_path / 'runs2')])
+    assert not (tmp_path / 'runs2').exists()

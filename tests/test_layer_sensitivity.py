@@ -95,3 +95,17 @@ def test_cached_selection_is_reused_and_rerun_is_a_no_op(tmp_path, capsys):
     exclude.write_text('{"tasks": [], "changed": 1}')   # other fixed inputs: another selection
     with pytest.raises(SystemExit):
         t.main(argv + ['--out', str(out)])
+
+
+def test_budgets_share_one_measurement_but_not_one_selection(tmp_path):
+    import argparse
+    t = tool()
+    ckpt = tmp_path / 'ckpt'
+    ckpt.mkdir()
+    (ckpt / 'w.safetensors').write_bytes(b'w')
+    h = t.cache_helpers()
+    ident = lambda budget, **kw: t.compute_identity(argparse.Namespace(
+        model='vla_adapter', suite='libero_goal', method='rtn', budget=budget, frames=0, checkpoint=ckpt, artifact=None,
+        dataset_stats=None, exclude_inputs=tmp_path / 'none.json'), ['m'], h.sha_file, **kw)
+    assert ident(.01) != ident(.02)
+    assert ident(.01, with_budget=False) == ident(.05, with_budget=False) != ident(.01)
