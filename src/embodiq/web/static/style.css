@@ -398,6 +398,8 @@ td.good{color:var(--good)}td.bad{color:var(--bad)}
 .viz-bar-label{fill:#fff;font-size:11px;font-weight:600}
 .chart-wide{grid-column:1/-1}
 .rescue-charts{margin-top:16px}
+.summary-panel{margin-top:16px}.summary-runs{margin:4px 0 14px}.summary-runs small{display:block;font-size:11px;color:var(--muted);font-weight:400}
+.summary-cell{display:inline-flex;flex-direction:column;align-items:flex-end;line-height:1.35}.summary-cell small{font-size:11px}.summary-cell .good{color:var(--good)}.summary-cell .bad{color:var(--bad)}
 .pager{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:12px;font-size:13px}
 .export-links{display:flex;gap:18px;margin:4px 0 0;font-size:13px}
 .viz-rescue-ok{stroke:var(--good);stroke-width:1.5}
