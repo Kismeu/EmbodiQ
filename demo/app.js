@@ -910,6 +910,8 @@ function emptyEpisodeReason(){
 function rescueCell(row){
   const td=node('td');
   if(row.status==='success'){td.textContent='—';return td;}
+  // failure attribution hands control to original precision, so it does not apply to original precision itself
+  if(row.method==='fp16'){const s=node('span','不适用','muted');s.title='失败归因用原始精度模型接管量化模型；原始精度自身的失败不做归因';td.append(s);return td;}
   if(!row.rescue){td.append(node('span','尚未分析','muted'));return td;}
   td.append(node('span',rescueShort[row.rescue.category]||row.rescue.category,`rescue-tag ${row.rescue.category}`));
   if(row.rescue.t_star!=null)td.append(node('span',` ${row.rescue.t_star} → ${row.rescue.t_lost} 步`,'muted'));

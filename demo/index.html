@@ -119,7 +119,7 @@
 <div class="list-tools"><label class="search-label" for="asset-search">查找文件<input id="asset-search" type="search" placeholder="搜索名称、模型或任务集合"></label><label for="asset-filter">文件类型<select id="asset-filter"><option value="all">全部文件</option><option value="ready">可选用权重</option><option value="checkpoint">模型权重</option><option value="model_code">模型代码</option><option value="quant_code">量化代码</option><option value="attention">待完成 / 待适配</option></select></label></div>
 <div id="asset-library-list"></div></section>
 </section>
-<footer>量化适配与任务验证<span>当前支持原始精度、四位量化（RTN、AWQ）；HSA 待接入。</span></footer>
+<footer>量化适配与任务验证<span>当前支持原始精度、四位量化（RTN、RTN＋敏感层、AWQ）；HSA 待接入。</span></footer>
 <dialog id="run-dialog" class="confirm-dialog" aria-labelledby="run-dialog-title"><h2 id="run-dialog-title"></h2><p id="run-dialog-text"></p>
 <label for="run-dialog-input" id="run-dialog-label"></label><input id="run-dialog-input" type="text" maxlength="60" autocomplete="off"><p id="run-dialog-error" class="error" role="alert"></p>
 <div class="actions"><button id="run-dialog-cancel" type="button">取消</button><button id="run-dialog-ok" type="button" class="primary"></button></div></dialog>
