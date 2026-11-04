@@ -221,10 +221,11 @@ def test_rescue_job_start_preconditions_and_states(app, tmp_path, backend, monke
             app.rescue_start(run_id, bad)
         assert exc.value.status == status
     monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [123])
+    monkeypatch.setattr(p, 'gpu_free_gib', lambda gpu: 2.0)
     with pytest.raises(APIError) as exc:
         app.rescue_start(run_id, ask)
-    assert exc.value.status == 409  # GPU in use
-    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    assert exc.value.status == 409  # GPU shared and too full for the reference model
+    monkeypatch.setattr(p, 'gpu_free_gib', lambda gpu: 30.0)   # shared, but with room: allowed (below)
     launched = []
 
     class FakeProc:

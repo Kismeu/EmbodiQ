@@ -729,8 +729,10 @@ class Workbench:
         self._job(root, body.get('model'), body.get('method'), body.get('suite'))
         if busy(root / '.web-dispatch.lock') or busy(root / '.controller.lock') or p.read(root / 'run.json')['phase'] != 'complete':
             raise APIError(409, '评测完成后才能做差分测试')
-        if p.gpu_processes(gpu):
-            raise APIError(409, f'显卡 {gpu} 上有其他任务，请选择空闲显卡')
+        # attribution loads only the FP16 reference: it may share a GPU that has room for it
+        need = p.GPU_NEED_GIB.get(body['model'], 20)
+        if p.gpu_processes(gpu) and p.gpu_free_gib(gpu) < need:
+            raise APIError(409, f'显卡 {gpu} 剩余显存不足 {need} GiB，请选择其他显卡')
         key = f"{body['model']}.{body['method']}.{body['suite']}"
         paths = job_paths(root, key)
         paths['lock'].parent.mkdir(exist_ok=True)

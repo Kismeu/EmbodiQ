@@ -124,6 +124,7 @@ def test_failure_is_not_complete_and_resume_only_retries_unfinished(tmp_path, ba
 def test_busy_gpu_blocks_without_starting_a_worker(tmp_path, backend, monkeypatch):
     root, _ = p.create_pipeline(config(tmp_path), tmp_path / 'runs')
     monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [999999])
+    monkeypatch.setattr(p, 'gpu_free_gib', lambda gpu: 2.0)   # shared and nearly full: nothing fits
     monkeypatch.setattr(p, 'run_child', lambda *a, **k: pytest.fail('busy GPU used'))
     assert p.execute_pipeline(root) == 2
     state = p.read(root / 'run.json')
