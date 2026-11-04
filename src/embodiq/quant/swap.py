@@ -122,8 +122,9 @@ def apply_report(
                                f"was the model already quantized, or the report stale?")
         w_before = linear.weight.detach().float().clone()
 
+        fast = spec.kernel == "triton"
         if rec.decision == "int8":
-            new = Int8Linear(linear)
+            new = Int8Linear(linear, fast=fast)
             band = INT8_REL_ERR_BAND
         elif spec.simulated:
             new = SimQuantLinear(linear, rec.group_size, input_scales.get(name))
@@ -135,6 +136,7 @@ def apply_report(
                 input_scale=input_scales.get(name),
                 clip_max=clips.get(name),
                 residual_idx=ridx, residual_val=rval,
+                kernel="triton" if fast else "tinygemm",
             )
             band = INT4_RESIDUAL_REL_ERR_BAND if ridx is not None else INT4_REL_ERR_BAND
             if ridx is not None:

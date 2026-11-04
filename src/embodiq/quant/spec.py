@@ -76,7 +76,10 @@ class QuantSpec:
     fallback: Literal["int8_per_channel", "bf16", "error"] = "int8_per_channel"
     min_numel: int = 1 << 16
     simulated: bool = False
-    kernel: Literal["auto", "tinygemm", "dequant"] = "auto"
+    # "auto" is tinygemm (every result so far). "triton": the fused kernel of
+    # embodiq.quant.triton_w4 for many-token calls; different arithmetic order, so its own
+    # spec hash and never compared as the same condition.
+    kernel: Literal["auto", "tinygemm", "dequant", "triton"] = "auto"
     hsa: Optional["HSASpec"] = None
     # Mixed precision: exact layer names kept in bf16 (tools/layer_sensitivity.py picks
     # them). Part of the spec hash, so such runs never compare as plain W4.
