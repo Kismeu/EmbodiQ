@@ -20,7 +20,7 @@ class Tracker:
         tasks = cmd[cmd.index('--tasks') + 1] if '--tasks' in cmd else None
         with self.mutex:
             self.running.append(kind)
-            self.events.append((kind, kwargs.get('gpu'), tasks, tuple(self.running)))
+            self.events.append((kind, int(env['CUDA_VISIBLE_DEVICES']), tasks, tuple(self.running)))
         time.sleep(self.delay)
         try:
             return fake_worker(cmd, env, log, **kwargs)
@@ -176,7 +176,7 @@ def test_a_gpu_that_frees_up_joins_a_running_rollout(tmp_path, backend, monkeypa
         if 'embodiq.entry.evaluate' not in cmd:
             return fake_worker(cmd, env, log, stop=stop, gpu=gpu, **kwargs)
         quant = cmd[cmd.index('--quant') + 1]
-        events.append((quant, gpu, cmd[cmd.index('--tasks') + 1]))
+        events.append((quant, int(env['CUDA_VISIBLE_DEVICES']), cmd[cmd.index('--tasks') + 1]))
         time.sleep(.01 if quant == 'fp16' else .3)
         return fake_worker(cmd, env, log, stop=stop, gpu=gpu, **kwargs)
     monkeypatch.setattr(p, 'run_child', claiming(worker))

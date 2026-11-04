@@ -371,6 +371,11 @@ def generate_report(root):
         doc['caveats'].append(f'评测进行中更新过代码（{change["at"][:16].replace("T", " ")}，{len(change["changed_files"])} 个源码文件）：'
                               f'已完成的 {len(change["kept"])} 个阶段保留旧代码的结果，其余 {len(change["redone"])} 个阶段用新代码从头重跑；'
                               '各阶段对应的代码版本记录在 run.json。')
+    shared = sorted({f"{j['model']}/{j['quant']}/{j['suite']}" for j in plan['jobs']
+                     if any((read(f).get('run') or {}).get('contended') for f in rollout_records(root, j))})
+    if shared:
+        doc['caveats'].append(f'{len(shared)} 个组合的闭环评测与其他用户的进程共用过显卡（{"、".join(shared[:4])}'
+                              f'{" 等" if len(shared) > 4 else ""}）：成功率不受影响；速度、显存与功耗只取自独占显卡的资源专测。')
     if 'rtn_mixed' in plan['config']['enabled_methods']:
         budget = plan['config']['quantization']['rtn_mixed'].get('budget', 0.02)
         doc['caveats'].append(f'RTN+敏感层bf16：每个模型与任务集合用开发帧（不含资源专测的固定输入）逐组评估量化敏感度，'

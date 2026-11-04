@@ -504,6 +504,40 @@ def request_stop(root):
 # Timing, memory and power need the machine to themselves: these stages start only
 # when nothing else of the run is executing, and nothing starts beside them.
 EXCLUSIVE_STAGES = {'resource'}
+# The other stages may share a GPU with other users' processes (success rates do not depend
+# on it; the evaluator records the contention). They only need this much free memory:
+GPU_NEED_GIB = {'vla_adapter': 10, 'openvla': 20, 'fastwam': 34}
+# A stage stopped by someone else's process (measurement) or by running out of GPU memory
+# next to one (the others) waits for the GPU and starts again, up to this many times.
+MAX_RETRIES = 10
+OOM_MARKERS = ('CUDA out of memory', 'OutOfMemoryError', 'CUBLAS_STATUS_ALLOC_FAILED')
+
+
+def gpu_free_gib(gpu):
+    result = subprocess.run(['nvidia-smi', '-i', str(gpu), '--query-gpu=memory.free', '--format=csv,noheader,nounits'],
+                            text=True, capture_output=True, timeout=15, check=True)
+    return float(result.stdout.strip().splitlines()[0]) / 1024
+
+
+def _stage_model(stage):
+    return (stage.get('job') or {}).get('model') or stage.get('model')
+
+
+def _retryable(stage, shard):
+    """Why a finished child may simply run again (another user's process), else None."""
+    kind, detail = shard['result']
+    if kind == 'error' and 'GPU contention' in str(detail) and stage['stage'] in EXCLUSIVE_STAGES:
+        return 'another process appeared on the GPU during the measurement'
+    if kind == 'code' and detail not in (0, 130) and stage['stage'] not in EXCLUSIVE_STAGES:
+        try:
+            with open(shard['log'], 'rb') as f:
+                f.seek(max(0, f.seek(0, 2) - 65536))
+                tail = f.read().decode('utf-8', errors='replace')
+        except OSError:
+            return None
+        if any(m in tail for m in OOM_MARKERS):
+            return 'ran out of GPU memory next to other processes'
+    return None
 
 
 def _done_tasks(root, job):
@@ -550,7 +584,7 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
         with mutex:
             save()
 
-    def launch(stage, gpu, tasks, gpu_lock, gpu_fd):
+    def launch(stage, gpu, tasks, gpu_lock, gpu_fd, shared=False):
         suffix = '' if tasks is None else f'.gpu{gpu}'
         log = root / 'logs' / f'{stage["job_id"]}{suffix}.log'
         log.parent.mkdir(exist_ok=True)
@@ -560,6 +594,8 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
             cmd = cmd + ['--claim-tasks']
         shard = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'lock': gpu_lock, 'result': None}
         record = {'gpu': gpu, 'tasks': tasks, 'log': str(log), 'command': cmd}
+        if shared:
+            record['shared_gpu'] = True  # other users' processes were on this GPU when it started
         stage.setdefault('shards', []).append(record)
         stage.setdefault('log', str(log))
         stage.setdefault('command', cmd)
@@ -573,8 +609,9 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
 
         def body():
             try:
+                exclusive = stage['stage'] in EXCLUSIVE_STAGES
                 shard['result'] = ('code', run_child(
-                    cmd, env, log, stop=child_stop, gpu=gpu if gpu_fd is not None else None,
+                    cmd, env, log, stop=child_stop, gpu=gpu if gpu_fd is not None and exclusive else None,
                     fds=[f.fileno() for f in (controller_lock, gpu_fd) if f is not None], on_start=started))
             except Exception as exc:  # contention or launch failure; reported by the main loop
                 shard['result'] = ('error', exc)
@@ -582,15 +619,21 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
         active.setdefault(stage['job_id'], []).append(shard)
         shard['thread'].start()
 
-    def acquire(gpu):
-        """The GPU's lock if it is free of other processes, else None."""
+    def acquire(gpu, stage):
+        """(lock stack, fd, shared) if this stage may start on the GPU now, else None.
+
+        A measurement needs the GPU to itself; other stages need enough free memory.
+        """
         stack = contextlib.ExitStack()
         try:
             fd = stack.enter_context(lock(GPU_LOCKS / f'gpu{gpu}.lock'))
             active_pids = gpu_processes(gpu)
-            if active_pids:
+            if active_pids and stage['stage'] in EXCLUSIVE_STAGES:
                 raise RuntimeError(f'gpu_busy:{gpu}: {active_pids}')
-            return stack, fd
+            need = GPU_NEED_GIB.get(_stage_model(stage), 20)
+            if active_pids and gpu_free_gib(gpu) < need:
+                raise RuntimeError(f'gpu_busy:{gpu}: less than {need} GiB free')
+            return stack, fd, bool(active_pids)
         except (RuntimeError, subprocess.SubprocessError):
             stack.close()
             return None
@@ -617,9 +660,11 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
     busy_reason = None
     while True:
         # A failed child stops all others at once, including shards of its own stage.
-        if any(sh['result'] is not None and (sh['result'][0] == 'error' or sh['result'][1] not in (0, 130))
-               for shards in active.values() for sh in shards):
-            abort.set()
+        for job_id, shards in active.items():
+            stage = next(s for s in state['jobs'] if s['job_id'] == job_id)
+            if any(sh['result'] is not None and (sh['result'][0] == 'error' or sh['result'][1] not in (0, 130))
+                   and not _retryable(stage, sh) for sh in shards):
+                abort.set()
         # Reap stages whose children have all exited.
         for job_id in [j for j, shards in active.items() if all(not s['thread'].is_alive() for s in shards)]:
             shards = active.pop(job_id)
@@ -632,6 +677,14 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
             stage.pop('pid', None)
             for record in stage.get('shards', []):
                 record.pop('pid', None)
+            retry = [why for sh in shards if (why := _retryable(stage, sh))]
+            if retry and not abort.is_set() and not stop() and stage['attempts'] < MAX_RETRIES:
+                # someone else's process got in the way: wait for the GPU and start this stage again
+                stage.update(status='planned', error=f'retrying: {retry[0]}')
+                stage.setdefault('retries', []).append({'at': time.strftime('%FT%T%z'), 'why': retry[0]})
+                print(f'[{state["run_id"]}] {job_id}: {retry[0]}; will run again', flush=True)
+                locked_save()
+                continue
             errors = [r[1] for r in results if r[0] == 'error']
             bad = [c for c in codes if c not in (0, 130)]
             if errors:
@@ -688,9 +741,9 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                     for g in list(free):
                         if len(held) == want:
                             break
-                        got = acquire(g)
+                        got = acquire(g, stage)
                         if got is not None:
-                            held.append((got[0], got[1], g))
+                            held.append((got[0], got[1], g, got[2]))
                             free.remove(g)
                     if not held:
                         busy_reason = f'gpu_busy: no free GPU among {gpus}'
@@ -701,6 +754,8 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                     free.append(extra[2])
                 held = held[:len(shards)]
                 for (stack, fd, *g), tasks in zip(held, shards):
+                    shared = g[1] if len(g) > 1 else False
+                    g = g[:1]
                     with mutex:
                         if stage['status'] != 'running':
                             stage.update(status='running', attempts=stage['attempts'] + 1, started=time.time())
@@ -708,7 +763,7 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                                 stage.pop(key, None)
                         state.pop('preflight', None)
                         state['phase'] = 'running'
-                    launch(stage, g[0] if g else gpus[0], tasks, stack, fd)
+                    launch(stage, g[0] if g else gpus[0], tasks, stack, fd, shared)
                 on = [str(x[2]) for x in held if len(x) > 2]
                 print(f'[{state["run_id"]}] {stage["job_id"]}' + (f' on GPU {", ".join(on)}' if on else ''), flush=True)
                 locked_save()
@@ -724,7 +779,7 @@ def _schedule_loop(root, plan, state, stop, gpus, wait_seconds, active, mutex, a
                 live = sum(sh['thread'].is_alive() for sh in shards)
                 while free and live < len(left):  # one evaluator per unfinished task at most
                     g = free.pop(0)
-                    got = acquire(g)
+                    got = acquire(g, stage)
                     if got is None:
                         continue
                     k = live * len(left) // (live + 1)
