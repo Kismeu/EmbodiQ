@@ -34,6 +34,7 @@ def backend(monkeypatch):
     monkeypatch.setattr(p, 'pipeline_preflight', lambda plan: [])
     monkeypatch.setattr(p, 'bind_inputs', fake_bind)
     monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    monkeypatch.setattr(p, 'gpu_free_gib', lambda gpu: 40.0)   # never ask the real GPUs
 
 
 def test_rollouts_run_in_parallel_and_measurements_run_alone(tmp_path, backend, monkeypatch):
@@ -116,6 +117,7 @@ def test_busy_gpus_are_skipped_and_free_ones_used(tmp_path, backend, monkeypatch
     tracker = Tracker(delay=0)
     monkeypatch.setattr(p, 'run_child', claiming(tracker))
     monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [4242] if gpu == 0 else [])
+    monkeypatch.setattr(p, 'gpu_free_gib', lambda gpu: 2.0 if gpu == 0 else 40.0)   # GPU 0: someone else's, full
     root, _ = p.create_pipeline(config(tmp_path), tmp_path / 'runs')
     assert p.execute_pipeline(root, gpus=[0, 1]) == 0
     assert {e[1] for e in tracker.events if e[0] != 'report'} == {1}

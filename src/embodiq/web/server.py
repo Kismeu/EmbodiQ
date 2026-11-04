@@ -607,10 +607,14 @@ class Workbench:
 
     # -- several runs side by side ----------------------------------------------
     def _variant(self, plan, method):
-        """What distinguishes rows of one method across runs (rtn_mixed: its budget)."""
+        """What distinguishes rows of one method across runs (rtn_mixed: its budget; the int4 kernel)."""
+        q = plan['config']['quantization'].get(method, {})
+        parts = []
         if method == 'rtn_mixed':
-            return f"{plan['config']['quantization']['rtn_mixed'].get('budget', 0.02):g}"
-        return ''
+            parts.append(f"{q.get('budget', 0.02):g}")
+        if method != 'fp16' and q.get('kernel', 'tinygemm') != 'tinygemm':
+            parts.append(q['kernel'])
+        return '/'.join(parts)
 
     def _outcomes(self, root, plan, model, method, suite):
         job = next(j for j in plan['jobs'] if (j['model'], j['quant'], j['suite']) == (model, method, suite))

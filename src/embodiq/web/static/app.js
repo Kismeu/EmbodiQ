@@ -569,7 +569,9 @@ function renderSummaryRuns(){
   if(!done.length)wrap.append(node('p','还没有已完成的评测。','hint'));
   wrap.dataset.ready='1';$('load-summary').disabled=!wrap.querySelector('input:checked');
 }
-function summaryLabel(r){return `${modelNames[r.model]||r.model} · ${methodNames[r.method]||r.method}${r.variant?`（保留 ${(+r.variant*100).toFixed(0)}%）`:''}`;}
+function summaryLabel(r){
+  const parts=(r.variant||'').split('/').filter(Boolean).map(v=>v==='triton'?'Triton 内核':Number.isFinite(+v)?`保留 ${(+v*100).toFixed(0)}%`:v);
+  return `${modelNames[r.model]||r.model} · ${methodNames[r.method]||r.method}${parts.length?`（${parts.join('，')}）`:''}`;}
 function pText(p){return !finite(p)?'':p<0.001?'p<0.001':`p=${p<0.01?p.toFixed(3):p.toFixed(2)}`;}
 function renderSummary(data){
   summaryData=data;const out=$('summary');out.replaceChildren();
