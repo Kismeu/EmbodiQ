@@ -208,7 +208,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
-                task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None,
+                task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None, kernel="tinygemm",
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -247,15 +247,16 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
 
         keep, selection = keep_selection(keep_file) if keep_file else ((), None)
         base_method = "rtn" if quant == "rtn_mixed" else quant
-        spec = QuantSpec(method=base_method, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep)
+        kspec = "auto" if kernel == "tinygemm" else kernel
+        spec = QuantSpec(method=base_method, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep, kernel=kspec)
         scope = MODEL_SCOPES[model]
         quant_apply = make_quant_apply(spec, scopes=set(scope), artifact=artifact,
                                        verbose=False)
         quant_meta = {"method": quant, "scope": list(scope), "spec_id": spec.id,
-                      "spec_hash": spec.spec_hash}
+                      "spec_hash": spec.spec_hash, "kernel": kernel}
         if keep:
             quant_meta.update(keep_selection=selection,
-                              base_spec_hash=QuantSpec(method=base_method).spec_hash)
+                              base_spec_hash=QuantSpec(method=base_method, kernel=kspec).spec_hash)
 
     checkpoint = Path(job['checkpoint']) if job else base.checkpoint(model, suite)
     policy = PolicyClass(str(checkpoint), suite, device_index=0,
@@ -385,6 +386,7 @@ def main() -> int:
     ap.add_argument("--quant", default="fp16", choices=("fp16", "rtn", "rtn_mixed", "awq", "hsa"))
     ap.add_argument("--quant-artifact", type=Path)
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
+    ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"), help="int4 kernel")
     ap.add_argument("--fastwam-mode", default="first_frame",
                     choices=("first_frame", "idm"))
     ap.add_argument("--gpu", type=int, default=0)
@@ -485,6 +487,7 @@ def main() -> int:
                 Path(jobs[suite]['artifact']) if args.quant in ('awq', 'hsa') and jobs else args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
                 keep_file=Path(jobs[suite]['keep_file']) if args.quant == 'rtn_mixed' and jobs else args.keep_bf16,
+                kernel=jobs[suite].get('kernel', 'tinygemm') if jobs else args.kernel,
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))
             doc["suites"][suite] = report
