@@ -108,6 +108,9 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     generate = quant.get("awq", {}).get("generate", [])
     if not isinstance(generate, list) or set(generate) - AWQ_GENERATORS:
         errors.append(f"quantization.awq.generate must be drawn from {sorted(AWQ_GENERATORS)}")
+    for method in methods:
+        if quant.get(method, {}).get("kernel", "tinygemm") not in ("tinygemm", "triton"):
+            errors.append(f"quantization.{method}.kernel must be tinygemm or triton")
     budget = quant.get("rtn_mixed", {}).get("budget", 0.02)
     if "rtn_mixed" in methods and (not isinstance(budget, (int, float)) or not 0 < budget <= 0.2):
         errors.append("quantization.rtn_mixed.budget must be in (0, 0.2]")
@@ -171,6 +174,8 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "save_videos": config.get("save_videos", False),
                     "record": config.get("record", "off"),
                 }
+                if method != "fp16" and q.get("kernel", "tinygemm") != "tinygemm":
+                    job["kernel"] = q["kernel"]
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
                 if method == "rtn_mixed":

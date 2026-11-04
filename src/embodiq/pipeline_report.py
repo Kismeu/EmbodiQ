@@ -276,6 +276,9 @@ def _mean(values):
     return sum(values) / len(values) if values else None
 
 
+method_names_zh = {'rtn': 'RTN', 'rtn_mixed': 'RTN+敏感层bf16', 'awq': 'AWQ', 'hsa': 'HSA'}
+
+
 def generate_report(root):
     root = Path(root).resolve()
     state, plan = read(root / 'run.json'), read(root / 'plan.json')
@@ -376,6 +379,11 @@ def generate_report(root):
     if shared:
         doc['caveats'].append(f'{len(shared)} 个组合的闭环评测与其他用户的进程共用过显卡（{"、".join(shared[:4])}'
                               f'{" 等" if len(shared) > 4 else ""}）：成功率不受影响；速度、显存与功耗只取自独占显卡的资源专测。')
+    triton = [m for m in plan['config']['enabled_methods']
+              if m != 'fp16' and plan['config']['quantization'].get(m, {}).get('kernel') == 'triton']
+    if triton:
+        doc['caveats'].append(f'{"、".join(method_names_zh.get(m, m) for m in triton)} 使用融合 Triton 四位内核（embodiq.quant.triton_w4），'
+                              '与默认 tinygemm 内核的量化方式相同、运算次序不同，结果按不同条件记录。')
     if 'rtn_mixed' in plan['config']['enabled_methods']:
         budget = plan['config']['quantization']['rtn_mixed'].get('budget', 0.02)
         doc['caveats'].append(f'RTN+敏感层bf16：每个模型与任务集合用开发帧（不含资源专测的固定输入）逐组评估量化敏感度，'

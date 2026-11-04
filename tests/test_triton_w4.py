@@ -100,3 +100,27 @@ def test_launch_cache_survives_freed_layers_reused_memory():
         ya, yb = a(x).float(), b(x).float()
         assert float((ya - yb).norm() / ya.norm()) < 1e-2, (awq, bias)
         del lin, a, b
+
+
+def test_kernel_flows_from_config_to_commands_and_the_report(tmp_path, monkeypatch):
+    import json
+    from embodiq import pipeline as p
+    from embodiq.config import validate_config
+    from test_pipeline import config, fake_bind, fake_worker
+    cfg = config(tmp_path)
+    cfg['quantization']['rtn']['kernel'] = 'triton'
+    root, _ = p.create_pipeline(cfg, tmp_path / 'runs')
+    plan = p.read(root / 'plan.json')
+    rtn = next(s for s in plan['stages'] if s['job_id'].startswith('rollout.') and s['job']['quant'] == 'rtn')
+    fp16 = next(s for s in plan['stages'] if s['job_id'].startswith('rollout.') and s['job']['quant'] == 'fp16')
+    cmd, _ = p.stage_command(root, plan, rtn, 0)
+    assert cmd[cmd.index('--kernel') + 1] == 'triton'
+    assert '--kernel' not in p.stage_command(root, plan, fp16, 0)[0]
+    bad = json.loads(json.dumps(cfg)); bad['quantization']['rtn']['kernel'] = 'cuda'
+    assert any('kernel' in e for e in validate_config(bad))
+    monkeypatch.setattr(p, 'pipeline_preflight', lambda plan: [])
+    monkeypatch.setattr(p, 'bind_inputs', fake_bind)
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    monkeypatch.setattr(p, 'run_child', fake_worker)
+    assert p.execute_pipeline(root) == 0
+    assert any('Triton' in c for c in p.read(root / 'report/report.json')['caveats'])
