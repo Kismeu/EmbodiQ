@@ -298,6 +298,17 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 raise RuntimeError("policy returned no executable action")
             return elapsed
 
+        # CUDA graphs are recorded per input signature (here: per instruction length)
+        # after a few eager calls; record them all before any timing, or the timed
+        # passes carry ~1 s recordings (seen: mean 107 ms against a 50 ms p95).
+        recording_queries = 0
+        if cuda_graphs:
+            from embodiq.core.cudagraph import WARMUP as GRAPH_WARMUP
+            for _ in range(GRAPH_WARMUP + 1):
+                for o in observations:
+                    one_query(o)
+                    recording_queries += 1
+
         # Warmup: 20 queries, cycling the real inputs. The first is reported on
         # its own -- it carries lazy kernel/autotune cost that does not recur.
         warm = [one_query(observations[i % len(observations)])
@@ -355,6 +366,7 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
             "cold_start": {"load_s": load_s, "first_query_s": first_query_s,
                            "warmup_tail_mean_s": warmup_tail_s,
                            "warmup_queries": warmup_queries,
+                           "graph_recording_queries": recording_queries,
                            "nvml_sampler_hz": load_sampler_hz},
             "latency": latency,
             # Serialized exactly as the closed-loop results do, derived
