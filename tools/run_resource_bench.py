@@ -474,6 +474,8 @@ def main() -> int:
         "validation_only": False,
         "plan_sha256": hashlib.sha256(args.job_plan.read_bytes()).hexdigest() if args.job_plan else None,
         "contended_before": before,
+        # CPU load of the machine (other users' jobs): latency here is largely CPU-bound
+        "load_average_before": os.getloadavg()[0], "cpu_count": os.cpu_count(),
         "suites": {},
     }
     by_suite = {s: [t for t in inputs["tasks"] if t["suite"] == s] for s in suites}
@@ -506,6 +508,7 @@ def main() -> int:
 
     after = other_processes(args.gpu)
     doc["contended_after"] = after
+    doc["load_average_after"] = os.getloadavg()[0]
     doc["contended"] = bool(before or after)
     doc["phase"] = "complete"
     doc["finished"] = time.strftime("%FT%T%z")
