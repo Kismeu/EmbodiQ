@@ -93,6 +93,8 @@ class QuantSpec:
             base += f"-rho{self.hsa.rho * 100:g}"
         if self.keep_bf16:
             base += f"-keep{len(self.keep_bf16)}"
+        if self.kernel == "triton":
+            base += "-triton"
         if self.simulated:
             base += "-sim"
         return base

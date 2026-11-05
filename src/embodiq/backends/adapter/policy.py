@@ -84,12 +84,15 @@ class VLAAdapterPolicy(Policy):
         quant_apply=None,
         replan_steps: int = 8,
         freeze_checkpoint: bool = True,
+        cuda_graphs: bool = False,
         **cfg_over: Any,
     ) -> None:
         self.cfg = make_cfg(checkpoint, suite, **cfg_over)
         self.device_index = device_index
         self.quant_apply = quant_apply
         self.freeze_checkpoint = freeze_checkpoint
+        self.cuda_graphs = cuda_graphs
+        self.graphs = []
         self._probe = None
         self.spec = PolicySpec(
             model_id="vla-adapter-pro" if self.cfg.use_pro_version else "vla-adapter",
@@ -103,7 +106,7 @@ class VLAAdapterPolicy(Policy):
             gripper=GripperConvention.ENV_NATIVE_BINARIZED,
             torch_dtype="bfloat16",
             extra={"use_minivlm": True, "num_open_loop_steps": 8,
-                   "device_index": device_index},
+                   "device_index": device_index, "cuda_graphs": cuda_graphs},
         )
         self.model = self.action_head = self.proprio_projector = self.processor = None
 
@@ -152,8 +155,30 @@ class VLAAdapterPolicy(Policy):
         # then silently drops every quantized tensor and leaves random init.
         if self.quant_apply is not None:
             self.quant_report = self.quant_apply(self.quantization_roots(), "vla_adapter")
+        if self.cuda_graphs:
+            self._install_graphs()
 
         self._probe.mark_after_load()
+
+    def _install_graphs(self) -> None:
+        """Record the fixed-shape blocks of an action as CUDA graphs (embodiq.core.cudagraph).
+
+        Vision encoders, projector, each LLM decoder layer and the action head; the parts
+        around them (prompt-dependent masking, the attention-mask build) stay eager. The
+        LLM's KV cache is switched off: an action is one forward pass and never reads it.
+        Actions are bit-identical to eager execution (tests/test_cudagraph.py, and the
+        fixed-input check in the resource benchmark).
+        """
+        import torch
+        from embodiq.core.cudagraph import graph_method
+        pool = torch.cuda.graph_pool_handle()
+        m = self.model
+        m.language_model.config.use_cache = False
+        self.graphs = [graph_method(m.vision_backbone, "forward", "vision", pool),
+                       graph_method(m.projector, "forward", "projector", pool),
+                       graph_method(self.action_head, "predict_action", "action_head", pool)]
+        self.graphs += [graph_method(layer, "forward", f"llm.{i}", pool)
+                        for i, layer in enumerate(m.language_model.model.layers)]
 
     def reset(self, *, task_id: int, episode_idx: int, task_description: str, seed: int) -> None:
         # Stateless between episodes: the action queue lives in the runner, and

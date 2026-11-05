@@ -170,6 +170,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--suite", required=True, choices=sorted(SUITE_TO_CKPT))
     ap.add_argument("--gpu", type=int, default=0)
     ap.add_argument("--quant", default="fp16", choices=sorted(QUANT_PRESETS))
+    ap.add_argument("--cuda-graphs", action="store_true",
+                    help="VLA-Adapter: record fixed-shape blocks as CUDA graphs (same actions, less CPU)")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"),
                     help="int4 kernel: tinygemm (all results so far) or the fused Triton kernel")
     ap.add_argument("--keep-bf16", type=Path,
@@ -199,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
+    if args.cuda_graphs and args.model != "vla_adapter":
+        ap.error("--cuda-graphs is implemented for --model vla_adapter only")
     if args.keep_bf16 is not None and args.quant == "fp16":
         ap.error("--keep-bf16 applies to quantized runs only")
     if args.quant == "rtn_mixed" and args.keep_bf16 is None:
@@ -279,6 +283,8 @@ def main(argv: list[str] | None = None) -> int:
         policy_kwargs = dict(repo_root=repo, dataset_stats=args.dataset_stats,
                              compile_infer=args.compile_action_infer, seed=proto.seed_base,
                              action_infer_mode=args.fastwam_mode)
+    if args.cuda_graphs:
+        policy_kwargs["cuda_graphs"] = True
     policy = PolicyClass(ckpt, args.suite, device_index=0, quant_apply=quant_apply, **policy_kwargs)
     t_load = time.time()
     policy.load()

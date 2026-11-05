@@ -176,6 +176,8 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                 }
                 if method != "fp16" and q.get("kernel", "tinygemm") != "tinygemm":
                     job["kernel"] = q["kernel"]
+                if config.get("runtime", {}).get("cuda_graphs") and family == "vla_adapter":
+                    job["cuda_graphs"] = True   # implemented for VLA-Adapter; others run eagerly
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
                 if method == "rtn_mixed":

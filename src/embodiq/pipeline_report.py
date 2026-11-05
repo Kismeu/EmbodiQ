@@ -166,6 +166,8 @@ def validate_resource(root, plan, model, method):
         for key in ('model_id', 'torch_dtype'):
             if b['policy'][key] != p['policy'][key]:
                 raise ValueError(f'resource policy {key} mismatch')
+        if bool((b['policy'].get('extra') or {}).get('cuda_graphs')) != bool(job.get('cuda_graphs')):
+            raise ValueError('resource CUDA-graph setting differs from the plan')
         if model == 'fastwam':
             for key in ('action_infer_mode', 'dataset_stats_sha256', 'compile_action_infer', 'sigma_shift', 'num_inference_steps', 'input_hw'):
                 if b['policy']['extra'].get(key) != p['policy']['extra'].get(key):
@@ -379,6 +381,9 @@ def generate_report(root):
     if shared:
         doc['caveats'].append(f'{len(shared)} 个组合的闭环评测与其他用户的进程共用过显卡（{"、".join(shared[:4])}'
                               f'{" 等" if len(shared) > 4 else ""}）：成功率不受影响；速度、显存与功耗只取自独占显卡的资源专测。')
+    if plan['config'].get('runtime', {}).get('cuda_graphs'):
+        doc['caveats'].append('VLA-Adapter 以 CUDA 图运行固定形状的模块（视觉编码器、投影层、语言模型各层、动作头）：'
+                              '动作与常规执行逐位一致，推理耗时与功耗明显降低；其他模型按常规执行。')
     triton = [m for m in plan['config']['enabled_methods']
               if m != 'fp16' and plan['config']['quantization'].get(m, {}).get('kernel') == 'triton']
     if triton:

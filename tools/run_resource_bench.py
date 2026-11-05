@@ -209,6 +209,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None, kernel="tinygemm",
+                cuda_graphs=False,
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -236,7 +237,9 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
             kwargs['seed'] = job['seed']
     else:
         from embodiq.backends.adapter.policy import VLAAdapterPolicy as PolicyClass
-        kwargs = {}
+        kwargs = {"cuda_graphs": True} if cuda_graphs else {}
+    if cuda_graphs and model != "vla_adapter":
+        raise ValueError("cuda_graphs is implemented for vla_adapter only")
 
     quant_apply = None
     quant_meta = {"method": "fp16", "scope": []}
@@ -387,6 +390,7 @@ def main() -> int:
     ap.add_argument("--quant-artifact", type=Path)
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"), help="int4 kernel")
+    ap.add_argument("--cuda-graphs", action="store_true", help="VLA-Adapter: CUDA graphs (as the evaluator)")
     ap.add_argument("--fastwam-mode", default="first_frame",
                     choices=("first_frame", "idm"))
     ap.add_argument("--gpu", type=int, default=0)
@@ -488,6 +492,7 @@ def main() -> int:
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
                 keep_file=Path(jobs[suite]['keep_file']) if args.quant == 'rtn_mixed' and jobs else args.keep_bf16,
                 kernel=jobs[suite].get('kernel', 'tinygemm') if jobs else args.kernel,
+                cuda_graphs=bool(jobs[suite].get('cuda_graphs')) if jobs else args.cuda_graphs,
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))
             doc["suites"][suite] = report
