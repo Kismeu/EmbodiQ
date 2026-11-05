@@ -382,7 +382,9 @@ def generate_report(root):
                      if any((read(f).get('run') or {}).get('contended') for f in rollout_records(root, j))})
     if shared:
         doc['caveats'].append(f'{len(shared)} 个组合的闭环评测与其他用户的进程共用过显卡（{"、".join(shared[:4])}'
-                              f'{" 等" if len(shared) > 4 else ""}）：成功率不受影响；速度、显存与功耗只取自独占显卡的资源专测。')
+                              f'{" 等" if len(shared) > 4 else ""}）：速度、显存与功耗只取自独占显卡的资源专测。'
+                              '共用显卡时，约 1% 的回合会因微小数值差异走出不同轨迹（实测均为成功回合、完成步数不同），'
+                              '成功率不受影响，但逐回合结果不保证与其他评测完全一致。')
     if plan['config'].get('runtime', {}).get('cuda_graphs'):
         doc['caveats'].append('VLA-Adapter 以 CUDA 图运行固定形状的模块（视觉编码器、投影层、语言模型各层、动作头）：'
                               '动作与常规执行逐位一致，推理耗时与功耗明显降低；其他模型按常规执行。')
