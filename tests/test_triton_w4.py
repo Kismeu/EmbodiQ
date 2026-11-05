@@ -36,6 +36,7 @@ def test_config_rule_is_deterministic():
 def test_spec_hash_separates_the_kernels():
     assert QuantSpec(method='rtn').spec_hash == '5ef2ddd0'                     # unchanged default
     assert QuantSpec(method='rtn', kernel='triton').spec_hash != '5ef2ddd0'
+    assert QuantSpec(method='rtn', kernel='triton').id == 'rtn-w4g128-triton'
 
 
 def test_cpu_fallback_matches_the_effective_weight():

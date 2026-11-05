@@ -209,6 +209,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None, kernel="tinygemm",
+                cuda_graphs=False,
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -236,7 +237,9 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
             kwargs['seed'] = job['seed']
     else:
         from embodiq.backends.adapter.policy import VLAAdapterPolicy as PolicyClass
-        kwargs = {}
+        kwargs = {"cuda_graphs": True} if cuda_graphs else {}
+    if cuda_graphs and model != "vla_adapter":
+        raise ValueError("cuda_graphs is implemented for vla_adapter only")
 
     quant_apply = None
     quant_meta = {"method": "fp16", "scope": []}
@@ -295,6 +298,17 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 raise RuntimeError("policy returned no executable action")
             return elapsed
 
+        # CUDA graphs are recorded per input signature (here: per instruction length)
+        # after a few eager calls; record them all before any timing, or the timed
+        # passes carry ~1 s recordings (seen: mean 107 ms against a 50 ms p95).
+        recording_queries = 0
+        if cuda_graphs:
+            from embodiq.core.cudagraph import WARMUP as GRAPH_WARMUP
+            for _ in range(GRAPH_WARMUP + 1):
+                for o in observations:
+                    one_query(o)
+                    recording_queries += 1
+
         # Warmup: 20 queries, cycling the real inputs. The first is reported on
         # its own -- it carries lazy kernel/autotune cost that does not recur.
         warm = [one_query(observations[i % len(observations)])
@@ -352,6 +366,7 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
             "cold_start": {"load_s": load_s, "first_query_s": first_query_s,
                            "warmup_tail_mean_s": warmup_tail_s,
                            "warmup_queries": warmup_queries,
+                           "graph_recording_queries": recording_queries,
                            "nvml_sampler_hz": load_sampler_hz},
             "latency": latency,
             # Serialized exactly as the closed-loop results do, derived
@@ -387,6 +402,7 @@ def main() -> int:
     ap.add_argument("--quant-artifact", type=Path)
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"), help="int4 kernel")
+    ap.add_argument("--cuda-graphs", action="store_true", help="VLA-Adapter: CUDA graphs (as the evaluator)")
     ap.add_argument("--fastwam-mode", default="first_frame",
                     choices=("first_frame", "idm"))
     ap.add_argument("--gpu", type=int, default=0)
@@ -470,6 +486,8 @@ def main() -> int:
         "validation_only": False,
         "plan_sha256": hashlib.sha256(args.job_plan.read_bytes()).hexdigest() if args.job_plan else None,
         "contended_before": before,
+        # CPU load of the machine (other users' jobs): latency here is largely CPU-bound
+        "load_average_before": os.getloadavg()[0], "cpu_count": os.cpu_count(),
         "suites": {},
     }
     by_suite = {s: [t for t in inputs["tasks"] if t["suite"] == s] for s in suites}
@@ -488,6 +506,7 @@ def main() -> int:
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
                 keep_file=Path(jobs[suite]['keep_file']) if args.quant == 'rtn_mixed' and jobs else args.keep_bf16,
                 kernel=jobs[suite].get('kernel', 'tinygemm') if jobs else args.kernel,
+                cuda_graphs=bool(jobs[suite].get('cuda_graphs')) if jobs else args.cuda_graphs,
                 warmup_queries=warmup, measured_passes=passes)
             all_actions.update(report.pop("_actions"))
             doc["suites"][suite] = report
@@ -501,6 +520,7 @@ def main() -> int:
 
     after = other_processes(args.gpu)
     doc["contended_after"] = after
+    doc["load_average_after"] = os.getloadavg()[0]
     doc["contended"] = bool(before or after)
     doc["phase"] = "complete"
     doc["finished"] = time.strftime("%FT%T%z")

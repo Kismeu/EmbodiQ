@@ -185,6 +185,8 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
         cmd += ["--save-videos"]
     if job.get("record", "off") != "off":
         cmd += ["--record", job["record"]]
+    if job.get("cuda_graphs"):
+        cmd += ["--cuda-graphs"]
     if job.get("kernel") and job["quant"] != "fp16":
         cmd += ["--kernel", job["kernel"]]
     if job["quant"] == "rtn_mixed":
