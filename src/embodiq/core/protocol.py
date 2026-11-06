@@ -89,6 +89,8 @@ PROTOCOLS["unified.v2"] = RolloutProtocol(
     seed_base=0, episode_seed_fn="constant", replan_steps=None, reseed_each_episode=True,
 )
 PROTOCOLS["unified.v3"] = replace(PROTOCOLS["unified.v2"], name="unified.v3", seed_base=42)
+# LIBERO-plus (embodiq.benchmarks.liberoplus): v3 on perturbed tasks, one trial each
+PROTOCOLS["liberoplus.v1"] = replace(PROTOCOLS["unified.v3"], name="liberoplus.v1", num_trials_per_task=1)
 
 # Screening tier: 10 trials/task = 100 eps/suite, 1/5 the cost. Decides; does not
 # publish. At p~0.85 the Wilson half-width is +/-3.6 pts at 100 eps vs +/-1.6 at
