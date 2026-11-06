@@ -403,6 +403,7 @@ def main() -> int:
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"), help="int4 kernel")
     ap.add_argument("--cuda-graphs", action="store_true", help="VLA-Adapter: CUDA graphs (as the evaluator)")
+    ap.add_argument("--deterministic", action="store_true", help="deterministic CUDA algorithms (as the evaluator)")
     ap.add_argument("--fastwam-mode", default="first_frame",
                     choices=("first_frame", "idm"))
     ap.add_argument("--gpu", type=int, default=0)
@@ -453,6 +454,9 @@ def main() -> int:
             ap.error('with --job-plan the artifact comes from the plan')
         if any(j['fastwam_mode'] != args.fastwam_mode for j in jobs.values()):
             ap.error('temporal mode differs from managed plan')
+        if len({bool(j.get('deterministic')) for j in jobs.values()}) > 1:
+            ap.error('deterministic mode differs between suites of the plan')
+        args.deterministic = args.deterministic or any(j.get('deterministic') for j in jobs.values())
 
     before = other_processes(args.gpu)
     if before and not args.allow_contention:
@@ -468,6 +472,8 @@ def main() -> int:
                       DIFFSYNTH_SKIP_DOWNLOAD="true", TOKENIZERS_PARALLELISM="false")
     from embodiq.backends.compat import tf_cpu_guard
     tf_cpu_guard.apply()
+    from embodiq.core import determinism
+    determinism_state = determinism.enable() if args.deterministic else determinism.state()
 
     out = args.out or (OUT_ROOT / f"{args.model}_{args.quant}.json")
     doc = {
@@ -486,6 +492,7 @@ def main() -> int:
         "validation_only": False,
         "plan_sha256": hashlib.sha256(args.job_plan.read_bytes()).hexdigest() if args.job_plan else None,
         "contended_before": before,
+        "determinism": determinism_state,
         # CPU load of the machine (other users' jobs): latency here is largely CPU-bound
         "load_average_before": os.getloadavg()[0], "cpu_count": os.cpu_count(),
         "suites": {},

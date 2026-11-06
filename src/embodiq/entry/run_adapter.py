@@ -172,6 +172,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--quant", default="fp16", choices=sorted(QUANT_PRESETS))
     ap.add_argument("--cuda-graphs", action="store_true",
                     help="VLA-Adapter: record fixed-shape blocks as CUDA graphs (same actions, less CPU)")
+    ap.add_argument("--deterministic", action="store_true",
+                    help="deterministic CUDA algorithms only (embodiq.core.determinism); "
+                         "raises if an operation has none")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"),
                     help="int4 kernel: tinygemm (all results so far) or the fused Triton kernel")
     ap.add_argument("--keep-bf16", type=Path,
@@ -277,6 +280,10 @@ def main(argv: list[str] | None = None) -> int:
         if hsa is not None:
             quant_meta["hsa"] = dataclasses.asdict(hsa)
 
+    if args.deterministic:
+        from embodiq.core import determinism
+        determinism.enable()
+
     # Load the model ONCE for the whole suite.
     policy_kwargs = {}
     if args.model == "fastwam":
@@ -334,6 +341,8 @@ def main(argv: list[str] | None = None) -> int:
            # instead of a silent mismatch.
            "embodiq_source_hash_basis": "paths relative to src/embodiq"}
     versions = _versions()
+    from embodiq.core import determinism
+    versions["determinism"] = determinism.state()
     if proto.name in ("unified.v2", "unified.v3"):
         if versions.get("mujoco") != "3.3.2" or versions.get("robosuite") != "1.4.1":
             policy.unload()

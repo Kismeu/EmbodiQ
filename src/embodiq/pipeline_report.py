@@ -59,6 +59,9 @@ def validate_rollout(root, plan, job):
             raise ValueError(f'keep list mismatch in {path}')
         if job['quant'] in {'awq', 'hsa'} and (d['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
             raise ValueError(f'{job["quant"]} artifact mismatch in {path}')
+        determinism = ((d.get('run') or {}).get('versions') or {}).get('determinism') or {}
+        if bool(determinism.get('deterministic')) != bool(job.get('deterministic')):
+            raise ValueError(f'deterministic mode differs from the plan in {path}')
         conditions.add(matrix.condition_identity(d['policy'], d['quant'], d['protocol']))
         episodes = d['episodes']
         if len(episodes) != job['trials'] or [e['episode_idx'] for e in episodes] != list(range(job['trials'])):
@@ -168,6 +171,8 @@ def validate_resource(root, plan, model, method):
                 raise ValueError(f'resource policy {key} mismatch')
         if bool((b['policy'].get('extra') or {}).get('cuda_graphs')) != bool(job.get('cuda_graphs')):
             raise ValueError('resource CUDA-graph setting differs from the plan')
+        if bool((d.get('determinism') or {}).get('deterministic')) != bool(job.get('deterministic')):
+            raise ValueError('resource deterministic mode differs from the plan')
         if model == 'fastwam':
             for key in ('action_infer_mode', 'dataset_stats_sha256', 'compile_action_infer', 'sigma_shift', 'num_inference_steps', 'input_hw'):
                 if b['policy']['extra'].get(key) != p['policy']['extra'].get(key):
@@ -388,6 +393,10 @@ def generate_report(root):
     if plan['config'].get('runtime', {}).get('cuda_graphs'):
         doc['caveats'].append('VLA-Adapter 以 CUDA 图运行固定形状的模块（视觉编码器、投影层、语言模型各层、动作头）：'
                               '动作与常规执行逐位一致，推理耗时与功耗明显降低；其他模型按常规执行。')
+    if plan['config'].get('runtime', {}).get('deterministic'):
+        doc['caveats'].append('确定性模式：评测进程只使用确定性的 CUDA 算法（embodiq.core.determinism），'
+                              '同一显卡型号、驱动与库版本下重复评测的逐回合结果应一致；'
+                              '与非确定性模式下的结果相比，个别回合的完成步数可能不同。')
     triton = [m for m in plan['config']['enabled_methods']
               if m != 'fp16' and plan['config']['quantization'].get(m, {}).get('kernel') == 'triton']
     if triton:

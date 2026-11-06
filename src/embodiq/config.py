@@ -111,6 +111,8 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     for method in methods:
         if quant.get(method, {}).get("kernel", "tinygemm") not in ("tinygemm", "triton"):
             errors.append(f"quantization.{method}.kernel must be tinygemm or triton")
+    if not isinstance(config.get("runtime", {}).get("deterministic", False), bool):
+        errors.append("runtime.deterministic must be true or false")
     budget = quant.get("rtn_mixed", {}).get("budget", 0.02)
     if "rtn_mixed" in methods and (not isinstance(budget, (int, float)) or not 0 < budget <= 0.2):
         errors.append("quantization.rtn_mixed.budget must be in (0, 0.2]")
@@ -178,6 +180,8 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     job["kernel"] = q["kernel"]
                 if config.get("runtime", {}).get("cuda_graphs") and family == "vla_adapter":
                     job["cuda_graphs"] = True   # implemented for VLA-Adapter; others run eagerly
+                if config.get("runtime", {}).get("deterministic"):
+                    job["deterministic"] = True
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
                 if method == "rtn_mixed":
