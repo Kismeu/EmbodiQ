@@ -1,0 +1,86 @@
+{
+  "schema": "embodiq/baseline-spec/1",
+  "name": "libero_quant_v1",
+  "title": "EmbodiQ LIBERO quantization baseline v1",
+  "runs_root": "/data/jyc/tmp/embodiq_trial/runs",
+  "notes": [
+    "All cells from one deterministic-mode run (20261106_155433_0ed45de8e1, configs/libero_quant_v1.json): reruns on the same GPU model, driver and libraries reproduce episode by episode.",
+    "W4 = 4-bit weights, group size 128, tinygemm kernel; int8 fallback for layers the int4 kernel cannot take. VLA-Adapter runs fixed-shape blocks as CUDA graphs (bit-identical actions).",
+    "AWQ = awq_reference_port_v2 (official llm-awq algorithm, mean|x| floored at 1% of its max).",
+    "RTN W4 + sensitive bf16 (0.02) keeps the most sensitive layers in bf16 within 2% of the in-scope parameters, chosen per model and suite on training frames."
+  ],
+  "cells": {
+    "vla_adapter/fp16": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "vla_adapter/rtn": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "vla_adapter/rtn_mixed@0.02": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "vla_adapter/awq": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "openvla/fp16": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "openvla/rtn": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "openvla/rtn_mixed@0.02": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "openvla/awq": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "fastwam/fp16": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "fastwam/rtn": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "fastwam/rtn_mixed@0.02": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    },
+    "fastwam/awq": {
+      "libero_spatial": "20261106_155433_0ed45de8e1",
+      "libero_object": "20261106_155433_0ed45de8e1",
+      "libero_goal": "20261106_155433_0ed45de8e1",
+      "libero_10": "20261106_155433_0ed45de8e1"
+    }
+  }
+}
