@@ -11,6 +11,15 @@ The subset manifest (``tools/make_liberoplus_subset.py``) is the single source o
 what an episode is: which task, which init-state file and index (each verified by
 sha256 here), and which instruction the policy gets -- the BDDL's own, not
 ``task.language``, which leaks the perturbation id into the prompt.
+
+Checked on the real benchmark (2026-11-09): perturbations render as intended, except
+"Robot Initial States". LIBERO-plus's ``set_init_state`` restores the base task's arm
+joints, so every robot variant starts from the same pose; the variant only shifts the
+controller's nullspace target, and after the settle steps the arm differs by up to
+~0.25 rad per joint but the gripper by under 4 cm. That category is therefore a mild
+perturbation here, as in LIBERO-plus's own evaluation, which uses the same call.
+
+Environment: ``env/setup_liberoplus.sh``.
 """
 from __future__ import annotations
 
