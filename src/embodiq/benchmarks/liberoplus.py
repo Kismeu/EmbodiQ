@@ -16,8 +16,8 @@ Checked on the real benchmark (2026-11-09): perturbations render as intended, ex
 "Robot Initial States". LIBERO-plus's ``set_init_state`` restores the base task's arm
 joints, so every robot variant starts from the same pose; the variant only shifts the
 controller's nullspace target, and after the settle steps the arm differs by up to
-~0.25 rad per joint but the gripper by under 4 cm. That category is therefore a mild
-perturbation here, as in LIBERO-plus's own evaluation, which uses the same call.
+~0.25 rad per joint but the gripper by under 4 cm (LIBERO-plus's own evaluation makes the
+same call). Small as that is, it is the hardest category for VLA-Adapter: 35% vs 98% clean.
 
 Environment: ``env/setup_liberoplus.sh``.
 """

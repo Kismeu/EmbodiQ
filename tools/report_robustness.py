@@ -83,9 +83,11 @@ def bootstrap_delta_srs(tasks, a, b, clean_a, clean_b, seed=0) -> list[float]:
 
 
 def clean_rate(baseline: dict | None, model: str, method: str) -> float | None:
+    """``method`` as the baseline names a row: ``rtn``, or ``rtn_mixed@0.02`` for a variant."""
     if baseline is None:
         return None
-    row = next((r for r in baseline["rows"] if (r["model"], r["method"], r["variant"]) == (model, method, "")), None)
+    name, _, variant = method.partition("@")
+    row = next((r for r in baseline["rows"] if (r["model"], r["method"], r["variant"]) == (model, name, variant)), None)
     return row.get("four_suite_mean") if row else None
 
 
@@ -118,7 +120,8 @@ def report(manifest: dict, model: str, runs: dict, baseline: dict | None) -> dic
 def markdown(doc: dict) -> str:
     methods = list(doc["methods"])
     lines = [f"# Scene robustness: {doc['model']} on {doc['manifest']} ({doc['n_tasks']} perturbed tasks)", "",
-             "Rates are post-stratified to the whole LIBERO-plus benchmark. Retention = rate / clean LIBERO rate.", "",
+             "Rates are post-stratified to the whole LIBERO-plus benchmark. Retention R = rate / clean LIBERO rate. "
+             "Δ: paired difference against FP16 on the subset's tasks (unweighted, McNemar exact p).", "",
              "| Category | " + " | ".join(methods) + " |", "|---|" + "---|" * len(methods)]
     for c in [c for c in CATEGORIES if any(c in doc["methods"][m]["by_category"] for m in methods)]:
         cells = []
@@ -150,7 +153,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--model", required=True)
-    ap.add_argument("--run", action="append", required=True, help="method=evaluator output directory")
+    ap.add_argument("--run", action="append", required=True,
+                    help="method[@variant]=evaluator output directory (variant as in the baseline, e.g. rtn_mixed@0.02)")
     ap.add_argument("--baseline", type=Path, help="frozen baseline.json for the clean rates")
     ap.add_argument("--out", type=Path, required=True)
     args = ap.parse_args()
