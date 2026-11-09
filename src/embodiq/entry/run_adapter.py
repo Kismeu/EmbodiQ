@@ -186,6 +186,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="HSA residual budget: share of input channels kept in "
                          "high precision (default 0.01)")
     ap.add_argument("--protocol", default=None)
+    ap.add_argument("--benchmark", default="libero", choices=("libero", "liberoplus"),
+                    help="liberoplus: perturbed tasks of a frozen subset (embodiq.benchmarks.liberoplus)")
+    ap.add_argument("--benchmark-manifest", type=Path,
+                    help="LIBERO-plus subset manifest (tools/make_liberoplus_subset.py)")
+    ap.add_argument("--liberoplus-root", type=Path, help="LIBERO-plus checkout (default $EMB_ROOT/LIBERO-plus)")
     ap.add_argument("--trials", type=int, default=50)
     ap.add_argument("--tasks", default="", help="comma-separated task ids; default all")
     ap.add_argument("--claim-tasks", action="store_true",
@@ -202,6 +207,18 @@ def main(argv: list[str] | None = None) -> int:
                     help="write an in-flight checkpoint every N episodes so a stop "
                          "costs N episodes instead of a whole task (0 disables)")
     args = ap.parse_args(argv)
+    liberoplus = None
+    if args.benchmark == "liberoplus":
+        from embodiq.benchmarks import liberoplus as lp
+        if args.benchmark_manifest is None:
+            ap.error("--benchmark liberoplus requires --benchmark-manifest")
+        args.protocol = args.protocol or lp.PROTOCOL
+        if args.protocol != lp.PROTOCOL or args.trials != 1:
+            ap.error(f"--benchmark liberoplus runs protocol {lp.PROTOCOL} with --trials 1")
+        liberoplus = (lp.load_manifest(args.benchmark_manifest), args.liberoplus_root or lp.default_root())
+        lp.activate(liberoplus[1])   # before anything imports libero
+    elif args.benchmark_manifest is not None or args.liberoplus_root is not None:
+        ap.error("--benchmark-manifest/--liberoplus-root apply to --benchmark liberoplus only")
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
     if args.cuda_graphs and args.model != "vla_adapter":
@@ -329,8 +346,12 @@ def main(argv: list[str] | None = None) -> int:
         source_hash.update(path.read_bytes())
 
     factory = env_factory(args.model)
+    if liberoplus is not None:
+        from embodiq.benchmarks.liberoplus import LiberoPlusEnvFactory
+        factory = LiberoPlusEnvFactory(factory, *liberoplus)
     task_ids = ([int(t) for t in args.tasks.split(",") if t != ""]
-                or list(range(factory.n_tasks(args.suite))))
+                or (factory.task_ids(args.suite) if liberoplus is not None
+                    else list(range(factory.n_tasks(args.suite)))))
     args.out.mkdir(parents=True, exist_ok=True)
 
     git = {"embodiq": _git_sha(EMB_ROOT / "embodiq"),
@@ -343,6 +364,9 @@ def main(argv: list[str] | None = None) -> int:
     versions = _versions()
     from embodiq.core import determinism
     versions["determinism"] = determinism.state()
+    if liberoplus is not None:
+        versions["liberoplus"] = {"commit": _git_sha(liberoplus[1]), "manifest": liberoplus[0]["name"],
+                                  "manifest_sha256": liberoplus[0]["sha256"]}
     if proto.name in ("unified.v2", "unified.v3"):
         if versions.get("mujoco") != "3.3.2" or versions.get("robosuite") != "1.4.1":
             policy.unload()
@@ -467,6 +491,8 @@ def main(argv: list[str] | None = None) -> int:
                 rec.aux.update(initial_state_id=ep, initial_state_file_sha256=state_file_sha256,
                                initial_state_sha256=hashlib.sha256(state_array.tobytes()).hexdigest(),
                                initial_state_dtype=str(state_array.dtype))
+                if liberoplus is not None:
+                    rec.aux.update(factory.episode_aux(args.suite, task_id))
                 print(f"[{args.suite}] task {task_id} episode {ep + 1}/{proto.num_trials_per_task} "
                       f"status={rec.status.value} successes={tr.n_success} errors={tr.n_error}", flush=True)
                 # Checkpoint AFTER aux is filled in, so the saved episode carries the

@@ -1,0 +1,228 @@
+{
+ "schema": "embodiq/robustness-report/1",
+ "manifest": "liberoplus_subset_v1_k6",
+ "manifest_sha256": "17d22a5e6a65c6fd46395683fb71cbde3aadc5c8db1110c031195e4a563c9c9a",
+ "model": "vla_adapter",
+ "n_tasks": 833,
+ "baseline": "libero_quant_v1",
+ "methods": {
+  "fp16": {
+   "clean_rate": 0.976,
+   "rate": 0.612130275839147,
+   "by_category": {
+    "Camera Viewpoints": 0.4562226391494683,
+    "Robot Initial States": 0.35010752688172037,
+    "Language Instructions": 0.7499457818260682,
+    "Light Conditions": 0.7841506129597207,
+    "Background Textures": 0.7927509293680303,
+    "Sensor Noise": 0.5210285238392668,
+    "Objects Layout": 0.7424043715847002
+   },
+   "retention": {
+    "Camera Viewpoints": 0.4674412286367503,
+    "Robot Initial States": 0.3587167283624184,
+    "Language Instructions": 0.7683870715431027,
+    "Light Conditions": 0.803433005081681,
+    "Background Textures": 0.8122448046803589,
+    "Sensor Noise": 0.5338407006549865,
+    "Objects Layout": 0.7606602167876026
+   },
+   "srs": 0.6435319651067
+  },
+  "rtn": {
+   "clean_rate": 0.9384999999999999,
+   "rate": 0.534762379528081,
+   "by_category": {
+    "Camera Viewpoints": 0.3646028767979986,
+    "Robot Initial States": 0.2934408602150537,
+    "Language Instructions": 0.6747993927564523,
+    "Light Conditions": 0.6663747810858155,
+    "Background Textures": 0.76688351920694,
+    "Sensor Noise": 0.46002498438475914,
+    "Objects Layout": 0.6334426229508209
+   },
+   "retention": {
+    "Camera Viewpoints": 0.3884953402216288,
+    "Robot Initial States": 0.3126700694886028,
+    "Language Instructions": 0.7190190652705939,
+    "Light Conditions": 0.7100423879443959,
+    "Background Textures": 0.8171374738486309,
+    "Sensor Noise": 0.49017046817768695,
+    "Objects Layout": 0.6749521821532456
+   },
+   "srs": 0.5874981410149692,
+   "vs_fp16": {
+    "Camera Viewpoints": {
+     "n": 120,
+     "delta_pts": -9.166666666666666,
+     "p_value": 0.00341796875
+    },
+    "Robot Initial States": {
+     "n": 120,
+     "delta_pts": -5.833333333333333,
+     "p_value": 0.18924713134765625
+    },
+    "Language Instructions": {
+     "n": 120,
+     "delta_pts": -10.0,
+     "p_value": 0.004180908203125
+    },
+    "Light Conditions": {
+     "n": 122,
+     "delta_pts": -13.114754098360656,
+     "p_value": 0.0004024505615234375
+    },
+    "Background Textures": {
+     "n": 114,
+     "delta_pts": -5.263157894736842,
+     "p_value": 0.210113525390625
+    },
+    "Sensor Noise": {
+     "n": 120,
+     "delta_pts": -5.833333333333333,
+     "p_value": 0.11846923828125
+    },
+    "Objects Layout": {
+     "n": 117,
+     "delta_pts": -7.6923076923076925,
+     "p_value": 0.0224609375
+    }
+   },
+   "delta_srs": -0.056033824091730744,
+   "delta_srs_ci95": [
+    -0.08254027299433153,
+    -0.030572401512271807
+   ]
+  },
+  "rtn_mixed@0.02": {
+   "clean_rate": 0.9715,
+   "rate": 0.5783150548354921,
+   "by_category": {
+    "Camera Viewpoints": 0.4140087554721701,
+    "Robot Initial States": 0.35881720430107517,
+    "Language Instructions": 0.6947516807633921,
+    "Light Conditions": 0.7171628721541167,
+    "Background Textures": 0.7534076827757131,
+    "Sensor Noise": 0.5109306683322921,
+    "Objects Layout": 0.6995628415300557
+   },
+   "retention": {
+    "Camera Viewpoints": 0.42615414871041696,
+    "Robot Initial States": 0.369343493876557,
+    "Language Instructions": 0.7151329704203727,
+    "Light Conditions": 0.7382016182749528,
+    "Background Textures": 0.7755097094963593,
+    "Sensor Noise": 0.5259193703883603,
+    "Objects Layout": 0.720085271775662
+   },
+   "srs": 0.6100495118489544,
+   "vs_fp16": {
+    "Camera Viewpoints": {
+     "n": 120,
+     "delta_pts": -5.0,
+     "p_value": 0.14599609375
+    },
+    "Robot Initial States": {
+     "n": 120,
+     "delta_pts": 1.6666666666666667,
+     "p_value": 0.7744140625
+    },
+    "Language Instructions": {
+     "n": 120,
+     "delta_pts": -7.5,
+     "p_value": 0.03515625
+    },
+    "Light Conditions": {
+     "n": 122,
+     "delta_pts": -4.918032786885246,
+     "p_value": 0.0703125
+    },
+    "Background Textures": {
+     "n": 114,
+     "delta_pts": -2.631578947368421,
+     "p_value": 0.548828125
+    },
+    "Sensor Noise": {
+     "n": 120,
+     "delta_pts": -0.8333333333333334,
+     "p_value": 1.0
+    },
+    "Objects Layout": {
+     "n": 117,
+     "delta_pts": -1.7094017094017095,
+     "p_value": 0.8145294189453125
+    }
+   },
+   "delta_srs": -0.03348245325774557,
+   "delta_srs_ci95": [
+    -0.05549288099085681,
+    -0.010815248914316844
+   ]
+  },
+  "awq": {
+   "clean_rate": 0.971,
+   "rate": 0.5794616151545349,
+   "by_category": {
+    "Camera Viewpoints": 0.41640608713779437,
+    "Robot Initial States": 0.3212903225806451,
+    "Language Instructions": 0.7092821513771418,
+    "Light Conditions": 0.709865732632809,
+    "Background Textures": 0.7992565055762088,
+    "Sensor Noise": 0.49552363106391806,
+    "Objects Layout": 0.7173770491803289
+   },
+   "retention": {
+    "Camera Viewpoints": 0.42884252022429903,
+    "Robot Initial States": 0.3308860170758446,
+    "Language Instructions": 0.7304656553832563,
+    "Light Conditions": 0.7310666659452205,
+    "Background Textures": 0.823127194208248,
+    "Sensor Noise": 0.5103229980060948,
+    "Objects Layout": 0.7388023163546127
+   },
+   "srs": 0.6133590524567966,
+   "vs_fp16": {
+    "Camera Viewpoints": {
+     "n": 120,
+     "delta_pts": -2.5,
+     "p_value": 0.548828125
+    },
+    "Robot Initial States": {
+     "n": 120,
+     "delta_pts": -2.5,
+     "p_value": 0.629058837890625
+    },
+    "Language Instructions": {
+     "n": 120,
+     "delta_pts": -3.3333333333333335,
+     "p_value": 0.34375
+    },
+    "Light Conditions": {
+     "n": 122,
+     "delta_pts": -4.098360655737705,
+     "p_value": 0.2265625
+    },
+    "Background Textures": {
+     "n": 114,
+     "delta_pts": 0.8771929824561403,
+     "p_value": 1.0
+    },
+    "Sensor Noise": {
+     "n": 120,
+     "delta_pts": -2.5,
+     "p_value": 0.453125
+    },
+    "Objects Layout": {
+     "n": 117,
+     "delta_pts": -2.564102564102564,
+     "p_value": 0.5078125
+    }
+   },
+   "delta_srs": -0.030172912649903405,
+   "delta_srs_ci95": [
+    -0.051140140172206694,
+    -0.009583384657507299
+   ]
+  }
+ }
+}
