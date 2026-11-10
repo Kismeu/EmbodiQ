@@ -140,11 +140,42 @@ def freeze(spec: dict, workbench) -> dict:
                 row["four_suite_delta_pts"] = sum(c["vs_fp16"]["delta_pts"] for c in got.values()) / 4
         out.append(row)
     any_cell = next(iter(cells.values()))
-    return {"schema": SCHEMA, "name": spec["name"], "title": spec.get("title", ""),
+    doc = {"schema": SCHEMA, "name": spec["name"], "title": spec.get("title", ""),
             "frozen": time.strftime("%FT%T%z"), "benchmark": "libero",
             "protocol": any_cell["protocol"], "seed": any_cell["seed"], "trials_per_task": any_cell["trials"],
             "episode_fields": ["task_id", "episode_idx", "success", "env_steps", "initial_state_sha256"],
             "notes": spec.get("notes", []), "rows": out}
+    if "efficiency" in spec:
+        doc["efficiency"] = efficiency(spec["efficiency"], workbench, {(r["model"], r["method"], r["variant"]) for r in out})
+    return doc
+
+
+EFFICIENCY_FIELDS = ("query_ms", "per_action_ms", "query_p95_ms", "steady_nvml_gib", "energy_per_action_mj",
+                     "mean_power_w", "bits_per_param_in_scope", "compression_in_scope", "action_mean_abs_err",
+                     "gripper_agreement")
+
+
+def efficiency(spec: dict, workbench, rows: set) -> dict:
+    """One hardware profile's resource measurements: one validated run, one exclusive session.
+
+    Latency depends on the machine's load when measured, so a profile comes from a single
+    run's resource stages and is compared only with entries of the same profile.
+    """
+    run_id = spec["run"]
+    doc = workbench.report(run_id)
+    plan = p.read(workbench.path(run_id) / "plan.json")
+    out = []
+    for a in doc["aggregates"]:
+        key = (a["model"], a["method"], workbench._variant(plan, a["method"]))
+        if key not in rows:
+            continue
+        out.append({"model": key[0], "method": key[1], "variant": key[2],
+                    **{k: a.get(k) for k in EFFICIENCY_FIELDS}})
+    missing = rows - {(r["model"], r["method"], r["variant"]) for r in out}
+    if missing:
+        raise ValueError(f"efficiency run {run_id} has no resource measurement for {sorted(missing)}")
+    return {"profile": spec["profile"], "hardware": spec.get("hardware", {}), "run_id": run_id,
+            "report_sha256": p.digest(workbench.path(run_id) / "report/report.json"), "rows": out}
 
 
 NAMES = {"fp16": "FP16", "rtn": "RTN W4", "rtn_mixed": "RTN W4 + sensitive bf16", "awq": "AWQ W4", "hsa": "HSA"}

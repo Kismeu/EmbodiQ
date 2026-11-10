@@ -186,6 +186,18 @@ def other_processes(gpu: int) -> list[dict]:
     return rows
 
 
+def device_info(gpu: int) -> dict:
+    """The hardware a measurement belongs to: efficiency is compared within one profile only."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,memory.total,power.limit",
+                              "--format=csv,noheader", "-i", str(gpu)],
+                             capture_output=True, text=True, timeout=30, check=True).stdout
+        name, driver, memory, power = (x.strip() for x in out.strip().split(","))
+        return {"name": name, "driver": driver, "memory_total": memory, "power_limit": power}
+    except Exception as exc:                      # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 # -- the measurement -------------------------------------------------------
 
 def disk_bytes(path: Path) -> int:
@@ -495,6 +507,7 @@ def main() -> int:
         "determinism": determinism_state,
         # CPU load of the machine (other users' jobs): latency here is largely CPU-bound
         "load_average_before": os.getloadavg()[0], "cpu_count": os.cpu_count(),
+        "device": device_info(args.gpu),
         "suites": {},
     }
     by_suite = {s: [t for t in inputs["tasks"] if t["suite"] == s] for s in suites}
