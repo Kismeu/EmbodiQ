@@ -85,7 +85,7 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
         raise ValueError('automated comparison currently requires first_frame')
     if cfg.get('runtime', {}).get('compile_action_infer') or cfg.get('runtime', {}).get('hsa_enabled'):
         raise ValueError('compiled inference and HSA are not enabled in this pipeline')
-    if not cfg.get('resource', {}).get('measure', True):
+    if not cfg.get('resource', {}).get('measure', True) and cfg['benchmark']['name'] != 'liberoplus':
         raise ValueError('one-command evaluation requires the resource measurement stage')
     if not cfg.get('resource', {}).get('exclusive_gpu_required', True):
         raise ValueError('resource measurement requires an exclusive GPU')
@@ -145,7 +145,7 @@ def create_pipeline(config, out_root=None):
         sid = f'rollout.{job["model"]}.{job["quant"]}.{job["suite"]}'
         stages.append({'job_id': sid, 'stage': 'rollout', 'job': job,
                        'depends_on': deps, 'status': 'planned', 'attempts': 0})
-    for model in config['models']:
+    for model in config['models'] if config['resource'].get('measure', True) else ():
         for method in config['enabled_methods']:
             deps = [s['job_id'] for s in stages if s['stage'] == 'rollout'
                     and s['job']['model'] == model and s['job']['quant'] == method]
@@ -355,6 +355,17 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None,
                 p = ROOT / row['path']
                 expected[p] = (row['sha256'], f'resource observation changed: {p}')
                 files.add(p)
+    for job in plan['jobs']:
+        if job.get('benchmark') == 'liberoplus':
+            # the frozen subset and every BDDL / init-state file it names, against its hashes
+            from embodiq.benchmarks.liberoplus import load_manifest
+            files.add(Path(job['benchmark_manifest']))
+            lib = Path(job['liberoplus_root']) / 'libero/libero'
+            for t in load_manifest(job['benchmark_manifest'])['tasks']:
+                if t['suite'] == job['suite']:
+                    for name, sha in ((t['bddl'], t['bddl_sha256']), (t['init_file'], t['init_sha256'])):
+                        expected[lib / name] = (sha, f'LIBERO-plus file changed: {name}')
+                        files.add(lib / name)
     episodes = read(plan['episode_source'])
     for task in episodes['tasks']:
         if task['suite'] in selected_suites:

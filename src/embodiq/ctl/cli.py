@@ -190,7 +190,8 @@ def main(argv: list[str] | None = None) -> int:
             from embodiq.config import build_plan
             jobs = build_plan(config)
             print(json.dumps({'profile': config['profile'], 'rollout_jobs': len(jobs),
-                              'resource_jobs': len(config['models']) * len(config['enabled_methods']),
+                              'resource_jobs': (len(config['models']) * len(config['enabled_methods'])
+                                                if config['resource'].get('measure', True) else 0),
                               'report_jobs': 1, 'jobs': jobs}, ensure_ascii=False, indent=2))
             return 0
         from embodiq.web.server import APIError, clean_name

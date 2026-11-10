@@ -37,6 +37,12 @@ def _expand(value: Any) -> Any:
     return value
 
 
+def _rooted(path: str | Path) -> Path:
+    """A config path: absolute as given, else relative to the EmbodiQ checkout."""
+    path = Path(_expand(str(path)))
+    return (path if path.is_absolute() else Path(__file__).resolve().parents[2] / path).resolve()
+
+
 def load_config(path: str | Path) -> dict[str, Any]:
     path = Path(path)
     if not path.is_file():
@@ -62,7 +68,17 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     if config.get("schema") != SCHEMA:
         errors.append(f"schema must be {SCHEMA!r}")
     protocol = config.get("protocol")
-    if protocol != "unified.v3":
+    bench = config.get("benchmark", {})
+    plus = bench.get("name") == "liberoplus"
+    if plus:
+        # robustness on a frozen LIBERO-plus subset (embodiq.benchmarks.liberoplus)
+        if protocol != "liberoplus.v1" or config.get("trials_per_task") != 1:
+            errors.append("the liberoplus benchmark runs protocol 'liberoplus.v1' with trials_per_task 1")
+        if not bench.get("manifest"):
+            errors.append("benchmark.manifest (a LIBERO-plus subset manifest) is required")
+        if config.get("resource", {}).get("measure", False):
+            errors.append("resource.measure must be false for liberoplus: efficiency does not depend on the scene")
+    elif protocol != "unified.v3":
         errors.append("protocol must be 'unified.v3' for the formal matrix")
     suites = config.get("benchmark", {}).get("suites", [])
     if set(suites) - SUITES or not suites:
@@ -70,12 +86,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     profile = config.get("profile", "formal")
     if profile != "formal":
         errors.append("only formal evaluation is supported")
-    if profile == "formal" and config.get("trials_per_task") != 50:
+    if profile == "formal" and not plus and config.get("trials_per_task") != 50:
         errors.append("trials_per_task must be 50 for the formal matrix")
     if config.get("seed") != 42:
         errors.append("seed must be 42 for the frozen episode manifest")
-    if config.get("benchmark", {}).get("name") != "libero":
-        errors.append("only the libero benchmark is supported")
+    if bench.get("name") not in ("libero", "liberoplus"):
+        errors.append("benchmark.name must be libero or liberoplus")
     if len(suites) != len(set(suites)):
         errors.append("benchmark.suites must not contain duplicates")
     models = config.get("models", {})
@@ -147,6 +163,13 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
         raise ValueError("invalid experiment config: " + "; ".join(errors))
     jobs: list[dict[str, Any]] = []
     suites = config["benchmark"]["suites"]
+    plus_tasks = None
+    if config["benchmark"]["name"] == "liberoplus":
+        from embodiq.benchmarks.liberoplus import default_root, load_manifest
+        manifest_path = _rooted(config["benchmark"]["manifest"])
+        manifest = load_manifest(manifest_path)
+        plus_tasks = {s: sorted(t["task_id"] for t in manifest["tasks"] if t["suite"] == s) for s in suites}
+        plus_root = _rooted(config["benchmark"].get("root") or default_root())
     for family, model in config["models"].items():
         for method in config["enabled_methods"]:
             q = config["quantization"][method]
@@ -171,7 +194,7 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "artifact": q.get("artifact"),
                     "hsa_rho": q.get("rho", 0.01) if method == "hsa" else None,
                     "fastwam_mode": config["runtime"].get("fastwam_mode", "first_frame"),
-                    "task_ids": list(range(10)),
+                    "task_ids": plus_tasks[suite] if plus_tasks is not None else list(range(10)),
                     "checkpoint_every": config.get("checkpoint_every", 1),
                     "save_videos": config.get("save_videos", False),
                     "record": config.get("record", "off"),
@@ -182,6 +205,9 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     job["cuda_graphs"] = True   # implemented for VLA-Adapter; others run eagerly
                 if config.get("runtime", {}).get("deterministic"):
                     job["deterministic"] = True
+                if plus_tasks is not None:
+                    job.update(benchmark="liberoplus", benchmark_manifest=str(manifest_path),
+                               liberoplus_root=str(plus_root))
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
                 if method == "rtn_mixed":

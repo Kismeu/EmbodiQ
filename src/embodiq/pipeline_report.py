@@ -21,6 +21,13 @@ def matrix_module():
     return module
 
 
+def robustness_module():
+    spec = importlib.util.spec_from_file_location('pipeline_robustness', ROOT / 'tools/report_robustness.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def rollout_root(root, job):
     return root / 'results' / job['quant'] / job['model'] / job['suite']
 
@@ -32,7 +39,14 @@ def rollout_records(root, job):
 def validate_rollout(root, plan, job):
     paths = rollout_records(root, job)
     ids = []
-    frozen = {(t['suite'], t['task_id']): t for t in read(root / 'episode_manifest.json')['tasks']}
+    plus = job.get('benchmark') == 'liberoplus'
+    if plus:
+        # one episode per perturbed task, identified by the frozen subset manifest
+        from embodiq.benchmarks.liberoplus import load_manifest
+        subset = load_manifest(job['benchmark_manifest'])
+        frozen = {(t['suite'], t['task_id']): t for t in subset['tasks']}
+    else:
+        frozen = {(t['suite'], t['task_id']): t for t in read(root / 'episode_manifest.json')['tasks']}
     expected = dataclasses.asdict(dataclasses.replace(PROTOCOLS[job['protocol']],
                                num_trials_per_task=job['trials'], seed_base=job['seed'],
                                save_videos=job.get('save_videos', False),
@@ -68,9 +82,14 @@ def validate_rollout(root, plan, job):
             raise ValueError(f'incomplete/duplicate episodes in {path}')
         f = frozen[(job['suite'], task)]
         for ep in episodes:
-            ref = f['episodes'][ep['episode_idx']]
             aux = ep.get('aux') or {}
-            if ep['seed'] != ref['seed'] or aux.get('initial_state_sha256') != ref['state_sha256']:
+            if plus:
+                same = (ep['seed'] == job['seed'] and aux.get('initial_state_file_sha256') == f['init_sha256']
+                        and (aux.get('liberoplus') or {}).get('manifest_sha256') == subset['sha256'])
+            else:
+                ref = f['episodes'][ep['episode_idx']]
+                same = ep['seed'] == ref['seed'] and aux.get('initial_state_sha256') == ref['state_sha256']
+            if not same:
                 raise ValueError(f'episode identity mismatch in {path}')
             if ep['status'] not in {'success', 'timeout'}:
                 raise ValueError(f'error/invalid episode in {path}')
@@ -84,7 +103,7 @@ def validate_rollout(root, plan, job):
             raise ValueError(f'run not finalized in {path}')
     if sorted(ids) != sorted(job['task_ids']) or len(conditions) != 1:
         raise ValueError(f'missing/extra/duplicate tasks or mixed conditions: {job["model"]}/{job["suite"]}')
-    if plan['config']['profile'] == 'formal':
+    if plan['config']['profile'] == 'formal' and not plus:
         cells, problems = matrix.load_cells({job['quant']: [str(rollout_root(root, job))]})
         matrix.validate_episode_manifest(cells, problems, root / 'episode_manifest.json')
         cell = cells.get((job['model'], job['quant'], job['suite']))
@@ -263,7 +282,9 @@ def validate_stage(root, plan, stage):
         return validate_rollout(root, plan, stage['job'])
     if stage['stage'] == 'resource':
         return validate_resource(root, plan, stage['model'], stage['method'])
-    paths = [root / 'report' / name for name in ('report.json', 'report.md', 'cells.csv', 'tradeoffs.png', 'tradeoffs.svg')]
+    names = (('report.json', 'report.md') if plan['config']['benchmark']['name'] == 'liberoplus' else
+             ('report.json', 'report.md', 'cells.csv', 'tradeoffs.png', 'tradeoffs.svg'))
+    paths = [root / 'report' / name for name in names]
     d = read(paths[0])
     if d['run_id'] != plan['run_id'] or d['problems'] or not d['complete']:
         raise ValueError('report did not pass admission')
@@ -295,6 +316,8 @@ def generate_report(root):
         raise ValueError('plan mismatch')
     if state.get('input_identity_sha256') != digest(root / 'input_identity.json'):
         raise ValueError('input identity mismatch')
+    if plan['config']['benchmark']['name'] == 'liberoplus':
+        return generate_robustness_report(root, state, plan)
     problems, rows = [], []
     if plan['config']['profile'] == 'formal':
         matrix = matrix_module()
@@ -471,6 +494,61 @@ def plot(doc, out):
     for ext in ('png', 'svg'):
         fig.savefig(out / f'tradeoffs.{ext}', dpi=160)
     plt.close(fig)
+
+
+def _admitted_stages(root, plan, state, problems):
+    for stage in state['jobs']:
+        if stage['stage'] == 'report':
+            continue
+        try:
+            if stage['status'] != 'complete':
+                raise ValueError(f'stage status is {stage["status"]}')
+            paths = validate_stage(root, plan, stage)
+            if any(stage.get('outputs', {}).get(str(p)) != digest(p) for p in paths):
+                raise ValueError('stage output changed after completion')
+        except (ValueError, KeyError, OSError, TypeError) as exc:
+            problems.append(f'{stage["job_id"]}: {exc}')
+
+
+def generate_robustness_report(root, state, plan):
+    """LIBERO-plus run: per model, the scene-robustness report (tools/report_robustness.py)."""
+    from embodiq.benchmarks.liberoplus import load_manifest
+    problems = []
+    _admitted_stages(root, plan, state, problems)
+    cfg = plan['config']
+    suites = cfg['benchmark']['suites']
+    manifest = load_manifest(plan['jobs'][0]['benchmark_manifest'])
+    baseline_path = cfg['benchmark'].get('baseline')
+    baseline = read(ROOT / baseline_path if not Path(baseline_path).is_absolute() else baseline_path) \
+        if baseline_path else None
+    rr = robustness_module()
+    out_dir = root / 'report'
+    out_dir.mkdir(exist_ok=True)
+    reports, sections = {}, []
+    if not problems:
+        for model in cfg['models']:
+            runs = {}
+            for method in cfg['enabled_methods']:
+                q = cfg['quantization'][method]
+                name = method + (f"@{q.get('budget', 0.02):g}" if method == 'rtn_mixed' else '')
+                runs[name] = [rollout_root(root, j) for j in plan['jobs'] if (j['model'], j['quant']) == (model, method)]
+            try:
+                doc = rr.report(manifest, model, runs, baseline, suites)
+            except (ValueError, KeyError) as exc:
+                problems.append(f'{model}: {exc}')
+                continue
+            (out_dir / f'robustness_{model}.json').write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n')
+            reports[model] = f'robustness_{model}.json'
+            sections.append(rr.markdown(doc))
+    doc = {'schema': 'embodiq/robustness-run/1', 'run_id': plan['run_id'], 'plan_sha256': state['plan_sha256'],
+           'input_identity_sha256': state['input_identity_sha256'], 'benchmark': 'liberoplus',
+           'manifest': manifest['name'], 'manifest_sha256': manifest['sha256'], 'suites': suites,
+           'baseline': baseline['name'] if baseline else None, 'reports': reports,
+           'problems': problems, 'complete': not problems}
+    (out_dir / 'report.md').write_text('\n'.join(sections) if sections else
+                                       '# Robustness report incomplete\n\n' + '\n'.join(f'- {p}' for p in problems) + '\n')
+    (out_dir / 'report.json').write_text(json.dumps(doc, ensure_ascii=False, indent=1) + '\n')
+    return doc
 
 
 if __name__ == '__main__':
