@@ -98,11 +98,13 @@ def _python_for_job(job: dict) -> str:
     if job.get('python'):
         return job['python']
     model = job["model"]
-    key = "EMBODIQ_PYTHON_" + model.upper().replace("-", "_")
+    # LIBERO-plus replaces the libero package: its jobs run in the model's cloned "_plus" env
+    plus = "_PLUS" if job.get("benchmark") == "liberoplus" else ""
+    key = "EMBODIQ_PYTHON_" + model.upper().replace("-", "_") + plus
     override = os.environ.get(key)
     if override:
         return override
-    return f"/data/jyc/tools/anaconda3/envs/{ENV_NAME[model]}/bin/python"
+    return f"/data/jyc/tools/anaconda3/envs/{ENV_NAME[model]}{plus.lower()}/bin/python"
 
 
 def _resolve_checkpoint(job: dict) -> Path | None:
@@ -189,6 +191,9 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
         cmd += ["--cuda-graphs"]
     if job.get("deterministic"):
         cmd += ["--deterministic"]
+    if job.get("benchmark") == "liberoplus":
+        cmd += ["--benchmark", "liberoplus", "--benchmark-manifest", str(job["benchmark_manifest"]),
+                "--liberoplus-root", str(job["liberoplus_root"])]
     if job.get("kernel") and job["quant"] != "fp16":
         cmd += ["--kernel", job["kernel"]]
     if job["quant"] == "rtn_mixed":
@@ -208,6 +213,13 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
                HF_HUB_DISABLE_TELEMETRY="1", TOKENIZERS_PARALLELISM="false", PYTHONUNBUFFERED="1")
     root = Path(__file__).resolve().parents[2]
     env['PYTHONPATH'] = str(root / 'src') + os.pathsep + env.get('PYTHONPATH', '')
+    if job.get("benchmark") == "liberoplus":
+        # the sensor-noise wrapper's ImageMagick needs the env's own libstdc++, which must
+        # be loaded before the older system one TensorFlow pulls in (env/setup_liberoplus.sh)
+        prefix = Path(cmd[0]).resolve().parents[1]
+        env["MAGICK_HOME"] = str(prefix)
+        if (prefix / "lib/libstdc++.so.6").is_file():
+            env["LD_PRELOAD"] = str(prefix / "lib/libstdc++.so.6")
     if job.get('safe_weight_loading'):
         env['TORCH_FORCE_WEIGHTS_ONLY_LOAD'] = '1'
         env.pop('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', None)
@@ -221,6 +233,8 @@ def rescue_command(job: dict, *, rollout: Path, gpu: int, mode: str = "backward"
     The reference is the same checkpoint at full precision: RTN/AWQ/HSA are all
     applied in-process at load, so the job's checkpoint is the FP16 one.
     """
+    if job.get("benchmark") == "liberoplus":
+        raise ValueError("failure attribution is not available on LIBERO-plus runs yet")
     _, env = command_for_job(job, output=rollout, gpu=gpu)
     ckpt = _resolve_checkpoint(job)
     cmd = [_python_for_job(job), "-m", "embodiq.entry.rescue", "--rollout", str(rollout),

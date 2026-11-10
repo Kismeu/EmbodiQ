@@ -34,10 +34,12 @@ SUITES = ("libero_spatial", "libero_object", "libero_goal", "libero_10")
 BOOTSTRAP = 2000
 
 
-def outcomes(manifest: dict, out_dir: Path) -> dict:
-    """(suite, task_id) -> success for one method; refuses results of another manifest or protocol."""
+def outcomes(manifest: dict, out_dir, suites=SUITES) -> dict:
+    """(suite, task_id) -> success for one method, from one evaluator output directory or a list
+    of them (one per suite); refuses results of another manifest or protocol."""
     got = {}
-    for path in sorted(Path(out_dir).glob("*/*_results.json")):
+    dirs = [out_dir] if isinstance(out_dir, (str, Path)) else out_dir
+    for path in sorted(p for d in dirs for p in Path(d).glob("*/*_results.json")):
         d = json.loads(path.read_text())
         if d["protocol"]["name"] != PROTOCOL:
             raise ValueError(f"{path}: protocol {d['protocol']['name']}, expected {PROTOCOL}")
@@ -48,7 +50,8 @@ def outcomes(manifest: dict, out_dir: Path) -> dict:
             if e["status"] in ("env_error", "invalid"):
                 raise ValueError(f"{path}: episode {e['episode_idx']} is {e['status']}; rerun it")
             got[(d["task_suite"], d["task_id"])] = e["status"] == "success"
-    missing = [(t["suite"], t["task_id"]) for t in manifest["tasks"] if (t["suite"], t["task_id"]) not in got]
+    missing = [(t["suite"], t["task_id"]) for t in manifest["tasks"]
+               if t["suite"] in suites and (t["suite"], t["task_id"]) not in got]
     if missing:
         raise ValueError(f"{out_dir}: {len(missing)} subset tasks have no result (e.g. {missing[:3]})")
     return got
@@ -82,23 +85,26 @@ def bootstrap_delta_srs(tasks, a, b, clean_a, clean_b, seed=0) -> list[float]:
     return [deltas[int(0.025 * BOOTSTRAP)], deltas[int(0.975 * BOOTSTRAP) - 1]]
 
 
-def clean_rate(baseline: dict | None, model: str, method: str) -> float | None:
-    """``method`` as the baseline names a row: ``rtn``, or ``rtn_mixed@0.02`` for a variant."""
+def clean_rate(baseline: dict | None, model: str, method: str, suites=SUITES) -> float | None:
+    """Clean LIBERO rate over the same suites. ``method`` as the baseline names a row:
+    ``rtn``, or ``rtn_mixed@0.02`` for a variant."""
     if baseline is None:
         return None
     name, _, variant = method.partition("@")
     row = next((r for r in baseline["rows"] if (r["model"], r["method"], r["variant"]) == (model, name, variant)), None)
-    return row.get("four_suite_mean") if row else None
+    if row is None or any(s not in row["suites"] for s in suites):
+        return None
+    return sum(row["suites"][s]["success_rate"] for s in suites) / len(suites)
 
 
-def report(manifest: dict, model: str, runs: dict, baseline: dict | None) -> dict:
-    tasks = manifest["tasks"]
-    results = {m: outcomes(manifest, d) for m, d in runs.items()}
-    doc = {"schema": "embodiq/robustness-report/1", "manifest": manifest["name"],
+def report(manifest: dict, model: str, runs: dict, baseline: dict | None, suites=SUITES) -> dict:
+    tasks = [t for t in manifest["tasks"] if t["suite"] in suites]
+    results = {m: outcomes(manifest, d, suites) for m, d in runs.items()}
+    doc = {"schema": "embodiq/robustness-report/1", "manifest": manifest["name"], "suites": list(suites),
            "manifest_sha256": manifest["sha256"], "model": model, "n_tasks": len(tasks),
            "baseline": baseline["name"] if baseline else None, "methods": {}}
     for method, success in results.items():
-        clean = clean_rate(baseline, model, method)
+        clean = clean_rate(baseline, model, method, suites)
         entry = {"clean_rate": clean, **scores(tasks, success, clean)}
         if method != "fp16" and "fp16" in results:
             base = results["fp16"]
@@ -109,7 +115,7 @@ def report(manifest: dict, model: str, runs: dict, baseline: dict | None) -> dic
                     continue
                 test = mcnemar_delta([(base[k], success[k]) for k in keys])
                 entry["vs_fp16"][c] = {k: test[k] for k in ("n", "delta_pts", "p_value")}
-            clean_fp16 = clean_rate(baseline, model, "fp16")
+            clean_fp16 = clean_rate(baseline, model, "fp16", suites)
             if clean and clean_fp16:
                 entry["delta_srs"] = entry["srs"] - scores(tasks, base, clean_fp16)["srs"]
                 entry["delta_srs_ci95"] = bootstrap_delta_srs(tasks, base, success, clean_fp16, clean)

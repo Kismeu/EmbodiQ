@@ -146,7 +146,7 @@ def test_activate_refuses_after_libero_was_imported_or_without_assets(tmp_path):
 
 class FakeTask:
     def __init__(self, name):
-        self.name = name
+        self.name, self.problem_folder, self.bddl_file = name, 'libero_spatial', name + '.bddl'
 
 
 class FakeBase:
@@ -191,7 +191,15 @@ def test_factory_uses_the_manifest_state_and_prompt(tmp_path, monkeypatch):
     assert states.shape == (1, 8) and states[0, 0] == 0
     layout = next(t for t in tasks if t['suite'] == 'libero_spatial' and '_add_' in t['name'])
     assert factory.initial_states('libero_spatial', layout['task_id'], 1).shape == (1, 8)
-    assert factory.make('libero_spatial', view['task_id'])[0] == 'env'
+    made = []
+    import types
+    monkeypatch.setitem(sys.modules, 'libero.libero.envs', types.SimpleNamespace(
+        OffScreenRenderEnv=lambda **kw: made.append(kw) or types.SimpleNamespace(seed=made.append)))
+    monkeypatch.setitem(sys.modules, 'libero.libero', types.SimpleNamespace(get_libero_path=lambda k: '/b'))
+    factory.make('libero_spatial', view['task_id'], resolution=128, seed=42)
+    # the virtual name carries the camera perturbation; a str, not a Path
+    assert made == [{'bddl_file_name': f"/b/libero_spatial/{view['name']}.bddl",
+                     'camera_heights': 128, 'camera_widths': 128}, 42]
     aux = factory.episode_aux('libero_spatial', view['task_id'])['liberoplus']
     assert aux['category'] == 'Camera Viewpoints' and aux['manifest_sha256'] == 'm'
     with pytest.raises(ValueError, match='one trial'):
@@ -208,7 +216,7 @@ def test_factory_refuses_changed_files_or_a_different_task_order(tmp_path, monke
     with pytest.raises(ValueError, match='changed since'):
         factory.initial_states(first['suite'], first['task_id'], 1)
     base.names = list(reversed(base.names))
-    with pytest.raises(ValueError, match='the manifest says'):
+    with pytest.raises(ValueError, match='the manifest says'):   # checked before any env is built
         factory.make(first['suite'], first['task_id'])
 
 
@@ -257,8 +265,10 @@ def test_robustness_report_rates_retention_and_paired_delta(tmp_path):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(d))
         return out
-    baseline = {'name': 'b', 'rows': [{'model': 'm', 'method': 'fp16', 'variant': '', 'four_suite_mean': 1.0},
-                                      {'model': 'm', 'method': 'rtn', 'variant': '', 'four_suite_mean': 0.8}]}
+    def clean(rate):
+        return {s: {'success_rate': rate} for s in subset.SUITES}
+    baseline = {'name': 'b', 'rows': [{'model': 'm', 'method': 'fp16', 'variant': '', 'suites': clean(1.0)},
+                                      {'model': 'm', 'method': 'rtn', 'variant': '', 'suites': clean(0.8)}]}
     doc = rr.report(manifest, 'm', {'fp16': results('fp16', {'Camera Viewpoints'}),
                                     'rtn': results('rtn', {'Camera Viewpoints', 'Sensor Noise'})}, baseline)
     fp16, rtn = doc['methods']['fp16'], doc['methods']['rtn']
@@ -273,3 +283,111 @@ def test_robustness_report_rates_retention_and_paired_delta(tmp_path):
     next(bad.rglob('*.json')).unlink()
     with pytest.raises(ValueError, match='no result'):
         rr.outcomes(manifest, bad)
+
+
+def test_activate_restores_the_numpy_alias_liberoplus_uses(tmp_path):
+    orig, plus = fake_checkouts(tmp_path)
+    (plus / 'libero/libero/assets/scenes').mkdir(parents=True)
+    out = run_python('import numpy as np\nnp.__dict__.pop("float_", None)\n'
+                     f'from embodiq.benchmarks import liberoplus as lp; lp.activate({str(plus)!r})\n'
+                     'print(np.float_ is np.float64)', EMBODIQ_LIBEROPLUS_CONFIG=str(tmp_path / 'cfg'))
+    assert out.returncode == 0 and out.stdout.strip() == 'True', out.stderr[-500:]
+
+
+def plus_config(tmp_path, monkeypatch):
+    """The openvla test config switched to a 2-suite LIBERO-plus subset of the fake checkout."""
+    from test_pipeline import config
+    orig, plus = fake_checkouts(tmp_path)
+    tasks = subset.select(subset.catalog(plus, orig), 100)
+    manifest = tmp_path / 'subset.json'
+    manifest.write_text(json.dumps({'schema': lp.SCHEMA, 'name': 'fake', 'trials_per_task': 1, 'tasks': tasks}))
+    cfg = config(tmp_path)
+    cfg['benchmark'].update(name='liberoplus', suites=['libero_spatial', 'libero_goal'],
+                            manifest=str(manifest), root=str(plus))
+    cfg.update(protocol='liberoplus.v1', trials_per_task=1)
+    cfg['resource']['measure'] = False
+    monkeypatch.setenv('EMBODIQ_PYTHON_OPENVLA_PLUS', sys.executable)
+    return cfg, manifest, tasks
+
+
+def plus_worker(cmd, env, log, **kwargs):
+    """A LIBERO-plus evaluator: one episode per task, stamped with the manifest it ran."""
+    from test_report_matrix import run as result
+    if 'embodiq.pipeline_report' in cmd:
+        from embodiq import pipeline_report
+        return 0 if pipeline_report.generate_report(Path(cmd[-1]))['complete'] else 1
+    arg = lambda k: cmd[cmd.index(k) + 1]  # noqa: E731
+    manifest = lp.load_manifest(arg('--benchmark-manifest'))
+    entries = {t['task_id']: t for t in manifest['tasks'] if t['suite'] == arg('--suite')}
+    for task in map(int, arg('--tasks').split(',')):
+        d = result(method=arg('--quant'), suite=arg('--suite'), task=task)
+        d['policy']['checkpoint'] = arg('--checkpoint')
+        d['protocol'] = json.loads(json.dumps(__import__('dataclasses').asdict(
+            __import__('embodiq.core.protocol', fromlist=['x']).PROTOCOLS['liberoplus.v1'])))
+        ok = arg('--quant') == 'fp16' or entries[task]['category'] != 'Light Conditions'
+        d['episodes'] = [{'episode_idx': 0, 'seed': 42, 'status': 'success' if ok else 'timeout',
+                          'aux': {'initial_state_file_sha256': entries[task]['init_sha256'],
+                                  'liberoplus': {'manifest_sha256': manifest['sha256']}}}]
+        d['metrics'].update(n_episodes=1, n_success=int(ok), n_timeout=int(not ok))
+        d['run']['status'] = 'ok'
+        out = Path(arg('--out')) / arg('--suite') / f'gpu0_task{task}_results.json'
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(d))
+    return 0
+
+
+def test_pipeline_runs_a_liberoplus_subset_and_reports_robustness(tmp_path, monkeypatch):
+    from test_pipeline import fake_bind
+    monkeypatch.setattr(p, 'pipeline_preflight', lambda plan: [])
+    monkeypatch.setattr(p, 'bind_inputs', fake_bind)
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    monkeypatch.setattr(p, 'run_child', plus_worker)
+    cfg, manifest, tasks = plus_config(tmp_path, monkeypatch)
+    root, state = p.create_pipeline(cfg, tmp_path / 'runs')
+    plan = p.read(root / 'plan.json')
+    assert {s['stage'] for s in plan['stages']} == {'rollout', 'report'}      # no resource stage
+    job = plan['jobs'][0]
+    assert job['task_ids'] == sorted(t['task_id'] for t in tasks if t['suite'] == job['suite'])
+    rollout = next(s for s in plan['stages'] if s['stage'] == 'rollout')
+    cmd, env = p.stage_command(root, plan, rollout, 0)
+    assert cmd[cmd.index('--benchmark') + 1] == 'liberoplus' and cmd[cmd.index('--benchmark-manifest') + 1] == str(manifest)
+    assert 'MAGICK_HOME' in env
+    assert p.execute_pipeline(root) == 0
+    doc = p.read(root / 'report/report.json')
+    assert doc['complete'] and doc['reports'] == {'openvla': 'robustness_openvla.json'}
+    rob = p.read(root / 'report/robustness_openvla.json')
+    assert rob['suites'] == ['libero_spatial', 'libero_goal']
+    assert rob['methods']['rtn']['by_category']['Light Conditions'] == 0
+    assert rob['methods']['rtn']['vs_fp16']['Light Conditions']['delta_pts'] == -100
+
+
+def test_liberoplus_rollout_from_another_manifest_is_rejected(tmp_path, monkeypatch):
+    from test_pipeline import fake_bind
+    monkeypatch.setattr(p, 'pipeline_preflight', lambda plan: [])
+    monkeypatch.setattr(p, 'bind_inputs', fake_bind)
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+
+    def other_manifest(cmd, env, log, **kwargs):
+        code = plus_worker(cmd, env, log, **kwargs)
+        for f in Path(tmp_path / 'runs').rglob('*_results.json'):
+            d = json.loads(f.read_text())
+            d['episodes'][0]['aux']['liberoplus']['manifest_sha256'] = 'other'
+            f.write_text(json.dumps(d))
+        return code
+    monkeypatch.setattr(p, 'run_child', other_manifest)
+    cfg, *_ = plus_config(tmp_path, monkeypatch)
+    root, _ = p.create_pipeline(cfg, tmp_path / 'runs')
+    assert p.execute_pipeline(root) != 0
+    assert any('episode identity mismatch' in str(j.get('error')) for j in p.read(root / 'run.json')['jobs'])
+
+
+def test_liberoplus_config_rules():
+    from embodiq.config import validate_config
+    from embodiq.pipeline import prepare_config
+    cfg = prepare_config(p.ROOT / 'configs/stage_fp16_rtn.json')
+    cfg['benchmark'].update(name='liberoplus', manifest='configs/benchmarks/liberoplus_subset_v1.json')
+    errors = validate_config(cfg)
+    assert any("protocol 'liberoplus.v1'" in e for e in errors) and any('resource.measure' in e for e in errors)
+    cfg.update(protocol='liberoplus.v1', trials_per_task=1)
+    cfg['resource']['measure'] = False
+    assert validate_config(cfg) == []

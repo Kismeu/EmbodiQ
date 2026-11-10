@@ -60,13 +60,16 @@ MODEL_LABELS = {
     "vla_adapter": "VLA-Adapter Pro",
     "fastwam": "FastWAM",
 }
-# Where each method's runs live. Add AWQ/HSA directories here when 1.2/1.3
-# deliver their artifacts; nothing else in this file needs to change.
+# Where each method's pre-pipeline runs live. Methods evaluated only by the managed
+# pipeline have no default here: pass their result directory with --source METHOD=PATH.
+# The frozen baseline (tools/freeze_baseline.py, baselines/) is the reference table for
+# pipeline runs.
 METHOD_SOURCES: dict[str, tuple[str, ...]] = {
     "fp16": ("results/baseline_unified_v3_20260919/full",),
     "rtn": ("results/stage5_rtn_full",),
-    "awq": ("results/stage6_awq_full",),
-    "hsa": ("results/stage7_hsa_full",),
+    "rtn_mixed": (),
+    "awq": (),
+    "hsa": (),
 }
 METHOD_LABELS = {"fp16": "原精度", "rtn": "RTN", "rtn_mixed": "RTN+敏感层", "awq": "AWQ", "hsa": "HSA"}
 BASELINE_METHOD = "fp16"

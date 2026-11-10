@@ -74,6 +74,10 @@ def activate(root: Path) -> None:
         os.replace(tmp, target)
     os.environ["LIBERO_CONFIG_PATH"] = str(CONFIG_DIR)
     sys.path.insert(0, str(root))
+    # its sensor-noise code uses np.float_ (removed in NumPy 2; FastWAM's env has 2.x),
+    # an alias of float64, so this restores the same dtype rather than changing behaviour
+    if not hasattr(np, "float_"):
+        np.float_ = np.float64
 
 
 def check_active(root: Path) -> None:
@@ -114,7 +118,17 @@ class LiberoPlusEnvFactory:
         bddl = self.root / "libero/libero" / entry["bddl"]
         if hashlib.sha256(bddl.read_bytes()).hexdigest() != entry["bddl_sha256"]:
             raise ValueError(f"{bddl} changed since the manifest was frozen")
-        return self.base.make(suite, task_id, resolution=resolution, seed=seed)
+        # What every model repo's get_libero_env does (OffScreenRenderEnv on the task's BDDL,
+        # square cameras, then seed), with the path as a string: LIBERO-plus parses it with
+        # `in`, which FastWAM's pathlib.Path breaks. The name is the task's own, which for
+        # camera / robot / noise variants is virtual ("<base>_view_..._initstate_...bddl"):
+        # the env wrapper reads the perturbation from it and opens the base file checked above.
+        from libero.libero import get_libero_path
+        from libero.libero.envs import OffScreenRenderEnv
+        name = os.path.join(get_libero_path("bddl_files"), task.problem_folder, task.bddl_file)
+        env = OffScreenRenderEnv(bddl_file_name=name, camera_heights=resolution, camera_widths=resolution)
+        env.seed(seed)
+        return env, entry["prompt"]
 
     def dummy_action(self):
         return self.base.dummy_action()
