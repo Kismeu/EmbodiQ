@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # LIBERO-plus (robustness benchmark) next to a model's environment, without touching it.
 #   usage: bash env/setup_liberoplus.sh vlaadapter      -> env vlaadapter_plus
+#          (likewise openvla -> openvla_plus, fastwam -> fastwam_plus)
 #
 # LIBERO-plus replaces the libero package, so it gets a cloned env and is selected per
 # process by embodiq.benchmarks.liberoplus (sys.path + LIBERO_CONFIG_PATH), never via
@@ -24,5 +25,7 @@ git -C "$PLUS" checkout 4976dc3
 [ -d "$PLUS/libero/libero/assets/scenes" ] || { echo "unzip assets.zip into $PLUS/libero/libero/assets first" >&2; exit 1; }
 
 conda create -y -q --clone "$BASE" -n "${BASE}_plus"
-conda run -n "${BASE}_plus" pip install "Wand==0.6.13" "scikit-image==0.22.0"
+# scikit-image built for the env's NumPy major (FastWAM's env has NumPy 2)
+SKIMAGE=$(conda run -n "${BASE}_plus" python -c "import numpy; print('0.25.2' if numpy.__version__[0] == '2' else '0.22.0')")
+conda run -n "${BASE}_plus" pip install "Wand==0.6.13" "scikit-image==$SKIMAGE"
 conda install -y -q -n "${BASE}_plus" -c conda-forge imagemagick
