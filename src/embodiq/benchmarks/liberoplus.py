@@ -74,6 +74,10 @@ def activate(root: Path) -> None:
         os.replace(tmp, target)
     os.environ["LIBERO_CONFIG_PATH"] = str(CONFIG_DIR)
     sys.path.insert(0, str(root))
+    # its sensor-noise code uses np.float_ (removed in NumPy 2; FastWAM's env has 2.x),
+    # an alias of float64, so this restores the same dtype rather than changing behaviour
+    if not hasattr(np, "float_"):
+        np.float_ = np.float64
 
 
 def check_active(root: Path) -> None:

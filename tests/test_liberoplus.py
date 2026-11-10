@@ -273,3 +273,12 @@ def test_robustness_report_rates_retention_and_paired_delta(tmp_path):
     next(bad.rglob('*.json')).unlink()
     with pytest.raises(ValueError, match='no result'):
         rr.outcomes(manifest, bad)
+
+
+def test_activate_restores_the_numpy_alias_liberoplus_uses(tmp_path):
+    orig, plus = fake_checkouts(tmp_path)
+    (plus / 'libero/libero/assets/scenes').mkdir(parents=True)
+    out = run_python('import numpy as np\nnp.__dict__.pop("float_", None)\n'
+                     f'from embodiq.benchmarks import liberoplus as lp; lp.activate({str(plus)!r})\n'
+                     'print(np.float_ is np.float64)', EMBODIQ_LIBEROPLUS_CONFIG=str(tmp_path / 'cfg'))
+    assert out.returncode == 0 and out.stdout.strip() == 'True', out.stderr[-500:]
