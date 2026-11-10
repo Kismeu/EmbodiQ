@@ -146,7 +146,7 @@ def test_activate_refuses_after_libero_was_imported_or_without_assets(tmp_path):
 
 class FakeTask:
     def __init__(self, name):
-        self.name = name
+        self.name, self.problem_folder, self.bddl_file = name, 'libero_spatial', name + '.bddl'
 
 
 class FakeBase:
@@ -191,7 +191,15 @@ def test_factory_uses_the_manifest_state_and_prompt(tmp_path, monkeypatch):
     assert states.shape == (1, 8) and states[0, 0] == 0
     layout = next(t for t in tasks if t['suite'] == 'libero_spatial' and '_add_' in t['name'])
     assert factory.initial_states('libero_spatial', layout['task_id'], 1).shape == (1, 8)
-    assert factory.make('libero_spatial', view['task_id'])[0] == 'env'
+    made = []
+    import types
+    monkeypatch.setitem(sys.modules, 'libero.libero.envs', types.SimpleNamespace(
+        OffScreenRenderEnv=lambda **kw: made.append(kw) or types.SimpleNamespace(seed=made.append)))
+    monkeypatch.setitem(sys.modules, 'libero.libero', types.SimpleNamespace(get_libero_path=lambda k: '/b'))
+    factory.make('libero_spatial', view['task_id'], resolution=128, seed=42)
+    # the virtual name carries the camera perturbation; a str, not a Path
+    assert made == [{'bddl_file_name': f"/b/libero_spatial/{view['name']}.bddl",
+                     'camera_heights': 128, 'camera_widths': 128}, 42]
     aux = factory.episode_aux('libero_spatial', view['task_id'])['liberoplus']
     assert aux['category'] == 'Camera Viewpoints' and aux['manifest_sha256'] == 'm'
     with pytest.raises(ValueError, match='one trial'):
@@ -208,7 +216,7 @@ def test_factory_refuses_changed_files_or_a_different_task_order(tmp_path, monke
     with pytest.raises(ValueError, match='changed since'):
         factory.initial_states(first['suite'], first['task_id'], 1)
     base.names = list(reversed(base.names))
-    with pytest.raises(ValueError, match='the manifest says'):
+    with pytest.raises(ValueError, match='the manifest says'):   # checked before any env is built
         factory.make(first['suite'], first['task_id'])
 
 
