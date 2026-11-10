@@ -1,6 +1,6 @@
 # EmbodiQ LIBERO quantization baseline v1
 
-Frozen 2026-11-09 · protocol `unified.v3` · seed 42 · 50 trials × 10 tasks per suite.
+Frozen 2026-11-10 · protocol `unified.v3` · seed 42 · 50 trials × 10 tasks per suite.
 
 Success rate (Wilson 95% CI); Δ is paired against FP16 on the same initial states (McNemar exact p).
 

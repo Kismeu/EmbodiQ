@@ -82,5 +82,16 @@
       "libero_goal": "20261106_155433_0ed45de8e1",
       "libero_10": "20261106_155433_0ed45de8e1"
     }
+  },
+  "efficiency": {
+    "profile": "nvidia-l40-48gb",
+    "run": "20261106_155433_0ed45de8e1",
+    "hardware": {
+      "gpu": "NVIDIA L40 (48 GB)",
+      "driver": "560.35.03",
+      "torch": "2.2.0+cu121",
+      "cpu_count": 96,
+      "note": "declared, not recorded by the resource bench of this run; the bench records them from now on"
+    }
   }
 }

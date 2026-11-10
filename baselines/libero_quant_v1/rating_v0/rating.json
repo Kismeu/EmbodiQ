@@ -1,0 +1,621 @@
+{
+ "schema": "embodiq-rating/v0",
+ "baseline": "libero_quant_v1",
+ "hardware_profile": "nvidia-l40-48gb",
+ "hardware": {
+  "gpu": "NVIDIA L40 (48 GB)",
+  "driver": "560.35.03",
+  "torch": "2.2.0+cu121",
+  "cpu_count": 96,
+  "note": "declared, not recorded by the resource bench of this run; the bench records them from now on"
+ },
+ "robustness": {
+  "vla_adapter": "liberoplus_subset_v1_k6"
+ },
+ "rules": {
+  "reliability_pct": [
+   95.0,
+   90.0,
+   80.0,
+   65.0
+  ],
+  "robustness_srs": [
+   0.8,
+   0.7,
+   0.6,
+   0.5
+  ],
+  "latency_ms_per_action": [
+   10.0,
+   20.0,
+   50.0,
+   100.0
+  ],
+  "memory_gib": [
+   4.0,
+   8.0,
+   16.0,
+   24.0
+  ],
+  "noninferiority_margin_pts": 3.0,
+  "noninferiority_cap": 3,
+  "srs_penalty": 0.025,
+  "weights": {
+   "reliability": 0.5,
+   "robustness": 0.3,
+   "efficiency": 0.2
+  },
+  "gate_min_reliability": 3,
+  "overall_cap": "at most the weakest rated dimension + 1"
+ },
+ "entries": [
+  {
+   "model": "fastwam",
+   "method": "fp16",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 96.75,
+    "ci95_pct": [
+     95.97834896196423,
+     97.52165103803577
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 68.5039512378474,
+    "control_hz": 14.597698117119922,
+    "steady_gib": 24.0625,
+    "energy_per_action_j": 8.861136471334916,
+    "latency_stars": 2,
+    "memory_stars": 1,
+    "stars": 2
+   },
+   "overall": {
+    "stars": 3,
+    "score": 4.142857142857143,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "fastwam",
+   "method": "rtn",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 96.85,
+    "ci95_pct": [
+     96.08847138539245,
+     97.61152861460754
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": 0.1,
+     "ci95_pts": [
+      -0.7077096950752066,
+      0.9077096950752067
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 46.043574107189976,
+    "control_hz": 21.718557244752294,
+    "steady_gib": 16.87890625,
+    "energy_per_action_j": 7.749811263761202,
+    "latency_stars": 3,
+    "memory_stars": 2,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.428571428571429,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "fastwam",
+   "method": "rtn_mixed",
+   "variant": "0.02",
+   "reliability": {
+    "mean_pct": 96.35000000000001,
+    "ci95_pct": [
+     95.5345395600299,
+     97.16546043997012
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -0.4,
+     "ci95_pts": [
+      -1.231288173412004,
+      0.431288173412004
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 47.57741199185451,
+    "control_hz": 21.018377379820596,
+    "steady_gib": 16.97265625,
+    "energy_per_action_j": 7.92657996709149,
+    "latency_stars": 3,
+    "memory_stars": 2,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.428571428571429,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "fastwam",
+   "method": "awq",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 95.85,
+    "ci95_pct": [
+     94.98418161167346,
+     96.71581838832653
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": true,
+    "vs_fp16": {
+     "delta_pts": -0.9000000000000001,
+     "ci95_pts": [
+      -1.7751628760807867,
+      -0.02483712391921338
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 45.59375243168324,
+    "control_hz": 21.932829536204107,
+    "steady_gib": 17.037109375,
+    "energy_per_action_j": 7.766138193604837,
+    "latency_stars": 3,
+    "memory_stars": 2,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.428571428571429,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "openvla",
+   "method": "fp16",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 76.95,
+    "ci95_pct": [
+     75.22400158669181,
+     78.67599841330819
+    ],
+    "n_episodes": 2000,
+    "stars": 2,
+    "boundary": false
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 301.07524427585304,
+    "control_hz": 3.321428842166026,
+    "steady_gib": 15.08984375,
+    "energy_per_action_j": 65.97153104122228,
+    "latency_stars": 1,
+    "memory_stars": 3,
+    "stars": 2
+   },
+   "overall": {
+    "stars": 2,
+    "score": 2.0,
+    "deployable": false,
+    "gate_failures": [
+     "reliability below 3 stars"
+    ],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "openvla",
+   "method": "rtn",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 74.05000000000001,
+    "ci95_pct": [
+     72.23597418367956,
+     75.86402581632046
+    ],
+    "n_episodes": 2000,
+    "stars": 2,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -2.9,
+     "ci95_pts": [
+      -5.155653739699682,
+      -0.6443462603003172
+     ],
+     "noninferior": false,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 364.0956721579035,
+    "control_hz": 2.7465308611696795,
+    "steady_gib": 6.736328125,
+    "energy_per_action_j": 88.52331722567926,
+    "latency_stars": 1,
+    "memory_stars": 4,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 2,
+    "score": 2.285714285714286,
+    "deployable": false,
+    "gate_failures": [
+     "reliability below 3 stars",
+     "not non-inferior to FP16"
+    ],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "openvla",
+   "method": "rtn_mixed",
+   "variant": "0.02",
+   "reliability": {
+    "mean_pct": 75.5,
+    "ci95_pct": [
+     73.69052753636807,
+     77.30947246363193
+    ],
+    "n_episodes": 2000,
+    "stars": 2,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -1.45,
+     "ci95_pts": [
+      -3.698143622748544,
+      0.7981436227485446
+     ],
+     "noninferior": false,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 375.0701774594684,
+    "control_hz": 2.666167720327655,
+    "steady_gib": 6.904296875,
+    "energy_per_action_j": 89.38988856975918,
+    "latency_stars": 1,
+    "memory_stars": 4,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 2,
+    "score": 2.285714285714286,
+    "deployable": false,
+    "gate_failures": [
+     "reliability below 3 stars",
+     "not non-inferior to FP16"
+    ],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "openvla",
+   "method": "awq",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 77.8,
+    "ci95_pct": [
+     76.06239492711923,
+     79.53760507288077
+    ],
+    "n_episodes": 2000,
+    "stars": 2,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": 0.8500000000000001,
+     "ci95_pts": [
+      -1.3003270357290324,
+      3.0003270357290326
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "stars": null,
+    "reason": "not measured"
+   },
+   "efficiency": {
+    "per_action_ms": 381.920579339688,
+    "control_hz": 2.618345420738848,
+    "steady_gib": 6.845703125,
+    "energy_per_action_j": 90.53418541677314,
+    "latency_stars": 1,
+    "memory_stars": 4,
+    "stars": 3
+   },
+   "overall": {
+    "stars": 2,
+    "score": 2.285714285714286,
+    "deployable": false,
+    "gate_failures": [
+     "reliability below 3 stars"
+    ],
+    "provisional": true,
+    "missing": [
+     "robustness"
+    ]
+   }
+  },
+  {
+   "model": "vla_adapter",
+   "method": "fp16",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 97.6,
+    "ci95_pct": [
+     96.93220141173076,
+     98.26779858826923
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false
+   },
+   "robustness": {
+    "srs": 0.6435319651067,
+    "stars": 3,
+    "weakest": "Robot Initial States"
+   },
+   "efficiency": {
+    "per_action_ms": 6.425776731145257,
+    "control_hz": 155.62320974413493,
+    "steady_gib": 9.28515625,
+    "energy_per_action_j": 1.2113177230526337,
+    "latency_stars": 5,
+    "memory_stars": 3,
+    "stars": 4
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.2,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": false,
+    "missing": []
+   }
+  },
+  {
+   "model": "vla_adapter",
+   "method": "rtn",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 93.85,
+    "ci95_pct": [
+     92.81109890867496,
+     94.88890109132502
+    ],
+    "n_episodes": 2000,
+    "stars": 3,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -3.75,
+     "ci95_pts": [
+      -4.889352874215475,
+      -2.6106471257845256
+     ],
+     "noninferior": false,
+     "margin_pts": 3.0
+    },
+    "capped": "not non-inferior to FP16"
+   },
+   "robustness": {
+    "srs": 0.5874981410149692,
+    "stars": 1,
+    "weakest": "Robot Initial States",
+    "vs_fp16": {
+     "delta_srs": -0.056033824091730744,
+     "ci95": [
+      -0.08254027299433153,
+      -0.030572401512271807
+     ]
+    },
+    "penalty": "less robust than FP16 (ΔSRS 95% interval below -0.025)"
+   },
+   "efficiency": {
+    "per_action_ms": 10.54266747746927,
+    "control_hz": 94.85265490323958,
+    "steady_gib": 6.55078125,
+    "energy_per_action_j": 2.666554450625388,
+    "latency_stars": 4,
+    "memory_stars": 4,
+    "stars": 4
+   },
+   "overall": {
+    "stars": 2,
+    "score": 2.6,
+    "deployable": false,
+    "gate_failures": [
+     "not non-inferior to FP16"
+    ],
+    "provisional": false,
+    "missing": []
+   }
+  },
+  {
+   "model": "vla_adapter",
+   "method": "rtn_mixed",
+   "variant": "0.02",
+   "reliability": {
+    "mean_pct": 97.15,
+    "ci95_pct": [
+     96.42676266667172,
+     97.87323733332829
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -0.4499999999999999,
+     "ci95_pts": [
+      -1.2976136124085778,
+      0.39761361240857795
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "srs": 0.6100495118489544,
+    "stars": 3,
+    "weakest": "Robot Initial States",
+    "vs_fp16": {
+     "delta_srs": -0.03348245325774557,
+     "ci95": [
+      -0.05549288099085681,
+      -0.010815248914316844
+     ]
+    }
+   },
+   "efficiency": {
+    "per_action_ms": 10.501974577006575,
+    "control_hz": 95.22018861000086,
+    "steady_gib": 7.728515625,
+    "energy_per_action_j": 2.6504696055936527,
+    "latency_stars": 4,
+    "memory_stars": 4,
+    "stars": 4
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.2,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": false,
+    "missing": []
+   }
+  },
+  {
+   "model": "vla_adapter",
+   "method": "awq",
+   "variant": "",
+   "reliability": {
+    "mean_pct": 97.1,
+    "ci95_pct": [
+     96.36691058593435,
+     97.83308941406564
+    ],
+    "n_episodes": 2000,
+    "stars": 5,
+    "boundary": false,
+    "vs_fp16": {
+     "delta_pts": -0.5,
+     "ci95_pts": [
+      -1.3530010054083608,
+      0.35300100540836066
+     ],
+     "noninferior": true,
+     "margin_pts": 3.0
+    }
+   },
+   "robustness": {
+    "srs": 0.6133590524567966,
+    "stars": 3,
+    "weakest": "Robot Initial States",
+    "vs_fp16": {
+     "delta_srs": -0.030172912649903405,
+     "ci95": [
+      -0.051140140172206694,
+      -0.009583384657507299
+     ]
+    }
+   },
+   "efficiency": {
+    "per_action_ms": 10.812023219962914,
+    "control_hz": 92.48962748744727,
+    "steady_gib": 6.517578125,
+    "energy_per_action_j": 2.7071739535509183,
+    "latency_stars": 4,
+    "memory_stars": 4,
+    "stars": 4
+   },
+   "overall": {
+    "stars": 4,
+    "score": 4.2,
+    "deployable": true,
+    "gate_failures": [],
+    "provisional": false,
+    "missing": []
+   }
+  }
+ ]
+}

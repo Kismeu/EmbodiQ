@@ -92,3 +92,13 @@ def test_checkpoint_identity_covers_a_directory_or_a_single_file(tmp_path, unhas
         {'files': {str(d / 'a.bin'): '1', str(d / 'sub/b.bin'): '2'}}, str(d))
     with pytest.raises(ValueError):
         identity_of(identity, str(tmp_path / 'missing'))
+
+
+def test_efficiency_profile_comes_from_one_validated_run(app, backend):  # noqa: F811
+    run_id, model, suite = finished_run(app)
+    spec = spec_for(run_id, model, suite)
+    spec['efficiency'] = {'profile': 'test-gpu', 'run': run_id, 'hardware': {'gpu': 'X'}}
+    eff = fb.freeze(spec, app)['efficiency']
+    assert eff['profile'] == 'test-gpu' and eff['run_id'] == run_id and len(eff['report_sha256']) == 64
+    assert {(r['model'], r['method']) for r in eff['rows']} == {(model, 'fp16'), (model, 'rtn')}
+    assert all('per_action_ms' in r and 'steady_nvml_gib' in r for r in eff['rows'])
