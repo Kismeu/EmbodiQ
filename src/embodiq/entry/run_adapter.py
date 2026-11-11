@@ -148,6 +148,9 @@ def policy_class(model: str, repo: Path):
 
 
 def env_factory(model: str):
+    if model == "remote":
+        from embodiq.backends.libero_env import LiberoEnvFactory
+        return LiberoEnvFactory()
     if model == "fastwam":
         from embodiq.backends.fastwam.env import FastWAMEnvFactory
         return FastWAMEnvFactory()
@@ -157,7 +160,16 @@ def env_factory(model: str):
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", choices=("vla_adapter", "openvla", "fastwam"), default="vla_adapter")
+    ap.add_argument("--model", choices=("vla_adapter", "openvla", "fastwam", "remote"), default="vla_adapter",
+                    help="remote: a policy served elsewhere (embodiq.remote), see --remote-uri")
+    ap.add_argument("--remote-uri", help="websocket of the policy server, e.g. ws://host:8000")
+    ap.add_argument("--remote-format", default="openpi_libero", choices=("openpi_libero", "embodiq"),
+                    help="observation layout sent to the server (embodiq.remote.client)")
+    ap.add_argument("--remote-replan-steps", type=int,
+                    help="actions executed per query (default: the server's replan_steps, else its chunk length)")
+    ap.add_argument("--remote-model-id", help="name recorded for the served model (default: from its metadata)")
+    ap.add_argument("--remote-label", default="as-served",
+                    help="the served model's precision / compression, recorded as the condition (e.g. awq-w4g128)")
     ap.add_argument("--checkpoint", type=Path, help="explicit checkpoint directory")
     ap.add_argument("--repo-root", type=Path, help="native model source checkout")
     ap.add_argument("--dataset-stats", type=Path, help="FastWAM dataset statistics JSON")
@@ -219,6 +231,17 @@ def main(argv: list[str] | None = None) -> int:
         lp.activate(liberoplus[1])   # before anything imports libero
     elif args.benchmark_manifest is not None or args.liberoplus_root is not None:
         ap.error("--benchmark-manifest/--liberoplus-root apply to --benchmark liberoplus only")
+    remote = args.model == "remote"
+    if remote:
+        if not args.remote_uri:
+            ap.error("--model remote requires --remote-uri")
+        if args.quant != "fp16" or args.quant_artifact or args.keep_bf16 or args.cuda_graphs:
+            ap.error("a remote model is compressed where it is served: describe it with --remote-label, "
+                     "not --quant/--quant-artifact/--keep-bf16/--cuda-graphs")
+        if args.protocol is None:
+            ap.error("--model remote requires an explicit --protocol (e.g. unified.v3)")
+    elif args.remote_uri:
+        ap.error("--remote-uri applies to --model remote only")
     if args.fastwam_mode != "first_frame" and args.model != "fastwam":
         ap.error("--fastwam-mode applies only to --model fastwam")
     if args.cuda_graphs and args.model != "vla_adapter":
@@ -235,7 +258,9 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"--quant {args.quant} takes no artifact")
 
 
-    repo = args.repo_root or EMB_ROOT / {"openvla": "OpenVLA", "vla_adapter": "VLA-Adapter", "fastwam": "FastWAM"}[args.model]
+    # a remote model has no source here; the "model repo" recorded is this checkout
+    repo = (Path(__file__).resolve().parents[3] if remote else
+            args.repo_root or EMB_ROOT / {"openvla": "OpenVLA", "vla_adapter": "VLA-Adapter", "fastwam": "FastWAM"}[args.model])
     if not repo.is_dir():
         ap.error(f"model source directory does not exist: {repo}")
     if args.model == "fastwam":
@@ -245,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.dataset_stats is None or not args.dataset_stats.is_file():
             ap.error("FastWAM requires an existing --dataset-stats JSON")
     try:
-        PolicyClass = policy_class(args.model, repo)
+        PolicyClass = None if remote else policy_class(args.model, repo)
     except ValueError as exc:
         ap.error(str(exc))
     from embodiq.core.protocol import PROTOCOLS
@@ -263,8 +288,8 @@ def main(argv: list[str] | None = None) -> int:
         proto = dataclasses.replace(proto, seed_base=args.seed)
     if args.model in ("openvla", "fastwam") and args.checkpoint is None:
         ap.error(f"{args.model} requires --checkpoint")
-    ckpt = str(args.checkpoint or args.checkpoint_root / SUITE_TO_CKPT[args.suite])
-    if not (Path(ckpt).is_file() if args.model == "fastwam" else Path(ckpt).is_dir()):
+    ckpt = args.remote_uri if remote else str(args.checkpoint or args.checkpoint_root / SUITE_TO_CKPT[args.suite])
+    if not remote and not (Path(ckpt).is_file() if args.model == "fastwam" else Path(ckpt).is_dir()):
         ap.error(f"checkpoint directory does not exist: {ckpt}; set --checkpoint-root")
 
     quant_apply = None
@@ -309,10 +334,16 @@ def main(argv: list[str] | None = None) -> int:
                              action_infer_mode=args.fastwam_mode)
     if args.cuda_graphs:
         policy_kwargs["cuda_graphs"] = True
-    policy = PolicyClass(ckpt, args.suite, device_index=0, quant_apply=quant_apply, **policy_kwargs)
+    if remote:
+        from embodiq.remote.client import RemotePolicy
+        policy = RemotePolicy(args.remote_uri, args.remote_format, replan_steps=args.remote_replan_steps,
+                              model_id=args.remote_model_id)
+        quant_meta = {"method": "remote", "mode": "server", "scope": [], "label": args.remote_label}
+    else:
+        policy = PolicyClass(ckpt, args.suite, device_index=0, quant_apply=quant_apply, **policy_kwargs)
     t_load = time.time()
     policy.load()
-    policy.spec = dataclasses.replace(policy.spec, quant_id=args.quant)
+    policy.spec = dataclasses.replace(policy.spec, quant_id=args.remote_label if remote else args.quant)
     print(f"[{args.suite}/{args.quant}] model loaded in {time.time()-t_load:.1f}s", flush=True)
     if getattr(policy, "quant_report", None) is not None:
         quant_meta.update(policy.quant_report.accounting())
@@ -487,6 +518,8 @@ def main(argv: list[str] | None = None) -> int:
                                   accumulator=acc, recorder=recorder)
                 tr.episodes.append(rec)
                 import numpy as np
+                if remote:
+                    rec.aux["server_infer_ms"] = policy.episode_timing()
                 state_array = np.ascontiguousarray(states[ep])
                 rec.aux.update(initial_state_id=ep, initial_state_file_sha256=state_file_sha256,
                                initial_state_sha256=hashlib.sha256(state_array.tobytes()).hexdigest(),
