@@ -19,6 +19,8 @@ METHODS = {"fp16", "rtn", "rtn_mixed", "awq", "hsa"}
 SUITES = {"libero_spatial", "libero_object", "libero_goal", "libero_10"}
 AWQ_GENERATORS = {"vla_adapter", "openvla", "fastwam"}  # models with an automatic AWQ artifact generator
 _SCOPE_KEYS = {"openvla": {"llm"}, "vla_adapter": {"llm", "vision_dino", "vision_siglip", "projector", "action_head"}, "fastwam": {"video_dit", "action_dit"}}
+REMOTE_NAME = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
+REMOTE_FORMATS = {"openpi_libero", "embodiq"}
 _VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -95,8 +97,22 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     if len(suites) != len(set(suites)):
         errors.append("benchmark.suites must not contain duplicates")
     models = config.get("models", {})
-    if not models or set(models) - MODELS:
-        errors.append(f"models must be a nonempty subset of {sorted(MODELS)}")
+    remote = {n for n, row in models.items() if isinstance(row, dict) and row.get("family") == "remote"}
+    if not models or set(models) - MODELS - remote:
+        errors.append(f"models must be drawn from {sorted(MODELS)} or declare family 'remote'")
+    for name in remote:
+        # a policy served elsewhere (embodiq.remote): EmbodiQ applies no compression to it
+        row = models[name]
+        if name in MODELS or not REMOTE_NAME.fullmatch(name):
+            errors.append(f"remote model name {name!r} must be lowercase [a-z0-9_.-] and not a built-in model")
+        if not str(row.get("uri", "")).startswith(("ws://", "wss://")):
+            errors.append(f"models.{name}.uri must be a ws:// or wss:// address")
+        if row.get("format", "openpi_libero") not in REMOTE_FORMATS:
+            errors.append(f"models.{name}.format must be one of {sorted(REMOTE_FORMATS)}")
+        if row.get("scopes", []) != []:
+            errors.append(f"models.{name}.scopes must be empty: a remote model is compressed where it is served")
+    if remote and "fp16" not in config.get("enabled_methods", []):
+        errors.append("remote models are evaluated as served, under method fp16: enable it")
     for family in set(models) & MODELS:
         row = models.get(family)
         if not isinstance(row, dict):
@@ -172,6 +188,8 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
         plus_root = _rooted(config["benchmark"].get("root") or default_root())
     for family, model in config["models"].items():
         for method in config["enabled_methods"]:
+            if model.get("family") == "remote" and method != "fp16":
+                continue   # served as is: one condition per remote model, planned under "fp16"
             q = config["quantization"][method]
             if not q.get("enabled", True):
                 continue
@@ -189,7 +207,7 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     "checkpoint_root": model.get("checkpoint_root"),
                     "dataset_stats": model.get("dataset_stats_by_suite", {}).get(suite, model.get("dataset_stats")),
                     "repo_root": model.get("repo_root"),
-                    "scopes": model["scopes"],
+                    "scopes": model.get("scopes", []),
                     "artifact_root": q.get("artifact_root"),
                     "artifact": q.get("artifact"),
                     "hsa_rho": q.get("rho", 0.01) if method == "hsa" else None,
@@ -208,6 +226,13 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                 if plus_tasks is not None:
                     job.update(benchmark="liberoplus", benchmark_manifest=str(manifest_path),
                                liberoplus_root=str(plus_root))
+                if model.get("family") == "remote":
+                    job.update(family="remote", checkpoint=model["uri"], checkpoint_root=None, repo_root=None,
+                               dataset_stats=None, remote={"uri": model["uri"],
+                                                          "format": model.get("format", "openpi_libero"),
+                                                          "replan_steps": model.get("replan_steps"),
+                                                          "label": model.get("label", "as-served")})
+                    job.pop("cuda_graphs", None)
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
                 if method == "rtn_mixed":

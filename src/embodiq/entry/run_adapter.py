@@ -338,7 +338,9 @@ def main(argv: list[str] | None = None) -> int:
         from embodiq.remote.client import RemotePolicy
         policy = RemotePolicy(args.remote_uri, args.remote_format, replan_steps=args.remote_replan_steps,
                               model_id=args.remote_model_id)
-        quant_meta = {"method": "remote", "mode": "server", "scope": [], "label": args.remote_label}
+        # EmbodiQ applies no compression to a served model: method fp16 here means "as served",
+        # and the label says what the server runs (its own quantization, if any)
+        quant_meta = {"method": "fp16", "mode": "server", "scope": [], "label": args.remote_label}
     else:
         policy = PolicyClass(ckpt, args.suite, device_index=0, quant_apply=quant_apply, **policy_kwargs)
     t_load = time.time()

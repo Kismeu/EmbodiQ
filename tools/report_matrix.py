@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from embodiq.core.protocol import mcnemar_delta  # noqa: E402
-from embodiq.core.admission import (run_problems, condition_identity, artifact_problems,
+from embodiq.core.admission import (model_name, run_problems, condition_identity, artifact_problems,
                                    finite_positive, policy_mode)  # noqa: E402
 
 MODELS = ("openvla", "vla_adapter", "fastwam")
@@ -123,7 +123,7 @@ def load_cells(sources_by_method=None) -> tuple[dict, list[str]]:
             for path in iter_result_files(ROOT / source):
                 try:
                     d = json.loads(path.read_text())
-                    model = d["policy"]["family"]
+                    model = model_name(d["policy"])
                     suite = d["task_suite"]
                     task_id = d["task_id"]
                 except (ValueError, KeyError, TypeError) as exc:
@@ -136,7 +136,7 @@ def load_cells(sources_by_method=None) -> tuple[dict, list[str]]:
                         f"but found under the {method!r} source"
                     )
                     continue
-                if model not in MODELS or suite not in SUITES:
+                if (model not in MODELS and d["policy"].get("family") != "remote") or suite not in SUITES:
                     problems.append(f"{path}: unknown model/suite")
                     continue
                 issues = run_problems(d, model=model, method=method, suite=suite)
@@ -376,7 +376,7 @@ def build_configs(cells: dict) -> list[dict]:
             present = [cells[(model, method, s)] for s in SUITES if (model, method, s) in cells]
             rows.append({
                 "model": model,
-                "model_label": MODEL_LABELS[model],
+                "model_label": MODEL_LABELS.get(model, model),
                 "method": method,
                 "method_label": METHOD_LABELS[method],
                 "suites": per_suite,
@@ -618,7 +618,7 @@ def render_markdown(doc: dict) -> str:
     ]
     for cell in doc["cells"]:
         L.append("| " + " | ".join([
-            MODEL_LABELS[cell["model"]], METHOD_LABELS[cell["method"]],
+            MODEL_LABELS.get(cell["model"], cell["model"]), METHOD_LABELS[cell["method"]],
             SUITE_LABELS[cell["suite"]],
             "✓" if cell["complete"] else "—",
             f"{cell['n_tasks']}/10", f"{cell['n_episodes']}/{cell['n_planned']}",

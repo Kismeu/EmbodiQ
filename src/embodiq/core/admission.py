@@ -5,6 +5,11 @@ import math
 from embodiq.config import _SCOPE_KEYS
 
 
+def model_name(policy: dict) -> str:
+    """The model a result belongs to: the backend family, or for a remote policy its configured name."""
+    return policy.get("model_id") if policy.get("family") == "remote" else policy.get("family")
+
+
 def artifact_problems(meta: dict, *, method: str, model: str, suite: str) -> list[str]:
     errors = []
     if not meta:
@@ -51,7 +56,7 @@ def run_problems(d: dict, *, model: str, method: str, suite: str) -> list[str]:
     for obj in (d,q,p):
         if obj.get('validation_only') or obj.get('formal') is False or obj.get('not_for_full_scope_comparison'):
             errors.append('development-only result')
-    if q.get('method')!=method or p.get('family')!=model or d.get('task_suite')!=suite:
+    if q.get('method')!=method or model_name(p)!=model or d.get('task_suite')!=suite:
         errors.append('run method/model/suite mismatch')
     expected_scope=set() if method=='fp16' else _SCOPE_KEYS.get(model,set())
     if set(q.get('scope',[]))!=expected_scope:errors.append('quantization scope differs from formal model scope')

@@ -160,3 +160,62 @@ def test_real_websocket_round_trip_with_the_bundled_server(tmp_path):
                          env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
     assert out.returncode == 0, out.stderr[-1500:]
     assert out.stdout.split() == ["toy", "5", "2", "7.0", "2", "True"]   # probe + episode resets
+
+
+def remote_config(tmp_path):
+    from test_pipeline import config
+    cfg = config(tmp_path)                                  # openvla on libero_spatial, fp16 + rtn
+    cfg['models']['pi0-libero'] = {'family': 'remote', 'uri': 'ws://gpu-box:8000', 'format': 'openpi_libero',
+                                   'replan_steps': 5, 'label': 'fp16'}
+    return cfg
+
+
+def remote_worker(cmd, env, log, **kwargs):
+    """The fake evaluator, writing what --model remote records."""
+    from test_pipeline import fake_worker
+    remote = 'embodiq.entry.evaluate' in cmd and cmd[cmd.index('--model') + 1] == 'remote'
+    code = fake_worker(cmd + ['--checkpoint', cmd[cmd.index('--remote-uri') + 1]] if remote else cmd, env, log, **kwargs)
+    if remote:
+        import json
+        for f in Path(cmd[cmd.index('--out') + 1]).rglob('*_results.json'):
+            d = json.loads(f.read_text())
+            d['policy'].update(family='remote', model_id=cmd[cmd.index('--remote-model-id') + 1],
+                               checkpoint=cmd[cmd.index('--remote-uri') + 1])
+            d['quant'] = {'method': 'fp16', 'mode': 'server', 'scope': [], 'label': 'fp16'}
+            f.write_text(json.dumps(d))
+    return code
+
+
+def test_pipeline_evaluates_a_named_remote_model_next_to_local_ones(tmp_path, monkeypatch):
+    from embodiq import pipeline as p
+    from test_pipeline import fake_bind
+    monkeypatch.setattr(p, 'pipeline_preflight', lambda plan: [])
+    monkeypatch.setattr(p, 'bind_inputs', fake_bind)
+    monkeypatch.setattr(p, 'gpu_processes', lambda gpu: [])
+    monkeypatch.setattr(p, 'run_child', remote_worker)
+    root, _ = p.create_pipeline(remote_config(tmp_path), tmp_path / 'runs')
+    plan = p.read(root / 'plan.json')
+    remote = [j for j in plan['jobs'] if j['model'] == 'pi0-libero']
+    assert [j['quant'] for j in remote] == ['fp16']                     # as served, no local compression
+    assert remote[0]['family'] == 'remote' and remote[0]['checkpoint'] == 'ws://gpu-box:8000'
+    assert not any(s['stage'] == 'resource' and s['model'] == 'pi0-libero' for s in plan['stages'])
+    stage = next(s for s in plan['stages'] if s['stage'] == 'rollout' and s['job']['model'] == 'pi0-libero')
+    cmd, _ = p.stage_command(root, plan, stage, 0)
+    arg = lambda k: cmd[cmd.index(k) + 1]  # noqa: E731
+    assert (arg('--model'), arg('--remote-uri'), arg('--remote-model-id'), arg('--remote-replan-steps')) == \
+        ('remote', 'ws://gpu-box:8000', 'pi0-libero', '5')
+    assert '--checkpoint' not in cmd and '--repo-root' not in cmd
+    assert p.execute_pipeline(root) == 0
+    doc = p.read(root / 'report/report.json')
+    assert doc['complete'] and {(a['model'], a['method']) for a in doc['aggregates']} >= {('pi0-libero', 'fp16')}
+
+
+def test_remote_model_config_rules():
+    from embodiq.config import validate_config
+    from embodiq.pipeline import prepare_config
+    cfg = prepare_config(ROOT / 'configs/stage_fp16_rtn.json')
+    cfg['models']['bad name'] = {'family': 'remote', 'uri': 'http://x'}
+    cfg['models']['openvla2'] = {'family': 'remote', 'uri': 'ws://x', 'scopes': ['llm'], 'format': 'grpc'}
+    errors = validate_config(cfg)
+    assert any("'bad name'" in e for e in errors) and any('ws://' in e for e in errors)
+    assert any('scopes must be empty' in e for e in errors) and any('format' in e for e in errors)
