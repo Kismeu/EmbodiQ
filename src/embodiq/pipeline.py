@@ -117,9 +117,11 @@ def create_pipeline(config, out_root=None):
     stages = []
     for job in jobs:
         checkpoint = _resolve_checkpoint(job)
-        if checkpoint is None:
+        if checkpoint is None and job.get('family') != 'remote':
             raise ValueError(f'unresolved checkpoint: {job["model"]}/{job["suite"]}')
-        job.update(checkpoint=str(checkpoint.resolve()), python=str(Path(_python_for_job(job)).absolute()))
+        if checkpoint is not None:
+            job['checkpoint'] = str(checkpoint.resolve())
+        job['python'] = str(Path(_python_for_job(job)).absolute())
         for k in ('repo_root', 'dataset_stats', 'checkpoint_root'):
             if job.get(k):
                 job[k] = str(Path(job[k]).resolve())
@@ -145,7 +147,9 @@ def create_pipeline(config, out_root=None):
         sid = f'rollout.{job["model"]}.{job["quant"]}.{job["suite"]}'
         stages.append({'job_id': sid, 'stage': 'rollout', 'job': job,
                        'depends_on': deps, 'status': 'planned', 'attempts': 0})
-    for model in config['models'] if config['resource'].get('measure', True) else ():
+    # a remote model's latency is the round trip recorded with every query; nothing to measure here
+    for model in [m for m, row in config['models'].items() if row.get('family') != 'remote'] \
+            if config['resource'].get('measure', True) else ():
         for method in config['enabled_methods']:
             deps = [s['job_id'] for s in stages if s['stage'] == 'rollout'
                     and s['job']['model'] == model and s['job']['quant'] == method]
@@ -193,7 +197,7 @@ def pipeline_preflight(plan):
     reasons = []
     for job in plan['jobs']:
         reasons.extend(f'{job["model"]}/{job["suite"]}: {r}' for r in preflight_job(job))
-        if not job.get('repo_root') or not Path(job['repo_root']).is_dir():
+        if job.get('family') != 'remote' and (not job.get('repo_root') or not Path(job['repo_root']).is_dir()):
             reasons.append(f'{job["model"]}: repo_root missing')
     for key in ('resource_inputs_source', 'episode_source'):
         if not Path(plan[key]).is_file():
@@ -203,6 +207,8 @@ def pipeline_preflight(plan):
 
 def _model_code_dirs(plan):
     for job in plan['jobs']:
+        if job.get('family') == 'remote':
+            continue   # its code runs where it is served
         repo = Path(job['repo_root'])
         dirs = ('src', 'configs', 'experiments') if job['model'] == 'fastwam' else ('prismatic', 'experiments', 'vla-scripts')
         yield from (repo / d for d in dirs)
@@ -335,6 +341,8 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None,
             files.update(p for p in obs.rglob('*') if p.is_file() and p.suffix in {'.json', '.npz'})
         elif job['quant'] in {'awq', 'hsa'}:
             files.add(Path(job['artifact']))
+        if job.get('family') == 'remote':
+            continue   # served elsewhere: the run records what the server reports about itself
         ckpt = Path(job['checkpoint'])
         weights = {ckpt} if ckpt.is_file() else {
             p for p in ckpt.rglob('*') if p.is_file() and
@@ -517,7 +525,7 @@ def request_stop(root):
 EXCLUSIVE_STAGES = {'resource'}
 # The other stages may share a GPU with other users' processes (success rates do not depend
 # on it; the evaluator records the contention). They only need this much free memory:
-GPU_NEED_GIB = {'vla_adapter': 10, 'openvla': 20, 'fastwam': 34}
+GPU_NEED_GIB = {'vla_adapter': 10, 'openvla': 20, 'fastwam': 34, 'remote': 2}   # remote: rendering only
 # A stage stopped by someone else's process (measurement) or by running out of GPU memory
 # next to one (the others) waits for the GPU and starts again, up to this many times.
 MAX_RETRIES = 10
@@ -641,7 +649,7 @@ def _schedule(root, plan, state, save, controller_lock, stop, gpus, wait_seconds
             active_pids = gpu_processes(gpu)
             if active_pids and stage['stage'] in EXCLUSIVE_STAGES:
                 raise RuntimeError(f'gpu_busy:{gpu}: {active_pids}')
-            need = GPU_NEED_GIB.get(_stage_model(stage), 20)
+            need = GPU_NEED_GIB.get((stage.get('job') or {}).get('family') or _stage_model(stage), 20)
             if active_pids and gpu_free_gib(gpu) < need:
                 raise RuntimeError(f'gpu_busy:{gpu}: less than {need} GiB free')
             return stack, fd, bool(active_pids)

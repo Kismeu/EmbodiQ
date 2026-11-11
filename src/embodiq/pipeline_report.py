@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import sys
 
-from embodiq.core.admission import finite_positive
+from embodiq.core.admission import finite_positive, model_name
 from embodiq.core.fidelity import compare_actions, headroom_verdict
 from embodiq.core.protocol import PROTOCOLS
 from embodiq.pipeline import ROOT, digest, read
@@ -58,9 +58,10 @@ def validate_rollout(root, plan, job):
         d = read(path)
         task = d['task_id']
         ids.append(task)
-        if d['task_suite'] != job['suite'] or d['policy']['family'] != job['model']:
+        if d['task_suite'] != job['suite'] or model_name(d['policy']) != job['model']:
             raise ValueError(f'wrong model/suite in {path}')
-        if Path(d['policy']['checkpoint']).resolve() != Path(job['checkpoint']).resolve():
+        if (d['policy']['checkpoint'] != job['checkpoint'] if job.get('family') == 'remote' else
+                Path(d['policy']['checkpoint']).resolve() != Path(job['checkpoint']).resolve()):
             raise ValueError(f'checkpoint mismatch in {path}')
         if d['quant']['method'] != job['quant'] or d['protocol'] != expected:
             raise ValueError(f'quantization/protocol mismatch in {path}')
@@ -371,15 +372,19 @@ def generate_report(root):
     for model in plan['config']['models']:
         for method in plan['config']['enabled_methods']:
             selected = [r for r in rows if r['model'] == model and r['method'] == method]
+            if not selected:
+                continue   # e.g. a remote model, evaluated only as served
             good = not problems and all(r['success_rate'] is not None for r in selected)
             avg = sum(r['success_rate'] for r in selected) / len(selected) if good else None
             full = len(selected) == 4 and plan['config']['profile'] == 'formal'
             aggregates.append({'model': model, 'method': method,
                                'selected_suites_success_rate': avg,
                                'four_suite_macro_success_rate': avg if full else None,
-                               'steady_nvml_gib': max(r['steady_nvml_gib'] for r in selected) if good else None,
-                               'query_ms': sum(r['query_ms'] for r in selected) / len(selected) if good else None,
-                               'per_action_ms': sum(r['per_action_ms'] for r in selected) / len(selected) if good else None,
+                               # None for a remote model: nothing of it runs here to be measured
+                               'steady_nvml_gib': max((r['steady_nvml_gib'] for r in selected
+                                                       if r['steady_nvml_gib'] is not None), default=None) if good else None,
+                               'query_ms': _mean([r['query_ms'] for r in selected]) if good else None,
+                               'per_action_ms': _mean([r['per_action_ms'] for r in selected]) if good else None,
                                **{k: _mean([r[k] for r in selected]) if good else None for k in AGGREGATED_FIELDS}})
     for row in aggregates:
         base = next((r for r in aggregates if r['model'] == row['model'] and r['method'] == 'fp16'), None)

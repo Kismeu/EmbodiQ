@@ -90,14 +90,15 @@ OPENVLA_CKPT = {
     "libero_goal": "openvla-7b-finetuned-libero-goal",
     "libero_10": "openvla-7b-finetuned-libero-10",
 }
-ENV_NAME = {"openvla": "openvla", "vla_adapter": "vlaadapter", "fastwam": "fastwam"}
+# remote: the evaluator only needs LIBERO, websockets and msgpack (the openvla env has all three)
+ENV_NAME = {"openvla": "openvla", "vla_adapter": "vlaadapter", "fastwam": "fastwam", "remote": "openvla"}
 
 
 def _python_for_job(job: dict) -> str:
     """Choose the model-specific conda interpreter, with an explicit override."""
     if job.get('python'):
         return job['python']
-    model = job["model"]
+    model = job.get("family", job["model"])
     # LIBERO-plus replaces the libero package: its jobs run in the model's cloned "_plus" env
     plus = "_PLUS" if job.get("benchmark") == "liberoplus" else ""
     key = "EMBODIQ_PYTHON_" + model.upper().replace("-", "_") + plus
@@ -108,6 +109,8 @@ def _python_for_job(job: dict) -> str:
 
 
 def _resolve_checkpoint(job: dict) -> Path | None:
+    if job.get("family") == "remote":
+        return None   # served elsewhere: its address, job["checkpoint"], is not a file
     if job.get("checkpoint"):
         return Path(job["checkpoint"])
     root = job.get("checkpoint_root")
@@ -128,7 +131,9 @@ def preflight_job(job: dict) -> list[str]:
     if repo and "${" not in repo and not Path(repo).is_dir():
         reasons.append(f"repo_root_missing:{repo}")
     checkpoint = _resolve_checkpoint(job)
-    if checkpoint is None:
+    if job.get("family") == "remote":
+        pass
+    elif checkpoint is None:
         reasons.append("checkpoint_unresolved")
     elif not checkpoint.exists():
         reasons.append(f"checkpoint_missing:{checkpoint}")
@@ -165,13 +170,20 @@ def _resolve_artifact(job: dict) -> Path | None:
 def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], dict]:
     """Build the isolated environment command for one evaluator job."""
     ckpt = _resolve_checkpoint(job)
+    family = job.get("family", job["model"])
     cmd = [_python_for_job(job), "-m", "embodiq.entry.evaluate",
-           "--model", job["model"], "--suite", job["suite"],
+           "--model", family, "--suite", job["suite"],
            "--protocol", job["protocol"], "--quant", job["quant"],
            "--trials", str(job["trials"]), "--seed", str(job["seed"]),
            "--gpu", "0", "--out", str(output)]
     if ckpt is not None:
         cmd += ["--checkpoint", str(ckpt)]
+    if family == "remote":
+        r = job["remote"]
+        cmd += ["--remote-uri", r["uri"], "--remote-format", r["format"], "--remote-model-id", job["model"],
+                "--remote-label", r["label"]]
+        if r.get("replan_steps"):
+            cmd += ["--remote-replan-steps", str(r["replan_steps"])]
     if job.get("repo_root"):
         cmd += ["--repo-root", str(job["repo_root"])]
     if job.get("dataset_stats"):
