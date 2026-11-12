@@ -40,7 +40,7 @@ def condition_identity(policy: dict, quant: dict, protocol: dict | None = None) 
         policy={k:policy.get(k) for k in ('family','model_id','cameras','env_resolution','uses_proprio',
                                          'chunk_size','default_replan_steps','torch_dtype','gripper')},
         runtime={k:extra.get(k) for k in ('action_infer_mode','sigma_shift','num_inference_steps',
-                                        'compile_action_infer','input_hw')},
+                                        'compile_action_infer','input_hw','inference_delay')},
         # mixed precision keeps different layers per suite: one condition = base spec + selection budget
         quant={**{k:quant.get(k) for k in ('method','mode','w_bits','group_size','hsa')},
                'spec_hash':quant.get('base_spec_hash') or quant.get('spec_hash'),

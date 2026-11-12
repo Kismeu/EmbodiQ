@@ -25,6 +25,8 @@ Three things this loop does that none of the three repo loops do:
 
 from __future__ import annotations
 
+import dataclasses
+import math
 import time
 import traceback
 from typing import Any, Callable, Optional, Protocol
@@ -92,6 +94,7 @@ def run_episode(
     obs_sink: Optional[Callable[[Observation], None]] = None,
     frame_sink: Optional[Callable[[np.ndarray], None]] = None,
     recorder: Any = None,
+    delay: Optional[InferenceDelay] = None,
 ) -> EpisodeRecord:
     """One episode. ``recorder`` (a ``core.recorder.EpisodeRecorder``) is opt-in
     and sees every exit path: kept or discarded on return, aborted on a fatal
@@ -100,7 +103,7 @@ def run_episode(
         return _run_episode(env, policy, protocol, suite=suite, task_id=task_id,
                             episode_idx=episode_idx, initial_state=initial_state,
                             task_description=task_description, dummy_action=dummy_action,
-                            accumulator=accumulator, obs_sink=obs_sink, frame_sink=frame_sink)
+                            accumulator=accumulator, obs_sink=obs_sink, frame_sink=frame_sink, delay=delay)
     recorder.begin(env, suite=suite, task_id=task_id, episode_idx=episode_idx,
                    initial_state=initial_state, settle_steps=protocol.num_steps_wait,
                    dummy_action=dummy_action,
@@ -110,7 +113,7 @@ def run_episode(
                            episode_idx=episode_idx, initial_state=initial_state,
                            task_description=task_description, dummy_action=dummy_action,
                            accumulator=accumulator, obs_sink=obs_sink, frame_sink=frame_sink,
-                           recorder=recorder)
+                           recorder=recorder, delay=delay)
     except BaseException:
         recorder.abort()
         raise
@@ -135,6 +138,7 @@ def _run_episode(
     obs_sink: Optional[Callable[[Observation], None]] = None,
     frame_sink: Optional[Callable[[np.ndarray], None]] = None,
     recorder: Any = None,
+    delay: Optional[InferenceDelay] = None,
 ) -> EpisodeRecord:
     seed = protocol.episode_seed(task_id, episode_idx)
     replan = protocol.replan_steps or policy.spec.default_replan_steps
@@ -177,7 +181,51 @@ def _run_episode(
 
     return continue_episode(env, policy, obs, rec, t0=0, max_steps=max_steps, replan=replan,
                             task_description=task_description, accumulator=accumulator,
-                            obs_sink=obs_sink, frame_sink=frame_sink, recorder=recorder)
+                            obs_sink=obs_sink, frame_sink=frame_sink, recorder=recorder, delay=delay)
+
+
+@dataclasses.dataclass(frozen=True)
+class InferenceDelay:
+    """Inference time in the loop: the robot does not stop while the model computes.
+
+    A query issued at control step ``t`` answers at ``t + steps``. Meanwhile:
+
+    - ``blocking``: the robot holds still (zero motion, last gripper command);
+    - ``async``: it keeps executing the rest of the previous chunk, holding only once that
+      runs out, and the first ``steps`` actions of the new chunk -- planned for times that
+      have passed -- are skipped. A chunk with nothing left after the skip executes its
+      last action once (one-action policies thus act on an observation ``steps`` old).
+
+    ``steps = 0`` (or mode ``none``) is the usual evaluation, where the simulator waits.
+    The delay is fixed per run, not measured live, so results stay reproducible; the
+    milliseconds it stands for and the control rate are recorded with it.
+    """
+
+    mode: str = "none"
+    steps: int = 0
+    ms: float = 0.0
+    control_hz: float = 20.0   # LIBERO's control frequency
+
+    MODES = ("none", "blocking", "async")
+
+    def __post_init__(self) -> None:
+        if self.mode not in self.MODES:
+            raise ValueError(f"inference delay mode must be one of {self.MODES}")
+        if self.steps < 0 or (self.mode == "none" and self.steps):
+            raise ValueError("invalid inference delay")
+
+    @classmethod
+    def from_ms(cls, mode: str, ms: float, control_hz: float = 20.0) -> "InferenceDelay":
+        if mode == "none":
+            return cls()
+        if ms < 0:
+            raise ValueError("latency must be non-negative")
+        return cls(mode=mode, steps=int(math.ceil(ms * control_hz / 1000 - 1e-9)), ms=float(ms),
+                   control_hz=float(control_hz))
+
+    @property
+    def active(self) -> bool:
+        return self.mode != "none" and self.steps > 0
 
 
 def continue_episode(
@@ -194,20 +242,52 @@ def continue_episode(
     obs_sink: Optional[Callable[[Observation], None]] = None,
     frame_sink: Optional[Callable[[np.ndarray], None]] = None,
     recorder: Any = None,
+    delay: Optional[InferenceDelay] = None,
 ) -> EpisodeRecord:
     """The closed loop from an already-settled state at step ``t0``.
 
     ``max_steps`` is the episode's total budget, so a policy taking over at
     ``t0`` (core.rescue) gets exactly the steps the original episode had left.
     ``rec.env_steps`` is the absolute step at which the episode ended.
+    ``delay`` puts inference time into the loop (``InferenceDelay``).
     """
     pending: list[np.ndarray] = []
+    tail: list[np.ndarray] = []          # async: the previous chunk beyond what was planned
+    gripper = -1.0                       # the hold action keeps the last gripper command
+    held = skipped = 0
     env_time = 0.0
     t = t0
+    lag = delay.steps if delay is not None and delay.active else 0
     if recorder is not None:
         recorder.observe(obs, proprio_of(obs))
-    while t < max_steps:
+
+    def step(action: np.ndarray):
+        """One control step; returns (done, failed record or None)."""
+        nonlocal obs, env_time, t, gripper
+        if recorder is not None:
+            recorder.on_action(action)
+        try:
+            start = time.perf_counter()
+            obs, _reward, done, _info = env.step(action.tolist())
+            env_time += time.perf_counter() - start
+        except BaseException as exc:  # noqa: BLE001
+            _reraise_fatal(exc)
+            rec.env_steps, rec.env_step_s_total = t, env_time
+            return False, _fail(rec, EpisodeStatus.ENV_ERROR, exc)
+        gripper = float(action[-1])
+        t += 1
+        # Recording sits inside the step loop but outside env_time: it is
+        # excluded from per-env-step latency, though not from wall time.
+        if recorder is not None:
+            recorder.observe(obs, proprio_of(obs))
+        if frame_sink is not None:
+            frame_sink(obs["agentview_image"])
+        return bool(done), None
+
+    done = False
+    while t < max_steps and not done:
         if not pending:
+            t_query = t
             try:
                 observation = build_observation(obs, t, task_description)
                 if obs_sink is not None:
@@ -219,37 +299,48 @@ def continue_episode(
                 return _fail(rec, EpisodeStatus.POLICY_ERROR, exc)
 
             n = min(chunk.num_valid, replan, chunk.actions.shape[0])
-            pending = [chunk.actions[i] for i in range(n)]
+            if lag:
+                # the robot moves on while the model computes
+                for _ in range(lag):
+                    if t >= max_steps or done:
+                        break
+                    if delay.mode == "async" and tail:
+                        action = tail.pop(0)
+                    else:
+                        action = np.array([0.0] * 6 + [gripper], dtype=np.float32)
+                        held += 1
+                    done, failed = step(action)
+                    if failed is not None:
+                        return failed
+                skip = lag if delay.mode == "async" else 0
+                valid = min(chunk.num_valid, chunk.actions.shape[0])
+                if skip < valid:
+                    plan = [chunk.actions[i] for i in range(skip, min(skip + n, valid))]
+                else:
+                    plan = [chunk.actions[valid - 1]]
+                skipped += min(skip, valid - 1)
+                tail = ([chunk.actions[i] for i in range(skip + len(plan), valid)]
+                        if delay.mode == "async" else [])
+            else:
+                plan = [chunk.actions[i] for i in range(n)]
+            pending = plan
             if recorder is not None:
-                recorder.on_query(t, chunk, n)
+                recorder.on_query(t_query, chunk, len(plan))
             rec.n_queries += 1
             rec.query_latency_s.append(chunk.query_latency_s)
             if accumulator is not None:
                 accumulator.add_query(chunk.query_latency_s)
+            if done or t >= max_steps:
+                break
 
-        action = pending.pop(0)
-        if recorder is not None:
-            recorder.on_action(action)
-        try:
-            start = time.perf_counter()
-            obs, _reward, done, _info = env.step(action.tolist())
-            env_time += time.perf_counter() - start
-        except BaseException as exc:  # noqa: BLE001
-            _reraise_fatal(exc)
-            rec.env_steps, rec.env_step_s_total = t, env_time
-            return _fail(rec, EpisodeStatus.ENV_ERROR, exc)
+        done, failed = step(pending.pop(0))
+        if failed is not None:
+            return failed
 
-        t += 1
-        # Recording sits inside the step loop but outside env_time: it is
-        # excluded from per-env-step latency, though not from wall time.
-        if recorder is not None:
-            recorder.observe(obs, proprio_of(obs))
-        if frame_sink is not None:
-            frame_sink(obs["agentview_image"])
-        if done:
-            rec.status = EpisodeStatus.SUCCESS
-            break
-
+    if done:
+        rec.status = EpisodeStatus.SUCCESS
+    if lag:
+        rec.aux["inference_delay"] = {"held_steps": held, "skipped_actions": skipped}
     rec.env_steps = t
     rec.env_step_s_total = env_time
     if accumulator is not None:

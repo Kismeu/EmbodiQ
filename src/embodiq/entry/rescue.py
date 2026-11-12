@@ -108,6 +108,8 @@ def main(argv=None) -> int:
     first = rows[0][1]
     if first["policy"]["family"] != args.model:
         ap.error(f"rollout is {first['policy']['family']}, not {args.model}")
+    if (first["policy"].get("extra") or {}).get("inference_delay"):
+        ap.error("failure attribution of runs with inference time in the loop is not supported yet")
     proto = protocol_from(first["protocol"])
     if args.model in ("openvla", "fastwam") and args.checkpoint is None:
         ap.error(f"{args.model} requires --checkpoint")
