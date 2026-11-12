@@ -198,6 +198,11 @@ def main(argv: list[str] | None = None) -> int:
                     help="HSA residual budget: share of input channels kept in "
                          "high precision (default 0.01)")
     ap.add_argument("--protocol", default=None)
+    ap.add_argument("--inference-delay", default="none", choices=("none", "blocking", "async"),
+                    help="put inference time into the loop (core.rollout.InferenceDelay): the robot holds "
+                         "still (blocking) or keeps executing its previous chunk (async) while the model computes")
+    ap.add_argument("--latency-ms", type=float, help="the inference time to simulate, per query")
+    ap.add_argument("--control-hz", type=float, default=20.0, help="control frequency (LIBERO: 20 Hz)")
     ap.add_argument("--benchmark", default="libero", choices=("libero", "liberoplus"),
                     help="liberoplus: perturbed tasks of a frozen subset (embodiq.benchmarks.liberoplus)")
     ap.add_argument("--benchmark-manifest", type=Path,
@@ -231,6 +236,8 @@ def main(argv: list[str] | None = None) -> int:
         lp.activate(liberoplus[1])   # before anything imports libero
     elif args.benchmark_manifest is not None or args.liberoplus_root is not None:
         ap.error("--benchmark-manifest/--liberoplus-root apply to --benchmark liberoplus only")
+    if (args.inference_delay == "none") != (args.latency_ms is None):
+        ap.error("--inference-delay blocking|async and --latency-ms go together")
     remote = args.model == "remote"
     if remote:
         if not args.remote_uri:
@@ -347,6 +354,13 @@ def main(argv: list[str] | None = None) -> int:
     policy.load()
     policy.spec = dataclasses.replace(policy.spec, quant_id=args.remote_label if remote else args.quant)
     print(f"[{args.suite}/{args.quant}] model loaded in {time.time()-t_load:.1f}s", flush=True)
+    from embodiq.core.rollout import InferenceDelay
+    delay = InferenceDelay.from_ms(args.inference_delay, args.latency_ms or 0.0, args.control_hz)
+    if args.inference_delay != "none":
+        # a property of how the policy is deployed: recorded with the policy, part of its condition
+        policy.spec = dataclasses.replace(policy.spec, extra={**policy.spec.extra, "inference_delay": {
+            "mode": delay.mode, "steps": delay.steps, "ms": delay.ms, "control_hz": delay.control_hz}})
+        print(f"[{args.suite}] inference delay: {delay.mode}, {delay.ms:g} ms = {delay.steps} control steps", flush=True)
     if getattr(policy, "quant_report", None) is not None:
         quant_meta.update(policy.quant_report.accounting())
         quant_meta.pop("layers", None)
@@ -517,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
                 rec = run_episode(env, policy, proto, suite=args.suite, task_id=task_id,
                                   episode_idx=ep, initial_state=states[ep],
                                   task_description=desc, dummy_action=factory.dummy_action(),
-                                  accumulator=acc, recorder=recorder)
+                                  accumulator=acc, recorder=recorder, delay=delay)
                 tr.episodes.append(rec)
                 import numpy as np
                 if remote:
