@@ -113,11 +113,11 @@ def _detect_contention(device_index: int) -> dict:
 
 
 def _versions() -> dict:
-    import numpy, torch, transformers
+    import numpy, torch
 
-    out = {"python": sys.version.split()[0], "torch": torch.__version__,
-           "transformers": transformers.__version__, "numpy": numpy.__version__}
-    for mod in ("mujoco", "robosuite"):
+    out = {"python": sys.version.split()[0], "torch": torch.__version__, "numpy": numpy.__version__}
+    # transformers is a model dependency: absent from the evaluator-only env (remote policies)
+    for mod in ("transformers", "mujoco", "robosuite"):
         try:
             out[mod] = __import__(mod).__version__
         except Exception:
@@ -411,6 +411,10 @@ def main(argv: list[str] | None = None) -> int:
     versions = _versions()
     from embodiq.core import determinism
     versions["determinism"] = determinism.state()
+    # EGL (GPU) and OSMesa (CPU) rasterize differently in the last bits: results record which
+    versions["renderer"] = {"gl": os.environ.get("MUJOCO_GL", ""),
+                            "egl_vendor_files": os.environ.get("__EGL_VENDOR_LIBRARY_FILENAMES", ""),
+                            "egl_device": os.environ.get("MUJOCO_EGL_DEVICE_ID", "")}
     if liberoplus is not None:
         versions["liberoplus"] = {"commit": _git_sha(liberoplus[1]), "manifest": liberoplus[0]["name"],
                                   "manifest_sha256": liberoplus[0]["sha256"]}
