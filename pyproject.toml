@@ -16,6 +16,12 @@ dependencies = ["numpy>=1.26"]
 quant = ["torch>=2.2", "safetensors>=0.4"]
 ctl = ["pyyaml>=6", "pandas>=2", "matplotlib>=3.4"]
 nvml = ["nvidia-ml-py>=12"]
+# a policy served elsewhere (embodiq.remote, openpi-compatible)
+remote = ["msgpack>=1", "websockets>=12", "pillow>=9"]
+# the simulator side of an evaluation; LIBERO itself is installed from its repository
+# (env/setup_evaluator.sh pins the commit)
+eval = ["mujoco==3.3.2", "robosuite==1.4.1", "bddl==1.0.1", "easydict==1.9", "gym==0.25.2", "h5py",
+        "imageio", "pyopengl", "torch>=2.2", "msgpack>=1", "websockets>=12", "pillow>=9"]
 
 [project.scripts]
 embodiq = "embodiq.ctl.cli:main"
