@@ -17,6 +17,7 @@ DIAGNOSTIC_REPORTS = (
     'pi05_eggplant_cross_module_v1.json',
     'pi05_vision_block0_v1.json',
     'pi05_fine_grained_selector_v1.json',
+    'closed_loop_vla_adapter_spatial_v1.json',
 )
 
 

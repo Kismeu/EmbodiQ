@@ -78,7 +78,9 @@ class LayerSelector:
             self.reference = _tensor(_forward(self.fp, self.inputs)).float()
         y = _tensor(_forward(self.probe, self.inputs)).float()
         loss = (y - self.reference).square().sum()
-        scores, = torch.autograd.grad(loss, self.gates)
+        scores, = torch.autograd.grad(loss, self.gates, allow_unused=True)
+        if scores is None:
+            scores = torch.zeros_like(self.gates)
         self.full_mae = self._mae(y.detach())
         self.scores = dict(zip(self.layers, scores.abs().tolist()))
         self.density = {p: score / self.params[p] for p, score in self.scores.items()}
