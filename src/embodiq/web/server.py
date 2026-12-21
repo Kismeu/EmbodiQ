@@ -212,6 +212,7 @@ class Workbench:
         caps = p.capabilities()
         caps.update(models=list(cfg['models']), suites=cfg['benchmark']['suites'],
                     quant_methods=sorted(METHODS), benchmarks=sorted(BENCHMARKS),
+                    baseline_available=(p.ROOT / 'baselines/libero_quant_v1/baseline.json').is_file(),
                     csrf_token=self.token, default_gpu=0, runs_root=str(self.root),
                     uploads=self.assets.capabilities())
         return caps
@@ -234,7 +235,8 @@ class Workbench:
         root = self.results_root
         return {'reports': [{'name': path.name, 'path': self._display_path(path),
                              'report': json.loads(path.read_text())}
-                            for path in sorted(root.glob('*.json'))]}
+                            for path in sorted(root.glob('*.json'))
+                            if not path.name.startswith('.')]}
 
     def compare(self, body):
         from embodiq.core.compare import compare_sources

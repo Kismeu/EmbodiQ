@@ -1,11 +1,12 @@
 'use strict';
 const $ = id => document.getElementById(id);
 const modelNames = {openvla:'OpenVLA', vla_adapter:'VLA-Adapter', fastwam:'FastWAM'};
-const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', rtn_mixed:'四位量化＋敏感层（RTN）',awq:'四位量化（AWQ）', hsa:'HSA · 待接入'};
+const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', rtn_mixed:'四位量化＋敏感层（RTN）',awq:'四位量化（AWQ）',gptq:'四位量化（GPTQ）',smoothquant:'八位量化（SmoothQuant）',fp8:'FP8（E4M3）', hsa:'HSA · 待接入'};
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
-const pageInfo = {create:['新建评测','选择模型、量化方法和任务集合。'],tasks:['任务管理','查看评测进度，管理已提交的实验。'],results:['评测结果','按任务集合比较成功率、响应时间和显存占用。'],episodes:['回合回看','播放失败回合，逐步对照量化模型与原始精度的动作。'],assets:['模型与文件','上传自己的权重，或登记待接入的新模型与量化代码。']};
+const pageInfo = {assets:['资产与扩展','上传权重、量化插件、诊断报告和逐局记录。'],run:['评测运行','配置评测并监控实验进度。'],results:['结果与对比','查看逐局对比、成功率和资源结果。'],diagnostics:['深度诊断','核一致性、析因回放、激活漂移与失败归因。']};
+const routeAliases = {create:'run',tasks:'run',episodes:'diagnostics'};
 let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', reportMethod='rtn', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
 let lastPreview=null,gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
@@ -103,7 +104,7 @@ function renderGpuMemory(data){
   }
 }
 async function refreshGpuMemory(force=false){
-  if($('view-create').hidden||document.hidden)return;
+  if($('view-run').hidden||document.hidden)return;
   const input=$('gpu'),gpu=input.value;
   if(selectedGpu()===null){
     ++gpuMemoryRevision;gpuMemoryRequest?.abort();gpuMemoryRequest=null;gpuMemorySelection=null;
@@ -124,6 +125,16 @@ function choices(id,values,names,enabled=()=>true,selected=()=>true){
   $(id).replaceChildren(...values.map(value=>{const label=node('label',undefined,'choice'),input=node('input'),text=node('span',names[value]||value);
     input.type='checkbox';input.value=value;input.name=id;input.disabled=!enabled(value);input.checked=enabled(value)&&selected(value);
     if(id==='suites')text.append(node('small',suiteDescriptions[value]||''));label.append(input,text);return label;}));
+}
+function syncCapabilities(caps){
+  diagnosticsState.caps=caps;
+  $('capability-models').textContent=(caps.models||[]).length;
+  $('capability-methods').textContent=(caps.quant_methods||[]).map(x=>methodNames[x]||x).join(' · ')||'—';
+  $('capability-benchmarks').textContent=(caps.benchmarks||[]).join(' · ')||'—';
+  const methods=[...new Set([...(Object.keys(caps.methods||{})),...(caps.quant_methods||[])])];
+  choices('methods',methods,methodNames,x=>(caps.methods||{})[x]==='ready');
+  setDiagnosticOptions('diag-model',caps.models||[]);
+  setDiagnosticOptions('diag-method',(caps.quant_methods||[]).filter(x=>x!=='fp16'));
 }
 function selection(){
   const gpus=selectedGpus();
@@ -151,7 +162,7 @@ function useAsset(row){
   for(const input of $('suites').querySelectorAll('input'))input.checked=suites.includes(input);
   renderWeightSources();
   for(const select of $('weight-sources').querySelectorAll('select'))select.value=row.id;
-  $('weight-details').open=true;location.hash='create';showView();preview();
+  $('weight-details').open=true;location.hash='run';showView();preview();
   notice('已选用“'+row.name+'”。请确认量化方法、任务集合与显卡，再点击“开始评测”；当前尚未启动任务。','info');
   window.scrollTo(0,0);
 }
@@ -417,6 +428,7 @@ function renderRunList(){
     const title=node('td',run.name||run.models.map(x=>modelNames[x]||x).join(' / '));title.append(node('small',`${run.name?run.models.map(x=>modelNames[x]||x).join(' / ')+' · ':''}${dateLabel(run)} · ${run.source==='archive'?'已完成评测':'正式评测'} · ${run.run_id.slice(-4)}`));
     const status=node('td');status.append(node('span',run.stop_requested&&run.active?'正在停止':phases[run.phase]||'状态待确认',`badge ${run.phase}`));
     const action=node('td'),button=node('button','查看详情','text-button');button.type='button';button.onclick=()=>{selectRun(run.run_id);$('monitor-title').scrollIntoView({block:'start'});};action.append(button);
+    if(run.phase==='complete'||run.source==='archive'){const result=node('button','查看结果对比','text-button');result.type='button';result.onclick=()=>{location.hash='results';};action.append(result);}
     tr.append(title,node('td',run.methods.map(x=>methodNames[x]||x).join('、')),node('td',run.suites.map(x=>suiteNames[x]||x).join('、')),status,node('td',run.source==='archive'?`${run.n_episodes.toLocaleString('en-US')} 回合`:`${run.completed} / ${run.total} 阶段`),action);return tr;}));
 }
 async function logs(){
@@ -435,7 +447,7 @@ async function refresh(){
   }catch(e){$('connection').textContent='连接中断';$('connection').className='offline';notice(e.message);}finally{refreshing=false;}
 }
 
-const diagnosticsState={reports:[],caps:null};
+const diagnosticsState={reports:[],caps:null,defaultCompared:false};
 function setDiagnosticOptions(id,values,labels=values){
   $(id).replaceChildren(...values.map((value,i)=>new Option(labels[i]||value,value)));
 }
@@ -503,32 +515,47 @@ async function loadDiagnostics(){
   setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(x=>x.name));
   const preferred=diagnosticsState.reports.find(x=>x.name==='pi05_cross_module_v1.json')||diagnosticsState.reports[0];
   if(preferred){$('diag-report').value=preferred.path;renderDiagnosticReport(preferred.report);}
-  const plugins=await api('plugins'),sources=['baselines/libero_quant_v1/baseline.json'].concat((plugins.plugins||[]).filter(x=>x.path.endsWith('.jsonl')).map(x=>x.path));
+  const plugins=await api('plugins'),sources=(diagnosticsState.caps?.baseline_available?['baselines/libero_quant_v1/baseline.json']:[])
+    .concat((plugins.plugins||[]).filter(x=>x.path.endsWith('.jsonl')).map(x=>x.path));
   setDiagnosticOptions('diag-baseline',sources);setDiagnosticOptions('diag-variant',sources);
+  if(!diagnosticsState.defaultCompared&&diagnosticsState.caps?.baseline_available&&sources.length){
+    $('diag-model').value=(diagnosticsState.caps.models||[]).includes('openvla')?'openvla':$('diag-model').value;
+    $('diag-method').value=(diagnosticsState.caps.quant_methods||[]).includes('awq')?'awq':$('diag-method').value;
+    diagnosticsState.defaultCompared=true;runDiagnosticCompare();
+  }
+}
+function showDiagnosticTab(tab){
+  const layers=tab!=='episodes';$('diagnostic-layers').hidden=!layers;$('view-episodes').hidden=layers;
+  $('diag-tab-layers').classList.toggle('active',layers);$('diag-tab-episodes').classList.toggle('active',!layers);
+  $('diag-tab-layers').setAttribute('aria-selected',String(layers));$('diag-tab-episodes').setAttribute('aria-selected',String(!layers));
 }
 function initDiagnostics(caps){
-  diagnosticsState.caps=caps;setDiagnosticOptions('diag-model',caps.models||[]);
-  const methods=caps.quant_methods||Object.keys(caps.methods||{});setDiagnosticOptions('diag-method',methods.filter(x=>x!=='fp16'));
+  syncCapabilities(caps);
   $('diag-report').onchange=()=>{const row=diagnosticsState.reports.find(x=>x.path===$('diag-report').value);if(row)renderDiagnosticReport(row.report);};
   $('diag-compare').onclick=runDiagnosticCompare;
+  $('diag-tab-layers').onclick=()=>showDiagnosticTab('layers');
+  $('diag-tab-episodes').onclick=()=>showDiagnosticTab('episodes');
   $('diag-upload').onchange=()=>{$('diag-upload-button').disabled=!$('diag-upload').files.length;};
   $('diag-upload-button').onclick=async()=>{const file=$('diag-upload').files[0];if(!file)return;$('diag-upload-button').disabled=true;$('diag-upload-status').textContent='正在上传…';
-    try{const content=await file.text(),data=await api('plugins',{name:file.name,content});$('diag-upload-status').textContent='已保存 '+data.path;await loadDiagnostics();}
+    try{const content=await file.text(),data=await api('plugins',{name:file.name,content});$('diag-upload-status').textContent='已保存 '+data.path;syncCapabilities(await api('capabilities'));await loadDiagnostics();}
     catch(e){$('diag-upload-status').textContent='';notice(e.message);}finally{$('diag-upload-button').disabled=false;}};
+  showDiagnosticTab(location.hash==='#episodes'?'episodes':'layers');
   loadDiagnostics().catch(e=>notice(e.message));
 }
 
 function showView(){
-  const requested=location.hash.slice(1),view=pageInfo[requested]?requested:'tasks';
-  if(view!=='create'&&$('notice').classList.contains('info'))notice();
-  for(const name of Object.keys(pageInfo))$(`view-${name}`).hidden=name!==view;
+  const requested=location.hash.slice(1),view=routeAliases[requested]|| (pageInfo[requested]?requested:'results');
+  if(view!=='run'&&$('notice').classList.contains('info'))notice();
+  for(const name of Object.keys(pageInfo))$('view-'+name).hidden=name!==view;
   for(const link of document.querySelectorAll('nav a')){if(link.hash==='#'+view)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
-  $('page-name').textContent=pageInfo[view][0];$('page-title').textContent=pageInfo[view][0];$('page-description').textContent=pageInfo[view][1];$('new-link').hidden=view==='create';
-  document.title=`${pageInfo[view][0]} · EmbodiQ`;
-  if(view==='create')refreshGpuMemory();
+  $('page-name').textContent=pageInfo[view][0];$('page-title').textContent=pageInfo[view][0];$('page-description').textContent=pageInfo[view][1];$('new-link').hidden=view==='run';
+  document.title=pageInfo[view][0]+' · EmbodiQ';
+  if(view==='run')refreshGpuMemory();
   if(view==='assets'&&uploadCaps)refreshAssets();
-  if(view==='diagnostics'&&diagnosticsState.caps)loadDiagnostics();
+  if(view==='results'&&diagnosticsState.caps)loadDiagnostics();
+  if(view==='diagnostics'&&diagnosticsState.caps){loadDiagnostics();showDiagnosticTab(requested==='episodes'?'episodes':'layers');}
 }
+
 window.addEventListener('hashchange',showView);showView();
 $('create-form').addEventListener('input',event=>{if(event.target.name==='models'||event.target.name==='suites')renderWeightSources();preview();});
 $('asset-kind').onchange=assetGuidance;$('asset-family').onchange=assetGuidance;
@@ -547,7 +574,7 @@ $('create-form').addEventListener('submit',async event=>{
   if(selectedGpu()===null||!$('create-form').reportValidity()){await preview();return;}
   if(lastPreview?.large&&!(await confirmLargeRun(lastPreview)))return;
   submitting=true;$('submit').disabled=true;notice();
-  try{const data=await api('runs',selection());current=data.run_id;clearReport();location.hash='tasks';await refresh();}
+  try{const data=await api('runs',selection());current=data.run_id;clearReport();location.hash='run';await refresh();}
   catch(e){notice(e.message);}finally{submitting=false;await preview();}
 });
 function confirmLargeRun(data){
@@ -1388,8 +1415,8 @@ for(const id of ['episode-model','episode-method','episode-suite','episode-statu
 window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(()=>{renderTimeline();renderEpisodeCharts();},150);}});
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;
-    choices('models',caps.models,modelNames);choices('methods',Object.keys(caps.methods),methodNames,x=>caps.methods[x]==='ready');choices('suites',caps.suites,suiteNames);
-    choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);initDiagnostics(caps);uploadCaps=caps.uploads||{enabled:false};
+    choices('models',caps.models,modelNames);choices('suites',caps.suites,suiteNames);
+    syncCapabilities(caps);choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);initDiagnostics(caps);uploadCaps=caps.uploads||{enabled:false};
     if(uploadCaps.enabled)renderAssetQuota(uploadCaps);else $('asset-storage-limit').textContent='只读演示不接收文件。请在真实工作台使用上传功能。';
     if(!uploadCaps.enabled){for(const el of $('asset-form').querySelectorAll('input,select,button'))el.disabled=true;}
     if(uploadCaps.enabled)restoreUploadForm();renderWeightSources();assetGuidance();if(uploadCaps.enabled)await refreshAssets();else renderAssetLibrary();

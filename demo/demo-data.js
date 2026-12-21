@@ -11,6 +11,9 @@ window.EMBODIQ_DEMO = {
       "awq": "pending",
       "hsa": "pending"
     },
+    "quant_methods": ["awq", "fp8", "gptq", "hsa", "rtn", "smoothquant"],
+    "benchmarks": ["libero", "liberoplus", "simpler", "calvin"],
+    "baseline_available": true,
     "benchmark": "libero",
     "profiles": [
       "formal"

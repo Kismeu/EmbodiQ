@@ -1,5 +1,6 @@
 pytest_plugins = ["test_web"]
 import json
+from pathlib import Path
 
 from test_web import body
 
@@ -59,3 +60,20 @@ def build(linear, spec, inputs):
     assert status == 200
     assert {row['name'] for row in listing['plugins']} >= {'web_plugin_v1.py', 'uploaded.json', 'episodes.jsonl'}
     assert http('/api/diagnostics')[1]['reports'][0]['name'] == 'uploaded.json'
+
+def test_diagnostics_skips_hidden_reports(http, app, tmp_path):
+    app._results_root = tmp_path / 'results'
+    app._results_root.mkdir()
+    (app._results_root / '.hash_cache.json').write_text('{"cache": true}')
+    (app._results_root / 'visible.json').write_text('{"ok": true}')
+    status, data = http('/api/diagnostics')
+    assert status == 200
+    assert [row['name'] for row in data['reports']] == ['visible.json']
+
+
+def test_run_workflow_exposes_registered_methods():
+    html = Path('src/embodiq/web/static/index.html').read_text()
+    js = Path('src/embodiq/web/static/app.js').read_text()
+    assert all(f'href="#{step}"' in html for step in ('assets', 'run', 'results', 'diagnostics'))
+    assert all(f'{method}:' in js for method in ('gptq', 'smoothquant', 'fp8'))
+    assert "routeAliases = {create:'run',tasks:'run',episodes:'diagnostics'}" in js

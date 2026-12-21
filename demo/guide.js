@@ -25,9 +25,6 @@
     return report;
   }
   window.embodiqDemoSubset=subset;
-  const steps=document.createElement('div');steps.className='demo-steps';steps.setAttribute('aria-label','演示步骤');
-  steps.innerHTML='<a href="#create"><span>1</span><div>配置评测<small>选择模型、方法与任务</small></div></a><a href="#tasks"><span>2</span><div>查看任务<small>核对配置与评测范围</small></div></a><a href="#results"><span>3</span><div>对比结果<small>查看指标并导出报告</small></div></a>';
-  document.getElementById('notice').before(steps);
   document.getElementById('submit').textContent='查看本配置示例';
   document.querySelector('.after-submit').textContent='按本页选择筛选已完成结果，不启动模型。';
   document.querySelector('#view-tasks .actions').hidden=true;
@@ -61,13 +58,10 @@
     const report=subset(request);
     window.EMBODIQ_DEMO.reports[runId]=report;
     Object.assign(window.EMBODIQ_DEMO.runs[0],{models:request.models,methods:request.methods,suites:request.suites,n_episodes:report.n_episodes});
-    clearReport();await refresh();showCoverage();location.hash='tasks';window.scrollTo(0,0);
+    clearReport();await refresh();showCoverage();location.hash='run';window.scrollTo(0,0);
   },true);
   async function showStep(){
-    const view=location.hash.slice(1)||'create';
-    for(const link of steps.querySelectorAll('a')){
-      if(link.hash==='#'+view)link.setAttribute('aria-current','step');else link.removeAttribute('aria-current');
-    }
+    const view=location.hash.slice(1)||'results';
     if(view==='results'&&current&&!reportData&&!document.getElementById('load-report').disabled)document.getElementById('load-report').click();
   }
   window.addEventListener('hashchange',()=>{showStep();window.scrollTo(0,0);});

@@ -492,3 +492,20 @@ td .text-button+.text-button{margin-left:12px}
 .diagnostic-table{margin:12px 0 18px;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden}
 .plugin-panel{max-width:720px}
 @media(max-width:680px){.diagnostic-bar{grid-template-columns:100px 1fr 64px}.diagnostic-summary{gap:8px}}
+
+/* Four-step research workflow */
+.workflow-step{position:relative}
+.workflow-step .step-badge,.workflow-intro .step-badge{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:var(--surface-3);color:var(--ink-2);font-size:12px;font-weight:700;flex:none}
+.workflow-step[aria-current=page] .step-badge{background:var(--accent);color:var(--on-accent)}
+.workflow-intro{display:flex;align-items:flex-start;gap:12px;margin:0 0 18px;padding:14px 16px;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 20%,var(--line));border-radius:var(--radius)}
+.workflow-intro strong{display:block;font-size:15px}.workflow-intro p{margin:2px 0 0;color:var(--muted);font-size:12px}
+.capability-bar{display:grid;grid-template-columns:150px 110px minmax(0,1fr) minmax(0,1fr);gap:18px;align-items:center;margin-bottom:22px;padding:14px 18px}
+.capability-bar>div:first-child{display:grid;gap:2px}.capability-item{min-width:0}.capability-item span{display:block;color:var(--muted);font-size:11px}.capability-item strong{display:block;overflow-wrap:anywhere;font-size:12px}
+.view-run>.view-create,.view-run>.view-tasks{margin-bottom:20px}
+.diagnostic-tabs{display:flex;gap:8px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.tab-button{border:0;border-radius:0;background:transparent;color:var(--muted);padding:9px 12px;border-bottom:2px solid transparent}
+.tab-button:hover{background:var(--surface-3);color:var(--ink)}
+.tab-button.active{color:var(--accent-ink);border-color:var(--accent);font-weight:600}
+.diagnostic-pane{display:grid;gap:20px}
+@media(max-width:900px){.capability-bar{grid-template-columns:1fr 1fr}.capability-bar>div:first-child{grid-column:1/-1}}
+@media(max-width:680px){.capability-bar{grid-template-columns:1fr}.capability-bar>div:first-child{grid-column:auto}.diagnostic-tabs{overflow:auto;white-space:nowrap}}
