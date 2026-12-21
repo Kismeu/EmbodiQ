@@ -52,7 +52,7 @@ def make_quant_apply(
         chosen = set(scopes) if scopes is not None else set(DEFAULT_SCOPES[family])
         report = plan_quantization(roots, family, spec, enabled_scopes=chosen,
                                    extra_skip=extra_skip)
-        if not any(r.decision in ("int4", "int8") for r in report.layers):
+        if not any(r.decision != "bf16" for r in report.layers):
             raise ValueError(f"No layers selected for {family}: {sorted(chosen)}")
 
         bound = None

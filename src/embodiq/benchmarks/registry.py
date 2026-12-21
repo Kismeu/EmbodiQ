@@ -37,7 +37,13 @@ class BenchmarkAdapter:
 BENCHMARKS: dict[str, BenchmarkAdapter] = {}
 
 
-def register_benchmark(adapter: BenchmarkAdapter) -> None:
+def register_benchmark(adapter: BenchmarkAdapter | str):
+    """Register an adapter or decorate a native-results to episodes iterator."""
+    if isinstance(adapter, str):
+        def register(episodes):
+            BENCHMARKS[adapter] = BenchmarkAdapter(adapter, episodes)
+            return episodes
+        return register
     BENCHMARKS[adapter.name] = adapter
 
 

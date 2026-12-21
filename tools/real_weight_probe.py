@@ -26,8 +26,8 @@ ATTN = BLOCK + "MultiHeadDotProductAttention_0."
 GROUPS = ("query", "key", "value", "out")
 
 
-def vision_weights():
-    """Read just block 0 from this checkpoint's single OCDBT leaf, Zarr v2 float32."""
+def checkpoint_reader():
+    """Read dense FP32 tensors from the π0.5 OCDBT snapshot."""
     zstd = zstandard.ZstdDecompressor()
     leaf = next((PARAMS / "d").iterdir()).read_bytes()
     stream = BytesIO(zstd.decompress(leaf[14:], max_output_size=1 << 20))
@@ -63,21 +63,43 @@ def vision_weights():
     inline = {key: stream.read(size) for key, size, flag in zip(keys, lengths, indirect) if not flag}
     meta = {key.split("/")[0]: json.loads(v) for key, v in inline.items() if key.endswith(".zarray")}
 
-    def read(name):
-        path = "params.PaliGemma.img." + name
-        shape = meta[path]["shape"]
-        file, offset = chunks[path + "/" + ".".join(["0"] * len(shape))]
-        if name.startswith(BLOCK):
-            shape = shape[1:]  # first of 27 stacked blocks
-        with (PARAMS / file).open("rb") as f:
-            f.seek(offset)
-            data = zstd.stream_reader(f).read(prod(shape) * 4)
-        return torch.frombuffer(bytearray(data), dtype=torch.float32).view(shape).cuda()
+    def read(name, first=False):
+        path = "params." + name
+        shape, block = meta[path]["shape"], meta[path]["chunks"]
+        axis = next((i for i, (n, k) in enumerate(zip(shape, block)) if n != k), None)
+
+        def chunk(index):
+            key = path + "/" + ".".join(map(str, index))
+            if key in inline:
+                src = BytesIO(inline[key])
+            else:
+                file, offset = chunks[key]
+                src = (PARAMS / file).open("rb")
+                src.seek(offset)
+            size = block[1:] if first else block
+            with src:
+                data = zstd.stream_reader(src).read(prod(size) * 4)
+            return torch.frombuffer(bytearray(data), dtype=torch.float32).view(size).cuda()
+
+        index = [0] * len(shape)
+        if axis is None:
+            return chunk(index)
+        # The Gemma MLP tensors each split along just one axis.
+        parts = []
+        for i in range(shape[axis] // block[axis]):
+            index[axis] = i
+            parts.append(chunk(index))
+        return torch.cat(parts, dim=axis - int(first))
 
     return read
 
 
-def tokens(read, episodes, camera="global"):
+def vision_weights():
+    read = checkpoint_reader()
+    return lambda name: read("PaliGemma.img." + name, first=name.startswith(BLOCK))
+
+
+def patch_tokens(read, episodes, camera="global"):
     def frame(path):
         with Image.open(path) as img:
             return np.asarray(ImageOps.pad(img.convert("RGB"), (224, 224), Image.Resampling.BILINEAR))
@@ -86,7 +108,11 @@ def tokens(read, episodes, camera="global"):
     x = torch.from_numpy(np.stack(frames)).cuda().float() / 127.5 - 1
     patches = F.conv2d(x.permute(0, 3, 1, 2), read("embedding.kernel").permute(3, 2, 0, 1),
                        read("embedding.bias"), stride=14)
-    x = patches.flatten(2).transpose(1, 2) + read("pos_embedding")
+    return patches.flatten(2).transpose(1, 2) + read("pos_embedding")
+
+
+def tokens(read, episodes, camera="global"):
+    x = patch_tokens(read, episodes, camera)
     return F.layer_norm(x, (1152,), read(BLOCK + "LayerNorm_0.scale"),
                         read(BLOCK + "LayerNorm_0.bias"), eps=1e-6).half()
 

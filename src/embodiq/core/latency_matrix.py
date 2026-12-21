@@ -43,6 +43,15 @@ def summarize_latency_matrix(cells, *, metric=None):
     }
 
 
+def plan_latency_matrix(fp_ms, q_ms, *, mode="blocking", control_hz=20.0):
+    """Schedule four future rollouts without inferring scores from local timings."""
+    delays = {key: InferenceDelay.from_ms(mode, ms, control_hz)
+              for key, ms in (("fp", fp_ms), ("q", q_ms))}
+    return {f"{policy}_{clock}": dict(policy=policy, delay_ms=d.ms, steps=d.steps,
+                                      mode=d.mode, control_hz=d.control_hz, success_rate=None)
+            for policy in delays for clock, d in delays.items()}
+
+
 def execute_latency_matrix(runner, fp_strategy, q_strategy,
                            fp_delay=None, q_delay=None, *, metric=None):
     """Run the four closed-loop cells with runner(strategy, InferenceDelay)."""

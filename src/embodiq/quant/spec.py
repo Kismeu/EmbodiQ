@@ -31,7 +31,7 @@ class SkipReason(str, Enum):
     KEPT_SENSITIVE = "kept in bf16: selected as quantization-sensitive"
 
 
-Decision = Literal["int4", "int8", "bf16"]
+Decision = Literal["int4", "int8", "fp8", "bf16"]
 
 
 def load_keep_list(path) -> tuple[str, ...]:

@@ -15,14 +15,15 @@ class QuantMethod:
     build: Callable
     w_bit: int
     artifact: bool
+    format: str
 
 
 METHODS: dict[str, QuantMethod] = {}
 
 
-def register_method(name, *, w_bit=4, artifact=False):
+def register_method(name, *, w_bit=4, artifact=False, format=None):
     def register(build):
-        METHODS[name] = QuantMethod(build, w_bit, artifact)
+        METHODS[name] = QuantMethod(build, w_bit, artifact, format or f"int{w_bit}")
         return build
     return register
 
@@ -58,4 +59,11 @@ def _gptq(linear, spec, inputs):
 def _smoothquant(linear, spec, inputs):
     from embodiq.quant.smoothquant import SmoothQuantLinear
 
-    return SmoothQuantLinear(linear, inputs, **spec.options)
+    return SmoothQuantLinear(linear, inputs, simulated=spec.simulated, **spec.options)
+
+
+@register_method("fp8", w_bit=8, format="fp8")
+def _fp8(linear, spec, inputs):
+    from embodiq.quant.fp8 import FP8Linear
+
+    return FP8Linear(linear, inputs, simulated=spec.simulated, **spec.options)

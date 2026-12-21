@@ -127,7 +127,7 @@ def apply_report(
         w_before = linear.weight.detach().float().clone()
 
         ridx, rval = residuals.get(name, (None, None))
-        if rec.decision != f"int{method.w_bit}":  # unaligned W4 fallback
+        if rec.decision != method.format:  # unaligned W4 fallback
             new = Int8Linear(linear, fast=spec.kernel == "triton")
         else:
             data = calibration.get(name)
@@ -138,7 +138,7 @@ def apply_report(
                               residual_idx=ridx, residual_val=rval)
             local_spec = replace(spec, group_size=rec.group_size) if spec.group_size == "auto" else spec
             new = method.build(linear, local_spec, inputs, **params)
-            if rec.decision == "int8":
+            if method.w_bit == 8:
                 rec.kernel = type(new).__name__
                 rec.bytes_q = sum(t.nbytes for k, t in new.named_buffers() if k != "bias")
             if ridx is not None and not spec.simulated:
@@ -146,7 +146,7 @@ def apply_report(
                 rec.residual_bytes = int(rval.numel() * 2)
                 rec.index_bytes = int(ridx.numel() * 4)
 
-        band = INT8_REL_ERR_BAND if rec.decision == "int8" else INT4_REL_ERR_BAND
+        band = INT4_REL_ERR_BAND if rec.decision == "int4" else INT8_REL_ERR_BAND
         if ridx is not None:
             band = INT4_RESIDUAL_REL_ERR_BAND
         _set_child(parent, attr, new)

@@ -123,7 +123,7 @@ def plan_quantization(
     enabled_scopes: Optional[Iterable[str]] = None,
     extra_skip: Sequence[str] = (),
 ) -> QuantReport:
-    """Decide int4 / int8 / bf16 for every Linear leaf across every root."""
+    """Choose a storage format for every Linear leaf across all roots."""
     import torch
 
     scopes = set(enabled_scopes) if enabled_scopes is not None else set(DEFAULT_SCOPES[family])
@@ -160,11 +160,11 @@ def plan_quantization(
                 if decision == "int4":
                     rec.bytes_q = int(numel * spec.bits_per_param(g) / 8)
                     rec.kernel = "triton" if spec.kernel == "triton" else "tinygemm"
-                elif decision == "int8":
-                    rec.bytes_q = int(numel * (8.0 + 16.0 / in_f) / 8)
-                    rec.kernel = "int8_per_channel"
-                else:
+                elif decision == "bf16":
                     rec.bytes_q = rec.bytes_fp
+                else:
+                    rec.bytes_q = numel + out_f * (2 if decision == "int8" else 4)
+                    rec.kernel = f"{decision}_per_channel"
                 report.add(rec)
 
             # --- ordered eligibility checks --------------------------------
@@ -186,7 +186,7 @@ def plan_quantization(
                 finish("bf16", SkipReason.TOO_SMALL); continue
 
             if method.w_bit == 8:
-                finish("int8", None)
+                finish(method.format, None)
                 continue
             g = resolve_group_size(in_f, spec)
             if g is None:

@@ -11,6 +11,8 @@ from __future__ import annotations
 import argparse
 import sys
 
+from embodiq.quant.registry import METHODS
+
 
 def gpu_list(text: str) -> list[int]:
     """'0' or '0,1,3' -> distinct nonnegative GPU indices, in the given order."""
@@ -49,7 +51,7 @@ def _parser() -> argparse.ArgumentParser:
     launch = sub.add_parser('launch', help='一键执行：预检、闭环评测、资源专测、报告')
     launch.add_argument('path', help='实验配置 JSON/YAML')
     launch.add_argument('--models', nargs='+', choices=('openvla', 'vla_adapter', 'fastwam'))
-    launch.add_argument('--methods', nargs='+', choices=('fp16', 'rtn', 'rtn_mixed', 'awq', 'hsa'))
+    launch.add_argument('--methods', nargs='+', choices=tuple(sorted({'fp16', 'rtn_mixed', 'awq-llm', 'rtn-llm', 'rtn-all'} | set(METHODS))))
     launch.add_argument('--suites', nargs='+')
     launch.add_argument('--profile', choices=('formal',), default=None)
     launch.add_argument('--gpu', type=gpu_list, default=[0], help='显卡编号；多张用逗号分隔，如 0,1')
@@ -68,7 +70,7 @@ def _parser() -> argparse.ArgumentParser:
     rescue = sub.add_parser('rescue', help='差分测试：在量化失败回合中由原始精度接管，定位关键失败点')
     rescue.add_argument('path', help='一键评测运行目录（需开启诊断录制）')
     rescue.add_argument('--model', required=True, choices=('openvla', 'vla_adapter', 'fastwam'))
-    rescue.add_argument('--method', default='rtn', choices=('rtn', 'rtn_mixed', 'awq', 'hsa'))
+    rescue.add_argument('--method', default='rtn', choices=tuple(sorted(set(METHODS) | {'rtn_mixed', 'awq-llm', 'rtn-llm', 'rtn-all'})))
     rescue.add_argument('--suite', required=True)
     rescue.add_argument('--gpu', type=int, default=0)
     rescue.add_argument('--tasks', default='', help='逗号分隔的任务编号，默认全部')
@@ -133,6 +135,12 @@ def _parser() -> argparse.ArgumentParser:
     compare.add_argument("--json", action="store_true", dest="json_output")
     compare.add_argument("--out", default=None)
 
+    diagnose = sub.add_parser("diagnose", help="统一精度、核、漂移、时延和逐局诊断")
+    diagnose.add_argument("--provider", required=True, help="Python module:callable returning run_diagnosis kwargs")
+    diagnose.add_argument("--methods", nargs="+", help="选择注册的量化方法")
+    diagnose.add_argument("--out", default=None)
+    diagnose.add_argument("--json", action="store_true", dest="json_output")
+
     evaluate = sub.add_parser(
         "evaluate",
         help="运行统一 LIBERO 评测；其余参数原样传给评测入口",
@@ -168,6 +176,20 @@ def main(argv: list[str] | None = None) -> int:
             text = json.dumps(result, ensure_ascii=False, indent=2)
         else:
             text = render_markdown(result)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
+    if args.command == "diagnose":
+        from importlib import import_module
+        from pathlib import Path
+        from embodiq.core.diagnose import render_json, render_markdown, run_diagnosis
+        module, function = args.provider.split(":", 1)
+        payload = getattr(import_module(module), function)()
+        if args.methods:
+            payload["methods"] = args.methods
+        report = run_diagnosis(**payload)
+        text = render_json(report) if args.json_output else render_markdown(report)
         if args.out:
             Path(args.out).write_text(text + "\n", encoding="utf-8")
         print(text)
