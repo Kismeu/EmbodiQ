@@ -471,3 +471,24 @@ button.danger{color:var(--bad);border-color:var(--bad)}button.danger:hover:not(:
 button.danger-solid{background:var(--bad);border-color:var(--bad);color:#fff}button.danger-solid:hover{filter:brightness(1.08)}
 .tl-mark:focus{outline:none}.tl-mark:focus-visible text{fill:var(--accent-ink);font-weight:600;text-decoration:underline}
 td .text-button+.text-button{margin-left:12px}
+
+/* Diagnostics keeps the existing panel and chart vocabulary. */
+.diagnostics-grid{display:grid;gap:20px}
+.diagnostics-grid .panel{min-width:0}
+.diagnostics-grid label{display:block}
+.diagnostic-result{margin-top:18px}
+.diagnostic-summary{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:12px}
+.diagnostic-summary strong{font-size:22px;font-variant-numeric:tabular-nums}
+.stacked-bar{width:100%;height:42px;display:block;background:var(--surface-2);border-radius:var(--radius-sm);border:1px solid var(--line)}
+.diagnostic-bars{display:grid;gap:9px;margin:12px 0 20px}
+.diagnostic-bar{display:grid;grid-template-columns:150px 1fr 72px;gap:10px;align-items:center;font-size:12px}
+.diagnostic-bar strong{text-align:right;font-variant-numeric:tabular-nums}
+.diagnostic-track{height:9px;background:var(--surface-3);border-radius:6px;overflow:hidden}
+.diagnostic-fill{height:100%;display:block;background:var(--series-quant);border-radius:6px}
+.diagnostic-fill.base{background:var(--series-base)}
+.diagnostic-subpanel{border-top:1px solid var(--line);padding:14px 0 2px}
+.diagnostic-subpanel h3{margin-bottom:6px}
+.diagnostic-warn{color:var(--warn);font-size:12px}
+.diagnostic-table{margin:12px 0 18px;border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden}
+.plugin-panel{max-width:720px}
+@media(max-width:680px){.diagnostic-bar{grid-template-columns:100px 1fr 64px}.diagnostic-summary{gap:8px}}

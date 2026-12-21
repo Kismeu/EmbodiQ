@@ -11,6 +11,7 @@
 <a href="#results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4M12 16V7M16 16v-6"/></svg>评测结果</a>
 <a href="#episodes"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>回合回看</a>
 <a href="#assets"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM4 8V4h6l3 4M12 11v6m-3-3 3-3 3 3"/></svg>模型与文件</a>
+<a href="#diagnostics"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16M8 16v-4M12 16V8M16 16v-7"/></svg>诊断</a>
 </nav>
 <div class="sidebar-foot">本地评测环境<span>LIBERO 机器人操作任务</span></div>
 </aside>
@@ -61,6 +62,31 @@
 <div class="panel results"><div class="section-head"><h2>结果对比</h2><button id="load-report" type="button" disabled>读取结果</button></div><label for="report-run">选择实验</label><select id="report-run"><option value="">暂无实验</option></select><p class="hint">仅展示所选实验的结果。完成评测后，点击“读取结果”加载。</p><div id="report"><p class="empty">尚未读取结果。</p></div></div>
 <div class="panel summary-panel"><div class="section-head"><h2>跨实验汇总</h2><button id="load-summary" type="button" disabled>汇总所选实验</button></div><p class="hint">把多次已完成的评测合并成一张表：每个“模型 · 方法”一行，每个任务集合一列。量化方法与同一模型的原始精度逐回合配对比较（同一组初始状态），给出成功率差值与显著性（McNemar 检验）。</p><div id="summary-runs" class="choices summary-runs"></div><div id="summary"></div></div>
 <details class="panel glossary"><summary>指标怎么看？</summary><dl><dt>任务成功率</dt><dd>成功完成操作的回合占比，越高越好。</dd><dt>平均成功率</dt><dd>对所选任务集合的成功率取平均。只有正式评测完成全部四个集合时，才展示“四集合平均”。</dd><dt>单次推理耗时</dt><dd>模型从收到一帧观测（图像、指令、机械臂状态）到输出一组动作所用的时间，不含仿真环境的时间。不同模型一次输出的动作数不同（OpenVLA 1 步、VLA-Adapter 8 步、FastWAM 10 步），跨模型比较请看“每动作推理耗时”。</dd><dt>每动作推理耗时</dt><dd>单次推理耗时除以这次推理实际执行的动作数，可跨模型比较；它不是机器人完成整个任务的时间。</dd><dt>P95 单次推理耗时</dt><dd>95% 的推理不超过这个时间，反映偶发的慢推理（控制卡顿）。</dd><dt>每动作能耗</dt><dd>固定输入测试中整张显卡的耗电量除以输出的动作数，同时受功率和速度影响；量化后更快不一定更省电。只在独占显卡时有效。</dd><dt>平均功耗</dt><dd>固定输入测试期间整张显卡的平均功率（瓦）。</dd><dt>量化范围比特/参数</dt><dd>被量化的那部分权重平均每个参数占多少比特，含缩放系数等额外开销；原始 BF16 为 16。</dd><dt>量化范围压缩倍数</dt><dd>被量化的那部分权重的存储比原来缩小了多少倍。</dd><dt>动作平均绝对误差</dt><dd>在同一组固定输入上，量化模型输出的动作与原始精度相差多少（7 个动作维度的平均）。越小越接近原始模型。</dd><dt>夹爪一致率</dt><dd>量化模型与原始精度给出相同夹爪开合指令的比例。夹爪开合是离散动作，一次翻转就可能导致抓取失败。</dd><dt>保真度结论</dt><dd>按动作误差、夹爪一致率等判断量化是否明显改变了动作：近似无损 / 有损 / 不足以判断。“有损”只说明动作有差别，是否影响任务还要看成功率。</dd><dt>运行峰值显存</dt><dd>推理期间进程占用的显存峰值，由显卡监测读取。</dd><dt>加载峰值显存</dt><dd>模型加载期间推理框架分配显存的峰值，与运行峰值统计口径不同，不能相加。</dd><dt>成功率差值</dt><dd>量化方法成功率减去原始精度成功率；负数表示量化后成功率下降。</dd><dt>显存单位</dt><dd>GiB 是二进制存储单位，1 GiB = 1,024³ 字节。</dd><dt>回合 / 步</dt><dd>回合是一次完整的任务尝试；步是机械臂执行的一个动作。每个回合最多 400 步（长时程集合 700 步）。</dd><dt>诊断录制</dt><dd>评测时保存回合视频和每一步的动作与仿真状态，用于“回合回看”和失败归因；不影响评测结果，会增加一些运行时间。</dd><dt>失败归因</dt><dd>在量化模型失败的回合中，从中途把控制权交给同一权重的原始精度模型，看任务还能否完成，从而找出量化模型从哪一步起把任务做砸了。</dd><dt>最晚可挽回步 / 不可逆点</dt><dd>最晚可挽回步：此时交给原始精度模型仍能完成；不可逆点：从这一步起无论何时交接都无法完成。决定性错误发生在两者之间。</dd><dt>暂时不可挽回区间</dt><dd>在这段时间交接会失败，但之后交接又能成功，说明只是对原始精度模型也难处理的中间状态，任务并未丢失。</dd><dt>拖延型 / 非量化引入</dt><dd>拖延型：任何时刻交接都能完成，量化模型只是没在时限内完成；非量化引入：原始精度模型从头开始也做不到，失败与量化无关。</dd></dl></details>
+</section>
+<section id="view-diagnostics" class="view" hidden aria-label="诊断">
+<div class="diagnostics-grid">
+<section class="panel"><div class="section-head"><h2>配对回归对比</h2><span class="muted">Paired Compare</span></div>
+<div class="grid-two">
+<label for="diag-model">模型<select id="diag-model"></select></label>
+<label for="diag-method">量化方法<select id="diag-method"></select></label>
+</div>
+<div class="grid-two">
+<label for="diag-baseline">基线来源<select id="diag-baseline"></select></label>
+<label for="diag-variant">变体来源<select id="diag-variant"></select></label>
+</div>
+<div class="actions"><button id="diag-compare" class="primary" type="button">开始配对比较</button><span id="diag-compare-status" class="hint"></span></div>
+<div id="diag-compare-result" class="diagnostic-result"><p class="empty">选择条件后运行比较。</p></div>
+</section>
+<section class="panel"><div class="section-head"><h2>跨模块诊断</h2><span class="muted">Diagnostics</span></div>
+<label for="diag-report">诊断报告<select id="diag-report"></select></label>
+<div id="diag-report-view"><p class="empty">暂无诊断报告。</p></div>
+</section>
+<section class="panel plugin-panel"><div class="section-head"><h2>快捷上传扩展</h2><span class="muted">插件、报告、逐局记录</span></div>
+<p class="hint">上传后立即刷新注册方法、Benchmark 和诊断报告。</p>
+<label for="diag-upload">选择文件 <input id="diag-upload" type="file" accept=".py,.json,.jsonl"></label>
+<div class="actions"><button id="diag-upload-button" class="primary" type="button" disabled>上传并加载</button><span id="diag-upload-status" class="hint"></span></div>
+</section>
+</div>
 </section>
 <section id="view-episodes" class="view" hidden aria-label="回合回看">
 <div class="panel episodes"><div class="section-head"><h2>回合列表 <span id="episode-total" class="total">0</span></h2><button id="load-episodes" type="button">读取回合</button></div>

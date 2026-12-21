@@ -1,0 +1,61 @@
+pytest_plugins = ["test_web"]
+import json
+
+from test_web import body
+
+
+def test_capabilities_expose_registered_extensions(http):
+    status, caps = http('/api/capabilities')
+    assert status == 200
+    assert {'rtn', 'gptq', 'smoothquant', 'fp8'} <= set(caps['quant_methods'])
+    assert {'libero', 'liberoplus', 'simpler', 'calvin'} <= set(caps['benchmarks'])
+
+
+def test_diagnostics_lists_complete_json(http, app, tmp_path):
+    app._results_root = tmp_path / 'results'
+    app._results_root.mkdir()
+    report = {'methods': {'fp8': {'conformance': {'real': {'rel_l2': .01}}}}}
+    (app._results_root / 'sample.json').write_text(json.dumps(report))
+    status, data = http('/api/diagnostics')
+    assert status == 200
+    assert data['reports'][0]['name'] == 'sample.json'
+    assert data['reports'][0]['report'] == report
+
+
+def test_compare_accepts_uploaded_jsonl_paths(http, tmp_path):
+    baseline = tmp_path / 'base.jsonl'
+    variant = tmp_path / 'variant.jsonl'
+    rows = [
+        {'suite': 'pick', 'task_id': 0, 'episode_idx': i, 'success': ok}
+        for i, ok in enumerate([True, True, False, False, True])
+    ]
+    baseline.write_text('\n'.join(json.dumps(row) for row in rows))
+    variant.write_text('\n'.join(json.dumps({**row, 'success': i < 2}) for i, row in enumerate(rows)))
+    status, result = http('/api/compare', {'baseline': str(baseline), 'variant': str(variant)})
+    assert status == 200
+    assert (result['n'], result['n11'], result['n10'], result['n01'], result['n00']) == (5, 2, 1, 0, 2)
+    assert result['by_task'][0]['n10_rate'] == .2
+    assert result['gate'] == 'FAIL'
+
+
+def test_plugin_upload_registers_and_publishes_all_formats(http, app, tmp_path):
+    app._results_root = tmp_path / 'results'
+    app._uploads_root = tmp_path / 'uploads'
+    plugin = '''from embodiq.quant.registry import register_method
+PLUGIN_NAME = "web_plugin_v1"
+@register_method(PLUGIN_NAME, w_bit=8)
+def build(linear, spec, inputs):
+    return linear
+'''
+    status, saved = http('/api/plugins', {'name': 'web_plugin_v1.py', 'content': plugin})
+    assert status == 201
+    assert saved['path'] == 'plugins/web_plugin_v1.py'
+    assert 'web_plugin_v1' in saved['capabilities']['quant_methods']
+    status, _ = http('/api/plugins', {'name': 'uploaded.json', 'content': json.dumps({'ok': True})})
+    assert status == 201
+    status, _ = http('/api/plugins', {'name': 'episodes.jsonl', 'content': '{"success":true}\n'})
+    assert status == 201
+    status, listing = http('/api/plugins')
+    assert status == 200
+    assert {row['name'] for row in listing['plugins']} >= {'web_plugin_v1.py', 'uploaded.json', 'episodes.jsonl'}
+    assert http('/api/diagnostics')[1]['reports'][0]['name'] == 'uploaded.json'

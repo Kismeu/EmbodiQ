@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import json
 import os
 import time
@@ -185,6 +186,8 @@ class Workbench:
         self.config = Path(config).resolve()
         self.root = Path(runs_root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
+        self._results_root = p.ROOT / 'results'
+        self._uploads_root = p.ROOT / 'uploads'
         self.token = secrets.token_urlsafe(32)
         self.mutex = threading.Lock()
         self.memory_monitor = GPUMemoryMonitor()
@@ -203,12 +206,85 @@ class Workbench:
         return path
 
     def capabilities(self):
+        from embodiq.benchmarks.registry import BENCHMARKS
+        from embodiq.quant.registry import METHODS
         cfg = p.prepare_config(self.config)
         caps = p.capabilities()
         caps.update(models=list(cfg['models']), suites=cfg['benchmark']['suites'],
+                    quant_methods=sorted(METHODS), benchmarks=sorted(BENCHMARKS),
                     csrf_token=self.token, default_gpu=0, runs_root=str(self.root),
                     uploads=self.assets.capabilities())
         return caps
+
+    @property
+    def results_root(self):
+        return self._results_root
+
+    @property
+    def uploads_root(self):
+        return self._uploads_root
+
+    def _display_path(self, path):
+        try:
+            return str(path.relative_to(p.ROOT))
+        except ValueError:
+            return str(path)
+
+    def diagnostics(self):
+        root = self.results_root
+        return {'reports': [{'name': path.name, 'path': self._display_path(path),
+                             'report': json.loads(path.read_text())}
+                            for path in sorted(root.glob('*.json'))]}
+
+    def compare(self, body):
+        from embodiq.core.compare import compare_sources
+        fields = ('baseline_model', 'baseline_method', 'baseline_variant',
+                  'variant_model', 'variant_method', 'variant_variant',
+                  'max_n10_rate')
+        kwargs = {key: body[key] for key in fields if key in body}
+        return compare_sources(self._source(body['baseline']), self._source(body['variant']), **kwargs)
+
+    def _source(self, value):
+        path = Path(value)
+        if not path.is_absolute():
+            for root in (p.ROOT, self.uploads_root / 'episodes', self.results_root):
+                candidate = root / path
+                if candidate.exists():
+                    return candidate
+        return path
+
+    def plugins(self, body):
+        name, content = body['name'], body['content']
+        path = Path(name).name
+        suffix = Path(path).suffix.lower()
+        if suffix == '.py':
+            target = p.ROOT / 'plugins' / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding='utf-8')
+            spec = importlib.util.spec_from_file_location(f'embodiq_plugin_{target.stem}', target)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            spec.loader.exec_module(module)
+            saved = target
+        elif suffix == '.json':
+            saved = self.results_root / path
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(content, encoding='utf-8')
+        elif suffix == '.jsonl':
+            saved = self.uploads_root / 'episodes' / path
+            saved.parent.mkdir(parents=True, exist_ok=True)
+            saved.write_text(content, encoding='utf-8')
+        else:
+            raise APIError(400, '仅支持 .py、.json 和 .jsonl')
+        return {'name': path, 'kind': suffix[1:], 'path': self._display_path(saved),
+                'capabilities': self.capabilities()}
+
+    def plugin_listing(self):
+        roots = ((p.ROOT / 'plugins', 'plugins'), (self.results_root, 'results'),
+                 (self.uploads_root / 'episodes', 'uploads/episodes'))
+        return {'plugins': [{'name': path.name, 'path': f'{label}/{path.name}'}
+                            for root, label in roots for path in sorted(root.glob('*'))
+                            if path.suffix.lower() in {'.py', '.json', '.jsonl'}]}
 
     def selection(self, body):
         if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name'}:
@@ -1037,7 +1113,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.headers.get('Content-Type', '').split(';')[0] != 'application/json':
                     raise APIError(415, '请使用 application/json')
                 length = int(self.headers.get('Content-Length', '0'))
-                limit = 1024 * 1024 if route == ['api', 'assets'] else 16384
+                limit = 4 * 1024 * 1024 if route == ['api', 'plugins'] else (1024 * 1024 if route == ['api', 'assets'] else 16384)
                 if not 0 < length <= limit:
                     raise APIError(400, f'请求体需为 1–{limit} 字节')
                 self.connection.settimeout(10)
@@ -1049,6 +1125,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
+            if route == ['api', 'diagnostics'] and not post:
+                return self.reply(200, app.diagnostics())
+            if route == ['api', 'compare'] and post:
+                return self.reply(200, app.compare(body))
+            if route == ['api', 'plugins'] and not post:
+                return self.reply(200, app.plugin_listing())
+            if route == ['api', 'plugins'] and post:
+                return self.reply(201, app.plugins(body))
             if route == ['api', 'assets']:
                 return self.reply(201 if post else 200, app.assets.create(body) if post else app.assets.listing())
             if len(route) == 3 and route[:2] == ['api', 'assets'] and not post:

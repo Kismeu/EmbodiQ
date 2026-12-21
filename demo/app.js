@@ -434,6 +434,90 @@ async function refresh(){
     if(data.errors.length)notice(`${data.errors.length} 条实验记录无法读取，请检查运行目录。`);
   }catch(e){$('connection').textContent='连接中断';$('connection').className='offline';notice(e.message);}finally{refreshing=false;}
 }
+
+const diagnosticsState={reports:[],caps:null};
+function setDiagnosticOptions(id,values,labels=values){
+  $(id).replaceChildren(...values.map((value,i)=>new Option(labels[i]||value,value)));
+}
+function diagnosticBar(label,value,max,cls){
+  const row=node('div',undefined,'diagnostic-bar'),name=node('span',label),track=node('span','', 'diagnostic-track');
+  const fill=node('span','', 'diagnostic-fill '+(cls||'quant'));fill.style.width=(max?Math.max(2,value/max*100):0)+'%';
+  track.append(fill);row.append(name,track,node('strong',Number(value).toFixed(4)));return row;
+}
+function renderCompareResult(result){
+  const wrap=$('diag-compare-result'),summary=node('div',undefined,'diagnostic-summary');
+  summary.append(node('strong','ΔSR '+(result.delta_sr*100).toFixed(2)+'%'),
+    node('span','p='+Number(result.p_value).toPrecision(4)),
+    node('span','n10='+result.n10+' · n01='+result.n01),
+    node('span','最差任务 n10 '+(result.max_n10_rate*100).toFixed(2)+'%'),
+    node('span','门禁 '+result.gate));
+  const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  chart.setAttribute('viewBox','0 0 600 42');chart.classList.add('stacked-bar');
+  const total=result.n||1, colors=['#8d929b','#c0362f','#2a78d6','#127a3e'], keys=['n00','n10','n01','n11'];let x=0;
+  keys.forEach((key,i)=>{const n=Number(result[key]||0);if(!n)return;const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',x);rect.setAttribute('y',4);rect.setAttribute('width',n/total*600);rect.setAttribute('height',24);rect.setAttribute('fill',colors[i]);chart.append(rect);x+=n/total*600;});
+  const legend=node('p','n11 '+result.n11+' · n10 '+result.n10+' · n01 '+result.n01+' · n00 '+result.n00,'hint');
+  const worst=(result.by_task||[]).slice().sort((a,b)=>b.n10_rate-a.n10_rate)[0];
+  if(worst)legend.append(document.createTextNode(' · 最差 '+worst.suite+'/'+worst.task_id));
+  const badge=node('span',result.gate,'badge '+(result.gate==='PASS'?'complete':result.gate==='WARN'?'running':'failed'));
+  summary.append(badge);wrap.replaceChildren(summary,chart,legend);
+}
+async function runDiagnosticCompare(){
+  const body={baseline:$('diag-baseline').value,variant:$('diag-variant').value,
+    baseline_model:$('diag-model').value,variant_model:$('diag-model').value,
+    baseline_method:'fp16',variant_method:$('diag-method').value};
+  $('diag-compare').disabled=true;$('diag-compare-status').textContent='正在比较…';
+  try{renderCompareResult(await api('compare',body));$('diag-compare-status').textContent='已完成';}
+  catch(e){$('diag-compare-status').textContent='';notice(e.message);}
+  finally{$('diag-compare').disabled=false;}
+}
+function renderDiagnosticReport(report){
+  const wrap=$('diag-report-view'),methods=report.methods||{},section=node('div');
+  const table=document.createElement('table');table.className='diagnostic-table';
+  table.innerHTML='<thead><tr><th>方法</th><th>MAE</th><th>相对 L2</th><th>余弦</th><th>Fake / FP</th><th>真实 / Fake</th></tr></thead>';
+  const body=document.createElement('tbody');
+  Object.entries(methods).forEach(([name,row])=>{const c=row.conformance||row,real=c.real||c,tr=document.createElement('tr');
+    [name,real.mae,real.rel_l2,c.fake&&c.fake.rel_l2,c.real_vs_fake&&c.real_vs_fake.rel_l2].forEach((value,i)=>{const td=document.createElement('td');td.textContent=i?Number(value||0).toFixed(6):value;tr.append(td);});
+    body.append(tr);});
+  table.append(body);section.append(table);
+  const bars=node('div',undefined,'diagnostic-bars'),timing=report.timing||{};
+  const values=Object.entries(methods).map(([name,row])=>[name,row.conformance&&row.conformance.real&&row.conformance.real.rel_l2||0]);
+  const max=Math.max(1,...values.map(x=>x[1]));values.forEach(([name,value])=>bars.append(diagnosticBar(name+' rel L2',value,max)));
+  Object.entries(timing).forEach(([name,row])=>bars.append(diagnosticBar(name+' P50 ms',row.p50,Math.max(1,...Object.values(timing).map(x=>x.p50)),'base')));
+  section.append(node('h3','方法误差与 P50 延迟'),bars);
+  Object.entries(methods).forEach(([name,row])=>{const f=row.factorial;if(!f)return;const panel=node('div',undefined,'diagnostic-subpanel');
+    panel.append(node('h3',name+' · 析因'),node('p','主效应 '+Object.entries(f.main_effects||{}).map(([k,v])=>k+' '+Number(v).toFixed(6)).join(' · '),'hint'));
+    panel.append(node('p','交互 '+(Object.entries(f.interactions||{}).map(([k,v])=>k+' '+Number(v).toFixed(6)).join(' · ')||'—'),'hint'));
+    if((f.non_monotonic||[]).length)panel.append(node('p','非单调 '+f.non_monotonic.join('、'),'diagnostic-warn'));
+    section.append(panel);});
+  const drift=document.createElement('tbody');
+  const driftRows=Object.entries(report.fp_drift||{}).flatMap(([label,layers])=>Object.entries(layers).map(([path,d])=>['FP16',label,path,d]));
+  Object.entries(methods).forEach(([name,row])=>Object.entries(row.drift||{}).forEach(([label,layers])=>Object.entries(layers).forEach(([path,d])=>driftRows.push([name,label,path,d]))));
+  driftRows.forEach(([name,label,path,d])=>{const tr=document.createElement('tr');
+    [name,label,path,(d.clip_rate*100).toFixed(5)+'%',Number(d.max_ratio).toFixed(4)].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td);});drift.append(tr);
+  });
+  if(driftRows.length){const t=document.createElement('table');t.className='diagnostic-table';t.innerHTML='<thead><tr><th>方法</th><th>输入</th><th>层</th><th>clip_rate</th><th>max_ratio</th></tr></thead>';t.append(drift);section.append(node('h3','激活漂移'),t);}
+  wrap.replaceChildren(section);
+}
+async function loadDiagnostics(){
+  const data=await api('diagnostics');diagnosticsState.reports=data.reports||[];
+  setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(x=>x.name));
+  const preferred=diagnosticsState.reports.find(x=>x.name==='pi05_cross_module_v1.json')||diagnosticsState.reports[0];
+  if(preferred){$('diag-report').value=preferred.path;renderDiagnosticReport(preferred.report);}
+  const plugins=await api('plugins'),sources=['baselines/libero_quant_v1/baseline.json'].concat((plugins.plugins||[]).filter(x=>x.path.endsWith('.jsonl')).map(x=>x.path));
+  setDiagnosticOptions('diag-baseline',sources);setDiagnosticOptions('diag-variant',sources);
+}
+function initDiagnostics(caps){
+  diagnosticsState.caps=caps;setDiagnosticOptions('diag-model',caps.models||[]);
+  const methods=caps.quant_methods||Object.keys(caps.methods||{});setDiagnosticOptions('diag-method',methods.filter(x=>x!=='fp16'));
+  $('diag-report').onchange=()=>{const row=diagnosticsState.reports.find(x=>x.path===$('diag-report').value);if(row)renderDiagnosticReport(row.report);};
+  $('diag-compare').onclick=runDiagnosticCompare;
+  $('diag-upload').onchange=()=>{$('diag-upload-button').disabled=!$('diag-upload').files.length;};
+  $('diag-upload-button').onclick=async()=>{const file=$('diag-upload').files[0];if(!file)return;$('diag-upload-button').disabled=true;$('diag-upload-status').textContent='正在上传…';
+    try{const content=await file.text(),data=await api('plugins',{name:file.name,content});$('diag-upload-status').textContent='已保存 '+data.path;await loadDiagnostics();}
+    catch(e){$('diag-upload-status').textContent='';notice(e.message);}finally{$('diag-upload-button').disabled=false;}};
+  loadDiagnostics().catch(e=>notice(e.message));
+}
+
 function showView(){
   const requested=location.hash.slice(1),view=pageInfo[requested]?requested:'tasks';
   if(view!=='create'&&$('notice').classList.contains('info'))notice();
@@ -443,6 +527,7 @@ function showView(){
   document.title=`${pageInfo[view][0]} · EmbodiQ`;
   if(view==='create')refreshGpuMemory();
   if(view==='assets'&&uploadCaps)refreshAssets();
+  if(view==='diagnostics'&&diagnosticsState.caps)loadDiagnostics();
 }
 window.addEventListener('hashchange',showView);showView();
 $('create-form').addEventListener('input',event=>{if(event.target.name==='models'||event.target.name==='suites')renderWeightSources();preview();});
@@ -1304,7 +1389,7 @@ window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidde
 (async()=>{
   try{const caps=await api('capabilities');token=caps.csrf_token;
     choices('models',caps.models,modelNames);choices('methods',Object.keys(caps.methods),methodNames,x=>caps.methods[x]==='ready');choices('suites',caps.suites,suiteNames);
-    choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);uploadCaps=caps.uploads||{enabled:false};
+    choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);initDiagnostics(caps);uploadCaps=caps.uploads||{enabled:false};
     if(uploadCaps.enabled)renderAssetQuota(uploadCaps);else $('asset-storage-limit').textContent='只读演示不接收文件。请在真实工作台使用上传功能。';
     if(!uploadCaps.enabled){for(const el of $('asset-form').querySelectorAll('input,select,button'))el.disabled=true;}
     if(uploadCaps.enabled)restoreUploadForm();renderWeightSources();assetGuidance();if(uploadCaps.enabled)await refreshAssets();else renderAssetLibrary();
