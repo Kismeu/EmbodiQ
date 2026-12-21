@@ -16,7 +16,7 @@ Two defenses, both cheap:
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Mapping, Optional
 
 import torch
@@ -24,6 +24,7 @@ import torch.nn as nn
 
 from embodiq.quant.pack import dequantize_int4, group_quantize_int4
 from embodiq.quant.qlinear import Int8Linear, QuantLinear, SimQuantLinear
+from embodiq.quant.registry import get_method
 from embodiq.quant.spec import LayerRecord, QuantReport, QuantSpec
 
 # Expected relative Frobenius error of group-wise INT4 on real weight matrices.
@@ -99,6 +100,7 @@ def apply_report(
     input_scales: Optional[Mapping[str, torch.Tensor]] = None,
     residuals: Optional[Mapping[str, tuple[torch.Tensor, torch.Tensor]]] = None,
     clips: Optional[Mapping[str, torch.Tensor]] = None,
+    calibration: Mapping | None = None,
     verify: bool = True,
 ) -> SwapResult:
     """Swap in the modules the plan decided on. Checkpoint must ALREADY be loaded."""
@@ -106,6 +108,8 @@ def apply_report(
     input_scales = input_scales or {}
     residuals = residuals or {}
     clips = clips or {}
+    calibration = calibration or {}
+    method = get_method(spec.method)
     by_name = {r.name: r for r in report.layers}
 
     for name, rec in by_name.items():
@@ -122,28 +126,29 @@ def apply_report(
                                f"was the model already quantized, or the report stale?")
         w_before = linear.weight.detach().float().clone()
 
-        fast = spec.kernel == "triton"
-        if rec.decision == "int8":
-            new = Int8Linear(linear, fast=fast)
-            band = INT8_REL_ERR_BAND
-        elif spec.simulated:
-            new = SimQuantLinear(linear, rec.group_size, input_scales.get(name))
-            band = INT4_REL_ERR_BAND
+        ridx, rval = residuals.get(name, (None, None))
+        if rec.decision != f"int{method.w_bit}":  # unaligned W4 fallback
+            new = Int8Linear(linear, fast=spec.kernel == "triton")
         else:
-            ridx, rval = residuals.get(name, (None, None))
-            new = QuantLinear.from_linear(
-                linear, rec.group_size,
-                input_scale=input_scales.get(name),
-                clip_max=clips.get(name),
-                residual_idx=ridx, residual_val=rval,
-                kernel="triton" if fast else "tinygemm",
-            )
-            band = INT4_RESIDUAL_REL_ERR_BAND if ridx is not None else INT4_REL_ERR_BAND
-            if ridx is not None:
+            data = calibration.get(name)
+            inputs = data["samples"] if isinstance(data, dict) else data
+            params = {}
+            if method.artifact:
+                params = dict(input_scale=input_scales.get(name), clip_max=clips.get(name),
+                              residual_idx=ridx, residual_val=rval)
+            local_spec = replace(spec, group_size=rec.group_size) if spec.group_size == "auto" else spec
+            new = method.build(linear, local_spec, inputs, **params)
+            if rec.decision == "int8":
+                rec.kernel = type(new).__name__
+                rec.bytes_q = sum(t.nbytes for k, t in new.named_buffers() if k != "bias")
+            if ridx is not None and not spec.simulated:
                 rec.residual_units = int(ridx.numel())
                 rec.residual_bytes = int(rval.numel() * 2)
                 rec.index_bytes = int(ridx.numel() * 4)
 
+        band = INT8_REL_ERR_BAND if rec.decision == "int8" else INT4_REL_ERR_BAND
+        if ridx is not None:
+            band = INT4_RESIDUAL_REL_ERR_BAND
         _set_child(parent, attr, new)
         res.replaced[name] = type(new).__name__
 
@@ -167,8 +172,12 @@ def apply_report(
                        f"reference quantization moved the weight by only {moved:.4f}: not quantized")
             else:
                 rel = rel_vs_original
+                # SmoothQuant rounds W*s. Undoing s magnifies errors on near-silent inputs.
+                smooth = getattr(new, "smooth_scale", None)
+                if smooth is not None:
+                    rel = float(((w_after - w_before) * smooth).norm() / (w_before * smooth).norm())
                 ok = band[0] <= rel <= band[1]
-                check.update(rel_fro=rel, band=band, ok=ok, check="band")
+                check.update(rel_fro=rel, band=band, ok=ok, check="scaled_band" if smooth is not None else "band")
                 why = (f"reconstruction error {rel:.4f} outside {band}. Below the band means the weight "
                        f"was not actually quantized; above means the layout or the scales are wrong.")
             rec.calib_out_rel_err = rel

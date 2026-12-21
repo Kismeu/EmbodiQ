@@ -107,9 +107,9 @@ def matmul(x: torch.Tensor, codes, scales, zeros, group_size: int, s_inv=None, b
            x.data_ptr() % 16 == 0, x.stride(0) % 16 == 0, x.device.index)
     hit = _COMPILED.get(key)
     if hit is not None:
-        compiled, grid = hit
+        compiled, grid, constants = hit
         compiled[grid](x, codes, scales, zeros, s_inv if s_inv is not None else codes,
-                       bias if bias is not None else codes, y, m, n, k, x.stride(0), y.stride(0))
+                       bias if bias is not None else codes, y, m, n, k, x.stride(0), y.stride(0), *constants)
         return y
     bm, bn, warps, stages = config(m, n, k)
     grid = (triton.cdiv(m, bm), triton.cdiv(n, bn), 1)
@@ -117,7 +117,11 @@ def matmul(x: torch.Tensor, codes, scales, zeros, group_size: int, s_inv=None, b
                                  bias if bias is not None else codes, y, m, n, k, x.stride(0), y.stride(0),
                                  GS=group_size, BM=bm, BN=bn, HAS_SINV=s_inv is not None, HAS_BIAS=bias is not None,
                                  num_warps=warps, num_stages=stages)
-    _COMPILED[key] = (compiled, grid)
+    # Triton 3.6's direct launcher takes the five constexpr arguments too.
+    constants = (group_size, bm, bn, s_inv is not None, bias is not None)
+    if tuple(map(int, triton.__version__.split(".")[:2])) < (3, 6):
+        constants = ()
+    _COMPILED[key] = (compiled, grid, constants)
     return y
 
 

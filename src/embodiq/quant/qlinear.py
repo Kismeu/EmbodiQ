@@ -148,6 +148,7 @@ class QuantLinear(nn.Module):
         clip_max: Optional[torch.Tensor] = None,      # bounds in scaled-weight domain [N,K/g]
         residual_idx: Optional[torch.Tensor] = None,  # HSA support set
         residual_val: Optional[torch.Tensor] = None,  # [out, k] fp16
+        qparams=None,  # precomputed (codes, scales, offsets), e.g. GPTQ
         kernel: str = "tinygemm",                     # or "triton" (embodiq.quant.triton_w4)
     ) -> "QuantLinear":
         w = linear.weight.detach()
@@ -175,7 +176,7 @@ class QuantLinear(nn.Module):
             grouped=w_eff.reshape(linear.out_features,-1,group_size)
             w_eff=grouped.clamp(-bounds,bounds).reshape_as(w_eff)
 
-        q, s, z = group_quantize_int4(w_eff, group_size)
+        q, s, z = qparams or group_quantize_int4(w_eff, group_size)
         if kernel not in ("tinygemm", "triton"):
             raise ValueError(f"unknown int4 kernel {kernel!r}")
         m.kernel = kernel
@@ -248,16 +249,16 @@ class SimQuantLinear(nn.Module):
     """
 
     def __init__(self, linear: nn.Linear, group_size: int = 128,
-                 input_scale: Optional[torch.Tensor] = None) -> None:
+                 input_scale: Optional[torch.Tensor] = None, *, qparams=None) -> None:
         super().__init__()
         w = linear.weight.detach().to(torch.float32)
         if input_scale is not None:
-            ws = w * input_scale.to(torch.float32).unsqueeze(0)
-            q, s, z = group_quantize_int4(ws, group_size)
-            w_hat = dequantize_int4(q, s, z, group_size) / input_scale.to(torch.float32).unsqueeze(0)
-        else:
-            q, s, z = group_quantize_int4(w, group_size)
-            w_hat = dequantize_int4(q, s, z, group_size)
+            input_scale = input_scale.to(w)
+            w = w * input_scale
+        q, s, z = qparams or group_quantize_int4(w, group_size)
+        w_hat = dequantize_int4(q, s, z, group_size)
+        if input_scale is not None:
+            w_hat = w_hat / input_scale
         self.register_buffer("weight", w_hat.to(linear.weight.dtype))
         self.register_buffer("bias", linear.bias.detach().clone() if linear.bias is not None else None)
         self.in_features, self.out_features = linear.in_features, linear.out_features

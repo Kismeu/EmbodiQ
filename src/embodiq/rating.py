@@ -53,17 +53,18 @@ def paired_macro_delta(base_row: dict, row: dict) -> dict:
     Per suite the variance of a paired difference of proportions is
     (b + c - (b - c)^2 / n) / n^2 with b, c the discordant counts; suites are independent.
     """
-    deltas, var = [], 0.0
+    # Sequential accumulation preserves the frozen v1 result across Python versions.
+    delta_sum = var = 0.0
     for suite, c in row["suites"].items():
         base = {(t, e): s for t, e, s, *_ in base_row["suites"][suite]["episodes"]}
         pairs = [(base[(t, e)], s) for t, e, s, *_ in c["episodes"]]
         n = len(pairs)
         b = sum(1 for x, y in pairs if x and not y)
         c_ = sum(1 for x, y in pairs if y and not x)
-        deltas.append((c_ - b) / n)
+        delta_sum += (c_ - b) / n
         var += (b + c_ - (b - c_) ** 2 / n) / n ** 2
-    k = len(deltas)
-    delta, se = sum(deltas) / k, math.sqrt(var) / k
+    k = len(row["suites"])
+    delta, se = delta_sum / k, math.sqrt(var) / k
     return {"delta_pts": 100 * delta, "ci95_pts": [100 * (delta - Z95 * se), 100 * (delta + Z95 * se)]}
 
 

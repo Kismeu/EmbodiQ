@@ -120,6 +120,19 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument("--out", default=None)
     report.add_argument('--run', default=None, help='只汇总指定自动评测运行')
 
+    compare = sub.add_parser("compare", help="配对比较两份逐回合运行记录")
+    compare.add_argument("baseline")
+    compare.add_argument("variant")
+    compare.add_argument("--baseline-model", "--base-model", dest="baseline_model")
+    compare.add_argument("--baseline-method", "--base-method", dest="baseline_method")
+    compare.add_argument("--baseline-variant", dest="baseline_variant")
+    compare.add_argument("--variant-model", dest="variant_model")
+    compare.add_argument("--variant-method", dest="variant_method")
+    compare.add_argument("--variant-variant", dest="variant_variant")
+    compare.add_argument("--max-n10-rate", type=float, default=0.05)
+    compare.add_argument("--json", action="store_true", dest="json_output")
+    compare.add_argument("--out", default=None)
+
     evaluate = sub.add_parser(
         "evaluate",
         help="运行统一 LIBERO 评测；其余参数原样传给评测入口",
@@ -141,6 +154,24 @@ def main(argv: list[str] | None = None) -> int:
         return int(evaluate_main(raw[1:]))
 
     args = _parser().parse_args(raw)
+    if args.command == "compare":
+        from pathlib import Path
+        from embodiq.core.compare import compare_sources, render_markdown
+        result = compare_sources(
+            args.baseline, args.variant,
+            baseline_model=args.baseline_model, baseline_method=args.baseline_method,
+            baseline_variant=args.baseline_variant,
+            variant_model=args.variant_model, variant_method=args.variant_method,
+            variant_variant=args.variant_variant, max_n10_rate=args.max_n10_rate,
+        )
+        if args.json_output:
+            text = json.dumps(result, ensure_ascii=False, indent=2)
+        else:
+            text = render_markdown(result)
+        if args.out:
+            Path(args.out).write_text(text + "\n", encoding="utf-8")
+        print(text)
+        return 0
     if args.command == 'share':
         from embodiq.web.share import serve_shared
         return serve_shared(args.config, args.runs_root, port=args.port, state_dir=args.state_dir,

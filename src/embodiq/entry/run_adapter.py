@@ -25,6 +25,9 @@ import time  # noqa: E402
 import warnings  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+from embodiq.benchmarks.registry import get_benchmark  # noqa: E402
+from embodiq.quant.registry import METHODS  # noqa: E402
+
 warnings.filterwarnings("ignore")
 
 # Resolved from this file, not hardcoded: the project directory was renamed on
@@ -55,20 +58,14 @@ MODEL_SCOPES = {
     "fastwam": ["video_dit", "action_dit"],
 }
 
-# Methods that cannot run without a validated calibration artifact from 1.2/1.3.
-ARTIFACT_QUANTS = ("awq", "awq-llm", "hsa")
-
 QUANT_PRESETS = {
     "fp16": None,
-    "rtn": {"method": "rtn"},
     # RTN with the most quantization-sensitive layers kept in bf16 (--keep-bf16 from
     # tools/layer_sensitivity.py); its own method row, reported as "rtn_mixed".
     "rtn_mixed": {"method": "rtn", "mixed": True},
-    "awq": {"method": "awq"},
     # Supplementary experiment: public-AWQ-style language-only adaptation.
     # It is intentionally outside the formal shared-scope matrix.
     "awq-llm": {"method": "awq", "scopes": ["llm"]},
-    "hsa": {"method": "hsa"},
     # Supplementary scope rows, not part of the main matrix.
     "rtn-llm": {"method": "rtn", "scopes": ["llm"]},
     "rtn-all": {"method": "rtn", "scopes": ["llm", "vision_dino", "vision_siglip",
@@ -148,14 +145,7 @@ def policy_class(model: str, repo: Path):
 
 
 def env_factory(model: str):
-    if model == "remote":
-        from embodiq.backends.libero_env import LiberoEnvFactory
-        return LiberoEnvFactory()
-    if model == "fastwam":
-        from embodiq.backends.fastwam.env import FastWAMEnvFactory
-        return FastWAMEnvFactory()
-    from embodiq.backends.prismatic_env import PrismaticEnvFactory
-    return PrismaticEnvFactory()
+    return get_benchmark("libero").factory(model)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -181,7 +171,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, help="override protocol seed explicitly")
     ap.add_argument("--suite", required=True, choices=sorted(SUITE_TO_CKPT))
     ap.add_argument("--gpu", type=int, default=0)
-    ap.add_argument("--quant", default="fp16", choices=sorted(QUANT_PRESETS))
+    presets = {name: {"method": name} for name in METHODS} | QUANT_PRESETS
+    ap.add_argument("--quant", default="fp16", choices=sorted(presets))
+    ap.add_argument("--quant-calibration", type=Path, help="torch.save of per-layer inputs or ActivationCollector.export()")
+    ap.add_argument("--quant-options", type=json.loads, default={}, help="method options as JSON (damp, alpha, dynamic)")
     ap.add_argument("--cuda-graphs", action="store_true",
                     help="VLA-Adapter: record fixed-shape blocks as CUDA graphs (same actions, less CPU)")
     ap.add_argument("--deterministic", action="store_true",
@@ -226,14 +219,14 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     liberoplus = None
     if args.benchmark == "liberoplus":
-        from embodiq.benchmarks import liberoplus as lp
+        adapter = get_benchmark(args.benchmark)
         if args.benchmark_manifest is None:
             ap.error("--benchmark liberoplus requires --benchmark-manifest")
-        args.protocol = args.protocol or lp.PROTOCOL
-        if args.protocol != lp.PROTOCOL or args.trials != 1:
-            ap.error(f"--benchmark liberoplus runs protocol {lp.PROTOCOL} with --trials 1")
-        liberoplus = (lp.load_manifest(args.benchmark_manifest), args.liberoplus_root or lp.default_root())
-        lp.activate(liberoplus[1])   # before anything imports libero
+        args.protocol = args.protocol or adapter.protocol
+        if args.protocol != adapter.protocol or args.trials != 1:
+            ap.error(f"--benchmark liberoplus runs protocol {adapter.protocol} with --trials 1")
+        # Select LIBERO-plus before importing the model's own LIBERO helpers.
+        liberoplus = adapter.factory(args.benchmark_manifest, args.liberoplus_root, args.model)
     elif args.benchmark_manifest is not None or args.liberoplus_root is not None:
         ap.error("--benchmark-manifest/--liberoplus-root apply to --benchmark liberoplus only")
     if (args.inference_delay == "none") != (args.latency_ms is None):
@@ -257,11 +250,13 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--keep-bf16 applies to quantized runs only")
     if args.quant == "rtn_mixed" and args.keep_bf16 is None:
         ap.error("--quant rtn_mixed requires --keep-bf16 (a layer_sensitivity.py selection)")
-    if args.quant in ARTIFACT_QUANTS and args.quant_artifact is None:
+    preset = presets[args.quant]
+    needs_artifact = preset and METHODS[preset["method"]].artifact
+    if needs_artifact and args.quant_artifact is None:
         ap.error(f"--quant {args.quant} requires --quant-artifact: the scale/residual "
                  f"search is produced by 1.2/1.3 and this entry refuses to run RTN "
                  f"under an {args.quant.upper()} label")
-    if args.quant not in ARTIFACT_QUANTS and args.quant_artifact is not None:
+    if not needs_artifact and args.quant_artifact is not None:
         ap.error(f"--quant {args.quant} takes no artifact")
 
 
@@ -301,7 +296,6 @@ def main(argv: list[str] | None = None) -> int:
 
     quant_apply = None
     quant_meta = {"method": "fp16", "mode": "none", "scope": []}
-    preset = QUANT_PRESETS[args.quant]
     if preset is not None:
         from embodiq.quant.api import make_quant_apply
         from embodiq.quant.spec import HSASpec, QuantSpec
@@ -313,17 +307,29 @@ def main(argv: list[str] | None = None) -> int:
         from embodiq.quant.spec import keep_selection
         keep, selection = keep_selection(args.keep_bf16) if args.keep_bf16 else ((), None)
         kernel = "auto" if args.kernel == "tinygemm" else args.kernel   # "auto" keeps the old spec hash
-        spec = QuantSpec(method=preset["method"], hsa=hsa, keep_bf16=keep, kernel=kernel)
-        quant_apply = make_quant_apply(spec, scopes=set(scope),
+        spec = QuantSpec(method=preset["method"], hsa=hsa, keep_bf16=keep, kernel=kernel,
+                         options=args.quant_options)
+        calibration = None
+        if args.quant_calibration:
+            import torch
+            from embodiq.pipeline import digest
+            calibration = torch.load(args.quant_calibration, map_location="cpu", weights_only=True)
+        quant_apply = make_quant_apply(spec, scopes=set(scope), calibration=calibration,
                                        artifact=args.quant_artifact, verbose=True)
         quant_meta = {"method": spec.method, "mode": "packed", "w_bits": spec.w_bit,
                       "group_size": spec.group_size, "scope": list(scope),
                       "kernel": args.kernel, "spec_id": spec.id, "spec_hash": spec.spec_hash}
+        if args.quant_calibration:
+            quant_meta["calibration_sha256"] = digest(args.quant_calibration)
+        if spec.options:
+            quant_meta["options"] = spec.options
+        if spec.w_bit == 8:
+            quant_meta.update(group_size=None, kernel=spec.method)
         if spec.keep_bf16:
             quant_meta["keep_bf16"] = list(spec.keep_bf16)
             quant_meta["keep_selection"] = selection
             # the plain spec, for "same condition across suites" (each suite keeps other layers)
-            quant_meta["base_spec_hash"] = QuantSpec(method=spec.method, hsa=hsa, kernel=kernel).spec_hash
+            quant_meta["base_spec_hash"] = dataclasses.replace(spec, keep_bf16=()).spec_hash
         if preset.get("mixed"):
             quant_meta["method"] = args.quant
         if hsa is not None:
@@ -392,10 +398,7 @@ def main(argv: list[str] | None = None) -> int:
         source_hash.update(str(path.relative_to(PKG_ROOT)).encode())
         source_hash.update(path.read_bytes())
 
-    factory = env_factory(args.model)
-    if liberoplus is not None:
-        from embodiq.benchmarks.liberoplus import LiberoPlusEnvFactory
-        factory = LiberoPlusEnvFactory(factory, *liberoplus)
+    factory = liberoplus or env_factory(args.model)
     task_ids = ([int(t) for t in args.tasks.split(",") if t != ""]
                 or (factory.task_ids(args.suite) if liberoplus is not None
                     else list(range(factory.n_tasks(args.suite)))))
@@ -416,8 +419,8 @@ def main(argv: list[str] | None = None) -> int:
                             "egl_vendor_files": os.environ.get("__EGL_VENDOR_LIBRARY_FILENAMES", ""),
                             "egl_device": os.environ.get("MUJOCO_EGL_DEVICE_ID", "")}
     if liberoplus is not None:
-        versions["liberoplus"] = {"commit": _git_sha(liberoplus[1]), "manifest": liberoplus[0]["name"],
-                                  "manifest_sha256": liberoplus[0]["sha256"]}
+        versions["liberoplus"] = {"commit": _git_sha(liberoplus.root), "manifest": liberoplus.manifest["name"],
+                                  "manifest_sha256": liberoplus.manifest["sha256"]}
     if proto.name in ("unified.v2", "unified.v3"):
         if versions.get("mujoco") != "3.3.2" or versions.get("robosuite") != "1.4.1":
             policy.unload()

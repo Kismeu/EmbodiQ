@@ -1,31 +1,8 @@
-"""The single entry point a backend Policy calls to quantize its roots.
+"""Policy quantization on loaded roots, sharing the same scope plan and swap checks.
 
-This is the "统一评测入口" of task 1.4: all four precision conditions reach the
-same rollout through this one callable, and the only thing that differs between
-them is the spec and (for AWQ/HSA) a validated artifact.
-
-    fp16  ->  fp16_apply                     (no swap, still reports layer accounting)
-    rtn   ->  make_quant_apply(spec)         (weight-only, no calibration input)
-    awq   ->  make_quant_apply(spec, artifact=<path>)   per-channel input scales
-    hsa   ->  make_quant_apply(spec, artifact=<path>)   AWQ main branch + residual
-
-Usage from a Policy::
-
-    apply = make_quant_apply(QuantSpec(method="rtn"), scopes={"llm"})
-    policy = VLAAdapterPolicy(ckpt, suite, quant_apply=apply)
-
-The callable takes ``(roots, family)`` and returns a QuantReport. It must be
-invoked AFTER the checkpoint is loaded -- see swap.apply_report.
-
-Two rules this module enforces rather than documents:
-
-* **No method runs under another method's label.** AWQ and HSA require an
-  artifact that passes every check in :mod:`embodiq.quant.artifact`; a missing or
-  rejected artifact raises. There is no fallback to RTN, because a silent
-  fallback produces a complete, plausible, wrong set of results.
-* **One module range per model, shared by all methods.** The artifact must cover
-  exactly the layers this model's plan marks int4 (checked in ``artifact.bind``),
-  so an AWQ row cannot be a different scope than the RTN row it is compared to.
+Pass calibration={layer_name: tensor} for GPTQ and SmoothQuant. The values
+can also be ActivationCollector.export() records. AWQ and HSA still require
+their own bound artifact before any layer is replaced.
 """
 
 from __future__ import annotations
@@ -33,11 +10,10 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional
 
+from embodiq.quant.registry import get_method
 from embodiq.quant.spec import QuantReport, QuantSpec
 from embodiq.quant.swap import apply_report, assert_no_linear_left_in_scope
 from embodiq.quant.walker import DEFAULT_SCOPES, plan_quantization
-
-ARTIFACT_METHODS = ("awq", "hsa")
 
 
 def make_quant_apply(
@@ -45,6 +21,7 @@ def make_quant_apply(
     *,
     scopes: Optional[Iterable[str]] = None,
     artifact: Optional[str | Path] = None,
+    calibration: Mapping | None = None,
     extra_skip: tuple[str, ...] = (),
     verbose: bool = True,
 ) -> Callable[[Mapping[str, object], str], QuantReport]:
@@ -55,19 +32,18 @@ def make_quant_apply(
         scopes: the module range. Defaults to this family's DEFAULT_SCOPES.
         artifact: required for ``awq``/``hsa``; rejected for ``rtn``.
     """
-    if spec.method in ARTIFACT_METHODS and artifact is None:
+    method = get_method(spec.method)
+    if method.artifact and artifact is None:
         raise ValueError(
             f"method {spec.method!r} requires a quantization artifact produced by "
             f"its own calibration and scale/residual search. Pass "
             f"--quant-artifact. Running without one would execute RTN under an "
             f"{spec.method.upper()} label."
         )
-    if spec.method not in ARTIFACT_METHODS and artifact is not None:
+    if not method.artifact and artifact is not None:
         raise ValueError(
             f"method {spec.method!r} takes no artifact; {artifact} would be ignored"
         )
-    if spec.method not in ("rtn",) + ARTIFACT_METHODS:
-        raise ValueError(f"unknown quantization method {spec.method!r}")
 
     def apply(roots: Mapping[str, object], family: str) -> QuantReport:
         from embodiq.quant.artifact import QuantArtifact
@@ -96,7 +72,7 @@ def make_quant_apply(
                       f"method overhead {m['method_overhead_bytes'] / 2**20:,.1f} MiB")
 
         result = apply_report(
-            roots, report, spec, verify=True,
+            roots, report, spec, verify=True, calibration=calibration,
             input_scales=bound.input_scales if bound else None,
             clips=bound.clips if bound else None,
             residuals=bound.residuals if bound else None,

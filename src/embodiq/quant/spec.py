@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Literal, Optional
 
+from embodiq.quant.registry import get_method
+
 
 class SkipReason(str, Enum):
     IN_NOT_DIVISIBLE = "in_features not divisible by any allowed group size"
@@ -62,8 +64,8 @@ def keep_selection(path) -> tuple[tuple[str, ...], dict]:
 
 @dataclass(frozen=True)
 class QuantSpec:
-    method: Literal["rtn", "awq", "hsa"] = "rtn"
-    w_bit: int = 4
+    method: str = "rtn"
+    w_bit: int | None = None
     group_size: int | Literal["auto"] = 128
     sym: bool = False
     # Keep the AWQ input scale inside the module instead of folding it into a
@@ -84,11 +86,20 @@ class QuantSpec:
     # Mixed precision: exact layer names kept in bf16 (tools/layer_sensitivity.py picks
     # them). Part of the spec hash, so such runs never compare as plain W4.
     keep_bf16: tuple[str, ...] = ()
+    options: dict = field(default_factory=dict, hash=False)
+
+    def __post_init__(self):
+        if self.w_bit is None:
+            object.__setattr__(self, "w_bit", get_method(self.method).w_bit)
 
     @property
     def id(self) -> str:
         g = self.group_size if isinstance(self.group_size, int) else "auto"
         base = f"{self.method}-w{self.w_bit}g{g}"
+        if self.w_bit == 8 and get_method(self.method).w_bit == 8:
+            base = f"{self.method}-w8"
+        for key, value in sorted(self.options.items()):
+            base += f"-{key}{value}"
         if self.hsa is not None:
             base += f"-rho{self.hsa.rho * 100:g}"
         if self.keep_bf16:
@@ -102,6 +113,8 @@ class QuantSpec:
     @property
     def spec_hash(self) -> str:
         fields = asdict(self)
+        if not fields["options"]:
+            del fields["options"]
         if not fields["keep_bf16"]:
             del fields["keep_bf16"]  # plain W4 keeps the hash it had before mixed precision existed
         payload = json.dumps(fields, sort_keys=True, default=str)

@@ -12,6 +12,7 @@ from __future__ import annotations
 import re
 from typing import Iterable, Mapping, Optional, Sequence
 
+from embodiq.quant.registry import get_method
 from embodiq.quant.spec import Decision, LayerRecord, QuantReport, QuantSpec, SkipReason
 
 ScopeRule = tuple[str, str]  # (regex, scope)
@@ -126,6 +127,7 @@ def plan_quantization(
     import torch
 
     scopes = set(enabled_scopes) if enabled_scopes is not None else set(DEFAULT_SCOPES[family])
+    method = get_method(spec.method)
     rules = SCOPE_RULES[family]
     hard = HARD_SKIP.get(family, [])
     report = QuantReport(spec_id=spec.id, spec_hash=spec.spec_hash)
@@ -157,7 +159,7 @@ def plan_quantization(
                 rec.group_size = g
                 if decision == "int4":
                     rec.bytes_q = int(numel * spec.bits_per_param(g) / 8)
-                    rec.kernel = "tinygemm"
+                    rec.kernel = "triton" if spec.kernel == "triton" else "tinygemm"
                 elif decision == "int8":
                     rec.bytes_q = int(numel * (8.0 + 16.0 / in_f) / 8)
                     rec.kernel = "int8_per_channel"
@@ -183,6 +185,9 @@ def plan_quantization(
             if numel < spec.min_numel:
                 finish("bf16", SkipReason.TOO_SMALL); continue
 
+            if method.w_bit == 8:
+                finish("int8", None)
+                continue
             g = resolve_group_size(in_f, spec)
             if g is None:
                 # SigLIP mlp.fc2: in=4304 = 2^4 * 269.
