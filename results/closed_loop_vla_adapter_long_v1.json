@@ -18,6 +18,7 @@
   "trials_per_task": 4,
   "seed": 42,
   "protocol": "official.vla_adapter",
+  "calibration": "results/vla_adapter_long_calib.pt (tasks 0-1, 596 active linears)",
   "groups": {
     "fp16": {
       "label": "FP16 \u57fa\u7ebf",
@@ -27,6 +28,24 @@
       "mean_env_steps": 256.675,
       "weights_mib": 3036.9453125,
       "query_p50_ms": 100.00814609229565
+    },
+    "fp8": {
+      "label": "FP8 (E4M3FN)",
+      "n": 40,
+      "success": 39,
+      "sr": 0.975,
+      "mean_env_steps": 255.025,
+      "weights_mib": 1807.80712890625,
+      "query_p50_ms": 241.35958962142467
+    },
+    "rtn_fine_5pct": {
+      "label": "RTN + Fine+Interaction (21 \u5c42)",
+      "n": 40,
+      "success": 39,
+      "sr": 0.975,
+      "mean_env_steps": 261.3,
+      "weights_mib": 1320.03759765625,
+      "query_p50_ms": 131.76222182810307
     },
     "rtn_uniform": {
       "label": "Uniform RTN W4",
@@ -38,7 +57,7 @@
       "query_p50_ms": 127.90993526577948
     },
     "rtn_isolated_5pct": {
-      "label": "Isolated Top-5% (24 \u5c42)",
+      "label": "RTN + Isolated Top-5% (24 \u5c42)",
       "n": 40,
       "success": 38,
       "sr": 0.95,
@@ -46,17 +65,391 @@
       "weights_mib": 1335.517578125,
       "query_p50_ms": 132.16244019567966
     },
-    "rtn_fine_5pct": {
-      "label": "Fine+Interaction Top-5% (21 \u5c42)",
+    "gptq": {
+      "label": "GPTQ W4G128",
       "n": 40,
-      "success": 39,
-      "sr": 0.975,
-      "mean_env_steps": 261.3,
-      "weights_mib": 1320.03759765625,
-      "query_p50_ms": 131.76222182810307
+      "success": 38,
+      "sr": 0.95,
+      "mean_env_steps": 282.75,
+      "weights_mib": 1314.92919921875,
+      "query_p50_ms": 127.62988805770875
+    },
+    "smoothquant": {
+      "label": "SmoothQuant W8A8",
+      "n": 40,
+      "success": 4,
+      "sr": 0.1,
+      "mean_env_steps": 497.425,
+      "weights_mib": 1822.55078125,
+      "query_p50_ms": 243.1719195097685
+    },
+    "smoothquant_fine_5pct": {
+      "label": "SmoothQuant + RTN-Fine (20 \u5c42)",
+      "n": 40,
+      "success": 2,
+      "sr": 0.05,
+      "mean_env_steps": 508.525,
+      "weights_mib": 1838.66845703125,
+      "query_p50_ms": 236.09037809073925
     }
   },
   "paired_comparisons": {
+    "fp8": {
+      "n": 40,
+      "n11": 39,
+      "n10": 0,
+      "n01": 0,
+      "n00": 1,
+      "delta_sr": 0.0,
+      "delta_ci95": [
+        0.0,
+        0.0
+      ],
+      "n10_rate": 0.0,
+      "p_value": 1.0,
+      "se": 0.0,
+      "n_dropped_unpaired": 0,
+      "by_task": [
+        {
+          "suite": "libero_10",
+          "task_id": 0,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 3,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 4,
+          "n": 4,
+          "n11": 3,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 5,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 6,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 7,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 8,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 9,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        }
+      ],
+      "max_n10_rate": 0.0,
+      "gate": "PASS",
+      "gate_limit": 0.05,
+      "validation": {
+        "status": "VALID",
+        "errors": [],
+        "warnings": [
+          "baseline: unknown factors calibration_source, format, group_size, kernel",
+          "variant: unknown factors group_size",
+          "checkpoint_sha256 unknown"
+        ],
+        "checks": {
+          "factors": {
+            "baseline": {
+              "quantizer": "fp16",
+              "scope": [],
+              "format": null,
+              "group_size": null,
+              "calibration_source": null,
+              "kernel": null
+            },
+            "variant": {
+              "quantizer": "fp8",
+              "scope": [
+                "llm",
+                "vision_dino",
+                "vision_siglip",
+                "projector",
+                "action_head"
+              ],
+              "format": "W8",
+              "group_size": null,
+              "calibration_source": "626344c68a57b894b50399eb543a82b78b97d2bc8c09f3617e8fde48e0a11a1f",
+              "kernel": "fp8"
+            }
+          },
+          "coverage": {
+            "baseline": 0,
+            "variant": 10
+          },
+          "unpaired_count": 0,
+          "checkpoint_sha256": "unknown",
+          "split_overlap": 0
+        },
+        "unpaired_count": 0
+      },
+      "sources": {
+        "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp16",
+        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp8"
+      }
+    },
+    "rtn_fine_5pct": {
+      "n": 40,
+      "n11": 39,
+      "n10": 0,
+      "n01": 0,
+      "n00": 1,
+      "delta_sr": 0.0,
+      "delta_ci95": [
+        0.0,
+        0.0
+      ],
+      "n10_rate": 0.0,
+      "p_value": 1.0,
+      "se": 0.0,
+      "n_dropped_unpaired": 0,
+      "by_task": [
+        {
+          "suite": "libero_10",
+          "task_id": 0,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 3,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 4,
+          "n": 4,
+          "n11": 3,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 5,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 6,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 7,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 8,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 9,
+          "n": 4,
+          "n11": 4,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        }
+      ],
+      "max_n10_rate": 0.0,
+      "gate": "PASS",
+      "gate_limit": 0.05,
+      "validation": {
+        "status": "VALID",
+        "errors": [],
+        "warnings": [
+          "baseline: unknown factors calibration_source, format, group_size, kernel",
+          "variant: unknown factors calibration_source",
+          "checkpoint_sha256 unknown"
+        ],
+        "checks": {
+          "factors": {
+            "baseline": {
+              "quantizer": "fp16",
+              "scope": [],
+              "format": null,
+              "group_size": null,
+              "calibration_source": null,
+              "kernel": null
+            },
+            "variant": {
+              "quantizer": "rtn_mixed",
+              "scope": [
+                "llm",
+                "vision_dino",
+                "vision_siglip",
+                "projector",
+                "action_head"
+              ],
+              "format": "W4",
+              "group_size": 128,
+              "calibration_source": null,
+              "kernel": "tinygemm"
+            }
+          },
+          "coverage": {
+            "baseline": 0,
+            "variant": 10
+          },
+          "unpaired_count": 0,
+          "checkpoint_sha256": "unknown",
+          "split_overlap": 0
+        },
+        "unpaired_count": 0
+      },
+      "sources": {
+        "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp16",
+        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/rtn_fine_5pct"
+      }
+    },
     "rtn_uniform": {
       "n": 40,
       "n11": 38,
@@ -413,20 +806,20 @@
         "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/rtn_isolated_5pct"
       }
     },
-    "rtn_fine_5pct": {
+    "gptq": {
       "n": 40,
-      "n11": 39,
-      "n10": 0,
+      "n11": 38,
+      "n10": 1,
       "n01": 0,
       "n00": 1,
-      "delta_sr": 0.0,
+      "delta_sr": -0.025,
       "delta_ci95": [
-        0.0,
-        0.0
+        -0.07399909961350136,
+        0.023999099613501357
       ],
-      "n10_rate": 0.0,
+      "n10_rate": 0.025,
       "p_value": 1.0,
-      "se": 0.0,
+      "se": 0.025,
       "n_dropped_unpaired": 0,
       "by_task": [
         {
@@ -477,12 +870,12 @@
           "suite": "libero_10",
           "task_id": 4,
           "n": 4,
-          "n11": 3,
-          "n10": 0,
+          "n11": 2,
+          "n10": 1,
           "n01": 0,
           "n00": 1,
-          "delta_sr": 0.0,
-          "n10_rate": 0.0
+          "delta_sr": -0.25,
+          "n10_rate": 0.25
         },
         {
           "suite": "libero_10",
@@ -540,15 +933,14 @@
           "n10_rate": 0.0
         }
       ],
-      "max_n10_rate": 0.0,
-      "gate": "PASS",
+      "max_n10_rate": 0.25,
+      "gate": "FAIL",
       "gate_limit": 0.05,
       "validation": {
         "status": "VALID",
         "errors": [],
         "warnings": [
           "baseline: unknown factors calibration_source, format, group_size, kernel",
-          "variant: unknown factors calibration_source",
           "checkpoint_sha256 unknown"
         ],
         "checks": {
@@ -562,7 +954,7 @@
               "kernel": null
             },
             "variant": {
-              "quantizer": "rtn_mixed",
+              "quantizer": "gptq",
               "scope": [
                 "llm",
                 "vision_dino",
@@ -572,7 +964,7 @@
               ],
               "format": "W4",
               "group_size": 128,
-              "calibration_source": null,
+              "calibration_source": "626344c68a57b894b50399eb543a82b78b97d2bc8c09f3617e8fde48e0a11a1f",
               "kernel": "tinygemm"
             }
           },
@@ -588,7 +980,363 @@
       },
       "sources": {
         "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp16",
-        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/rtn_fine_5pct"
+        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/gptq"
+      }
+    },
+    "smoothquant": {
+      "n": 40,
+      "n11": 4,
+      "n10": 35,
+      "n01": 0,
+      "n00": 1,
+      "delta_sr": -0.875,
+      "delta_ci95": [
+        -1.1648825826135196,
+        -0.5851174173864804
+      ],
+      "n10_rate": 0.875,
+      "p_value": 5.820766091346741e-11,
+      "se": 0.1479019945774904,
+      "n_dropped_unpaired": 0,
+      "by_task": [
+        {
+          "suite": "libero_10",
+          "task_id": 0,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2,
+          "n": 4,
+          "n11": 2,
+          "n10": 2,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -0.5,
+          "n10_rate": 0.5
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 3,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 4,
+          "n": 4,
+          "n11": 0,
+          "n10": 3,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": -0.75,
+          "n10_rate": 0.75
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 5,
+          "n": 4,
+          "n11": 1,
+          "n10": 3,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -0.75,
+          "n10_rate": 0.75
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 6,
+          "n": 4,
+          "n11": 1,
+          "n10": 3,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -0.75,
+          "n10_rate": 0.75
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 7,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 8,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 9,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        }
+      ],
+      "max_n10_rate": 1.0,
+      "gate": "FAIL",
+      "gate_limit": 0.05,
+      "validation": {
+        "status": "VALID",
+        "errors": [],
+        "warnings": [
+          "baseline: unknown factors calibration_source, format, group_size, kernel",
+          "variant: unknown factors group_size",
+          "checkpoint_sha256 unknown"
+        ],
+        "checks": {
+          "factors": {
+            "baseline": {
+              "quantizer": "fp16",
+              "scope": [],
+              "format": null,
+              "group_size": null,
+              "calibration_source": null,
+              "kernel": null
+            },
+            "variant": {
+              "quantizer": "smoothquant",
+              "scope": [
+                "llm",
+                "vision_dino",
+                "vision_siglip",
+                "projector",
+                "action_head"
+              ],
+              "format": "W8",
+              "group_size": null,
+              "calibration_source": "626344c68a57b894b50399eb543a82b78b97d2bc8c09f3617e8fde48e0a11a1f",
+              "kernel": "smoothquant"
+            }
+          },
+          "coverage": {
+            "baseline": 0,
+            "variant": 10
+          },
+          "unpaired_count": 0,
+          "checkpoint_sha256": "unknown",
+          "split_overlap": 0
+        },
+        "unpaired_count": 0
+      },
+      "sources": {
+        "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp16",
+        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/smoothquant"
+      }
+    },
+    "smoothquant_fine_5pct": {
+      "n": 40,
+      "n11": 2,
+      "n10": 37,
+      "n01": 0,
+      "n00": 1,
+      "delta_sr": -0.925,
+      "delta_ci95": [
+        -1.223049887147356,
+        -0.626950112852644
+      ],
+      "n10_rate": 0.925,
+      "p_value": 1.4551915228366852e-11,
+      "se": 0.15206906325745548,
+      "n_dropped_unpaired": 0,
+      "by_task": [
+        {
+          "suite": "libero_10",
+          "task_id": 0,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2,
+          "n": 4,
+          "n11": 2,
+          "n10": 2,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -0.5,
+          "n10_rate": 0.5
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 3,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 4,
+          "n": 4,
+          "n11": 0,
+          "n10": 3,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": -0.75,
+          "n10_rate": 0.75
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 5,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 6,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 7,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 8,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 9,
+          "n": 4,
+          "n11": 0,
+          "n10": 4,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        }
+      ],
+      "max_n10_rate": 1.0,
+      "gate": "FAIL",
+      "gate_limit": 0.05,
+      "validation": {
+        "status": "VALID",
+        "errors": [],
+        "warnings": [
+          "baseline: unknown factors calibration_source, format, group_size, kernel",
+          "variant: unknown factors group_size",
+          "checkpoint_sha256 unknown"
+        ],
+        "checks": {
+          "factors": {
+            "baseline": {
+              "quantizer": "fp16",
+              "scope": [],
+              "format": null,
+              "group_size": null,
+              "calibration_source": null,
+              "kernel": null
+            },
+            "variant": {
+              "quantizer": "smoothquant",
+              "scope": [
+                "llm",
+                "vision_dino",
+                "vision_siglip",
+                "projector",
+                "action_head"
+              ],
+              "format": "W8",
+              "group_size": null,
+              "calibration_source": "626344c68a57b894b50399eb543a82b78b97d2bc8c09f3617e8fde48e0a11a1f",
+              "kernel": "smoothquant"
+            }
+          },
+          "coverage": {
+            "baseline": 0,
+            "variant": 10
+          },
+          "unpaired_count": 0,
+          "checkpoint_sha256": "unknown",
+          "split_overlap": 0
+        },
+        "unpaired_count": 0
+      },
+      "sources": {
+        "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/fp16",
+        "variant": "/workspace/embodiq/results/closed_loop_vla_adapter_long_v1/smoothquant_fine_5pct"
       }
     }
   }

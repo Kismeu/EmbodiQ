@@ -49,6 +49,8 @@ def _w4(linear, spec, inputs, *, input_scale=None, qparams=None, **artifact):
 
 @register_method("gptq")
 def _gptq(linear, spec, inputs):
+    if inputs is None:
+        return _w4(linear, spec, None)
     from embodiq.quant.gptq import gptq_quantize
 
     params = gptq_quantize(linear.weight, inputs, spec.group_size, **spec.options)
@@ -57,6 +59,9 @@ def _gptq(linear, spec, inputs):
 
 @register_method("smoothquant", w_bit=8)
 def _smoothquant(linear, spec, inputs):
+    if inputs is None:
+        from embodiq.quant.qlinear import Int8Linear
+        return Int8Linear(linear, fast=spec.kernel == "triton")
     from embodiq.quant.smoothquant import SmoothQuantLinear
 
     return SmoothQuantLinear(linear, inputs, simulated=spec.simulated, **spec.options)

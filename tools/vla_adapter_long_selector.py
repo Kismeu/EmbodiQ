@@ -137,6 +137,9 @@ def save_keep(path, names, params, budget_params, source):
 
 
 def main():
+    if not (CHECKPOINT / "model.safetensors").exists():
+        print("SKIP: checkpoint model.safetensors is not ready", flush=True)
+        return
     cfg = GenerateConfig(
         model_family="openvla",
         pretrained_checkpoint=str(CHECKPOINT),
