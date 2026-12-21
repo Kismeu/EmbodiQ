@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="./style.css"><script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script><script defer src="./guide.js"></script><link rel="stylesheet" href="./guide.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="./style.css"><script defer src="./echarts.min.js"></script><script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script><script defer src="./guide.js"></script><link rel="stylesheet" href="./guide.css"></head>
 <body><div class="demo-banner">只读演示 · 按三个步骤浏览已完成的评测，不会启动模型。<a href="../README.md">安装与使用</a></div>
 <a class="skip" href="#main">跳转到主要内容</a>
 <aside class="sidebar">
@@ -32,7 +32,7 @@
 <p class="hint">每个任务集合包含 10 项任务，每项运行 50 回合；每个“模型 × 方法 × 任务集合”组合共 500 回合。</p>
 <details class="technical" id="weight-details"><summary>权重来源 <span>可使用自己上传的权重</span></summary><p class="hint">默认使用服务器已配置的权重。上传完整权重后，可按模型和任务集合替换；模型推理环境仍沿用现有配置。<a href="#assets">上传模型与文件</a></p><div id="weight-sources"></div><p id="weight-source-status" class="hint"></p></details>
 <div class="form-divider"></div><h3>运行设备</h3>
-<div class="grid-two"><div><div class="gpu-picker-heading"><label for="gpu">选择显卡</label><button id="refresh-gpus" type="button" class="text-button">刷新列表</button></div><select id="gpu" required disabled aria-describedby="gpu-list-status"><option value="">正在读取显卡列表…</option></select><p id="gpu-list-status" class="hint" role="status">自动读取服务器上的显卡编号。</p><div id="extra-gpus-field" hidden><p class="field-label">同时使用其他显卡<span class="muted">可选</span></p><div id="extra-gpus" class="choices"></div><p class="hint">多张显卡时，不同评测阶段同时运行，单个评测按任务分到各卡；速度与显存测量仍逐项独占运行。</p></div><div><label for="wait">显卡忙碌时最多等待</label><div class="input-unit"><input id="wait" type="number" min="0" max="86400" value="0" required><span>秒</span></div><p class="hint">有他人任务时，机器人评测与选层在剩余显存够用时同卡运行；速度与显存测量需要独占显卡，会在此时限内等待。设为 0 表示不等待。</p></div></div>
+<div class="grid-two"><div><div class="gpu-picker-heading"><label for="gpu">选择显卡</label><button id="refresh-gpus" type="button" class="text-button">刷新列表</button></div><select id="gpu" required disabled aria-describedby="gpu-list-status"><option value="">正在读取显卡列表…</option></select><p id="gpu-list-status" class="hint" role="status">自动读取服务器上的显卡编号。</p><div id="extra-gpus-field" hidden><p class="field-label">同时使用其他显卡<span class="muted">可选</span></p><div id="extra-gpus" class="choices"></div><p class="hint">多张显卡时，不同评测阶段同时运行，单个评测按任务分到各卡；速度与显存测量仍逐项独占运行。</p></div></div><div><label for="wait">显卡忙碌时最多等待</label><div class="input-unit"><input id="wait" type="number" min="0" max="86400" value="0" required><span>秒</span></div><p class="hint">有他人任务时，机器人评测与选层在剩余显存够用时同卡运行；速度与显存测量需要独占显卡，会在此时限内等待。设为 0 表示不等待。</p></div></div>
 <section class="gpu-memory" aria-labelledby="gpu-memory-title">
 <div class="gpu-memory-heading"><h3 id="gpu-memory-title">当前显存</h3><button id="refresh-gpu-memory" type="button" class="text-button">刷新显存</button></div>
 <dl class="gpu-memory-values" id="gpu-memory-values" hidden><div><dt>剩余显存</dt><dd id="gpu-memory-free">—</dd></div><div><dt>已用显存</dt><dd id="gpu-memory-used">—</dd></div><div><dt>总显存</dt><dd id="gpu-memory-total">—</dd></div></dl>
@@ -80,7 +80,7 @@
 <div class="diagnostic-tabs" role="tablist" aria-label="深度诊断子页">
 <button id="diag-tab-layers" class="tab-button active" type="button" role="tab" aria-selected="true">精度与延迟对比</button>
 <button id="diag-tab-factorial" class="tab-button" type="button" role="tab" aria-selected="false">模块敏感度与交互</button>
-<button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">激活漂移分析</button>
+<button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">校准量程溢出检测</button>
 <button id="diag-tab-episodes" class="tab-button" type="button" role="tab" aria-selected="false">闭环回合回看</button>
 </div>
 <div class="diagnostic-report-select"><label for="diag-report">诊断报告<select id="diag-report"></select></label></div>

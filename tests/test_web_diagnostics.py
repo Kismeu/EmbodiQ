@@ -78,3 +78,31 @@ def test_run_workflow_exposes_registered_methods():
     assert all(f'href="#{step}"' in html for step in ('assets', 'run', 'results', 'diagnostics'))
     assert all(f'{method}:' in js for method in ('gptq', 'smoothquant', 'fp8'))
     assert "routeAliases = {create:'run',tasks:'run',episodes:'diagnostics'}" in js
+
+
+def test_echarts_bundle_is_served_offline(http):
+    status, payload = http('/echarts.min.js')
+    assert status == 200
+    assert payload.lstrip().startswith(b'/*') and len(payload) == 1034102
+
+
+def test_fine_grained_report_appears_in_diagnostics(http, app, tmp_path):
+    app._results_root = tmp_path / 'results'
+    app._results_root.mkdir()
+    report = {'schema': 'pi05_fine_grained_selector_v1', 'results': {'fine': {'metrics': {}}}}
+    (app._results_root / 'pi05_fine_grained_selector_v1.json').write_text(json.dumps(report))
+    status, data = http('/api/diagnostics')
+    assert status == 200
+    assert data['reports'][0]['report']['schema'] == 'pi05_fine_grained_selector_v1'
+
+
+def test_compare_validation_invalid_overrides_gate(http, tmp_path):
+    base = tmp_path / 'base.jsonl'
+    variant = tmp_path / 'variant.jsonl'
+    row = {'suite': 'pick', 'task_id': 0, 'episode_idx': 0, 'success': True}
+    base.write_text(json.dumps({**row, 'meta': {'checkpoint_sha256': 'a'}}))
+    variant.write_text(json.dumps({**row, 'meta': {'checkpoint_sha256': 'b'}}))
+    status, result = http('/api/compare', {'baseline': str(base), 'variant': str(variant), 'max_n10_rate': 1})
+    assert status == 200
+    assert result['validation']['status'] == 'INVALID'
+    assert result['gate'] == 'INVALID'

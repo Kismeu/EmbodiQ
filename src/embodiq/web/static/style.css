@@ -532,3 +532,8 @@ td .text-button+.text-button{margin-left:12px}
 .drift-bars{display:grid;gap:10px}.drift-bar{display:grid;grid-template-columns:220px 1fr 130px;gap:10px;align-items:center;font-size:12px}.drift-bar strong{text-align:right;font-variant-numeric:tabular-nums}.drift-track{height:12px;background:var(--surface-3);border-radius:6px;overflow:hidden;position:relative}.drift-fill{display:block;height:100%;background:var(--series-quant);border-radius:6px}.drift-limit{position:absolute;top:0;bottom:0;border-left:2px dashed var(--bad)}
 @media(max-width:900px){.compare-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.drift-bar{grid-template-columns:160px 1fr 110px}}
 @media(max-width:680px){.compare-kpis{grid-template-columns:1fr}.signed-bar{grid-template-columns:100px 1fr 70px}.drift-bar{grid-template-columns:1fr}.drift-bar strong{text-align:left}}
+
+/* Offline ECharts panels */
+.diagnostic-chart{min-width:0;border:1px solid var(--line);border-radius:var(--radius-sm);padding:14px;background:var(--surface)}
+.diagnostic-chart h3{margin:0 0 8px;font-size:14px}.echarts-canvas{width:100%;min-height:180px}
+.validator-status{display:flex;align-items:center;gap:10px;margin-bottom:14px}.validator-status small{color:var(--muted)}

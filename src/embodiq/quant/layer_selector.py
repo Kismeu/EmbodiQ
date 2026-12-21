@@ -81,7 +81,10 @@ class LayerSelector:
         scores, = torch.autograd.grad(loss, self.gates)
         self.full_mae = self._mae(y.detach())
         self.scores = dict(zip(self.layers, scores.abs().tolist()))
-        self.top = list(_rank(self.scores))[:top_m]
+        self.density = {p: score / self.params[p] for p, score in self.scores.items()}
+        # Keep both top halves. Fill overlap from the next densest layers.
+        total = list(_rank(self.scores))[:(top_m + 1) // 2]
+        self.top = list(dict.fromkeys([*total, *_rank(self.density)]))[:top_m]
         return self.scores
 
     @torch.no_grad()

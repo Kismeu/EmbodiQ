@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="/style.css"><script defer src="./echarts.min.js"></script><script defer src="/app.js"></script></head>
 <body>
 <a class="skip" href="#main">跳转到主要内容</a>
 <aside class="sidebar">
@@ -80,7 +80,7 @@
 <div class="diagnostic-tabs" role="tablist" aria-label="深度诊断子页">
 <button id="diag-tab-layers" class="tab-button active" type="button" role="tab" aria-selected="true">精度与延迟对比</button>
 <button id="diag-tab-factorial" class="tab-button" type="button" role="tab" aria-selected="false">模块敏感度与交互</button>
-<button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">激活漂移分析</button>
+<button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">校准量程溢出检测</button>
 <button id="diag-tab-episodes" class="tab-button" type="button" role="tab" aria-selected="false">闭环回合回看</button>
 </div>
 <div class="diagnostic-report-select"><label for="diag-report">诊断报告<select id="diag-report"></select></label></div>

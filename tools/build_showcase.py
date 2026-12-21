@@ -12,6 +12,32 @@ import shutil
 
 ROOT = Path(__file__).resolve().parents[1]
 
+DIAGNOSTIC_REPORTS = (
+    'pi05_cross_module_v1.json',
+    'pi05_eggplant_cross_module_v1.json',
+    'pi05_vision_block0_v1.json',
+    'pi05_fine_grained_selector_v1.json',
+)
+
+
+def diagnostic_payload():
+    reports = [
+        {'name': name, 'path': 'results/' + name,
+         'report': json.loads((ROOT / 'results' / name).read_text())}
+        for name in DIAGNOSTIC_REPORTS
+        if (ROOT / 'results' / name).is_file()
+    ]
+    comparisons = {}
+    baseline = ROOT / 'baselines/libero_quant_v1/baseline.json'
+    if baseline.is_file():
+        from embodiq.core.compare import compare_sources
+        for model in ('openvla', 'vla_adapter', 'fastwam'):
+            for method in ('rtn', 'rtn_mixed', 'awq'):
+                comparisons[model + '|' + method] = compare_sources(
+                    baseline, baseline, baseline_model=model, variant_model=model,
+                    baseline_method='fp16', variant_method=method)
+    return reports, comparisons
+
 
 def build(run_paths, out):
     from embodiq.web.server import Workbench
@@ -42,16 +68,20 @@ def write_showcase(states, reports, out):
     out.mkdir(parents=True, exist_ok=True)
     caps = capabilities()
     caps.update(suites=['libero_spatial','libero_object','libero_goal','libero_10'],csrf_token='read-only-demo',default_gpu=0)
-    payload = {'capabilities':caps,'runs':states,'reports':reports,'read_only':True}
+    diagnostics, comparisons = diagnostic_payload()
+    payload = {'capabilities':caps,'runs':states,'reports':reports,
+               'diagnostics':diagnostics,'comparisons':comparisons,'read_only':True,
+               'demo_note':'离线展示使用已生成的 π0.5 诊断报告和冻结基线的实际逐局配对统计。'}
     serialized = json.dumps(payload, ensure_ascii=False, indent=2).replace('<','\\u003c')
     (out / 'demo-data.js').write_text('window.EMBODIQ_DEMO = '+serialized+';\n')
     static = ROOT / 'src/embodiq/web/static'
-    html = (static / 'index.html').read_text().replace('href="/style.css"','href="./style.css"')
+    html = (static / 'index.html').read_text().replace('href="/style.css"','href="./style.css"').replace('src="/echarts.min.js"','src="./echarts.min.js"')
     html = html.replace('<script defer src="/app.js"></script>', '<script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script><script defer src="./guide.js"></script>')
     html = html.replace('</head>', '<link rel="stylesheet" href="./guide.css"></head>')
     html = html.replace('<body>','<body><div class="demo-banner">只读演示 · 按三个步骤浏览已完成的评测，不会启动模型。<a href="../README.md">安装与使用</a></div>')
     (out / 'index.html').write_text(html)
     shutil.copy2(static / 'app.js',out / 'app.js')
+    shutil.copy2(static / 'echarts.min.js', out / 'echarts.min.js')
     for name in ('demo.js', 'guide.js', 'guide.css'):
         source = ROOT / 'demo' / name
         if source.resolve() != (out / name).resolve():

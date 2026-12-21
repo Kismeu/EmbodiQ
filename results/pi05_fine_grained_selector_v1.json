@@ -81,19 +81,26 @@
     "eggplant": 43
   },
   "times_s": {
-    "load_weights": 30.85959356278181,
-    "bread_frames": 2.5369164012372494,
-    "pack_and_cache": 0.6138217933475971,
-    "first_screen": 1.1336680687963963,
-    "stage1": 0.4222097136080265,
-    "stage2": 9.64064309373498,
-    "stage3": 0.000325176864862442,
-    "isolated_baseline": 25.941220559179783,
-    "coarse_baseline": 8.997712831944227,
-    "eggplant_frames": 29.606061425060034,
-    "held_out_replay": 17.4838881008327
+    "load_weights": 30.568592377007008,
+    "bread_frames": 2.61513814330101,
+    "pack_and_cache": 0.5465847961604595,
+    "first_screen": 1.1009934321045876,
+    "stage1": 0.4229167625308037,
+    "stage2": 9.664334319531918,
+    "stage3": 0.0003688894212245941,
+    "isolated_baseline": 25.95190678909421,
+    "coarse_baseline": 9.030576311051846,
+    "eggplant_frames": 29.61901869624853,
+    "held_out_replay": 17.499111384153366
   },
   "peak_gib": 18.06178045272827,
+  "warm_pack_screen_s": [
+    0.5826222486793995,
+    0.6546805910766125,
+    0.5493857599794865,
+    0.5521736070513725,
+    0.5521382503211498
+  ],
   "params": {
     "vision.0.attn.query": 1327104,
     "vision.0.attn.key": 1327104,
@@ -531,6 +538,224 @@
     "expert.17.kv": 0.06725668907165527,
     "expert.17.out": 0.0800643116235733
   },
+  "taylor_density": {
+    "vision.0.attn.query": 2.768869599992881e-08,
+    "vision.0.attn.key": 2.0627274711898033e-07,
+    "vision.0.attn.value": 8.615115578401328e-07,
+    "vision.0.attn.out": 5.473666982495307e-07,
+    "vision.1.attn.query": 5.9373285042921105e-08,
+    "vision.1.attn.key": 6.756900005217895e-08,
+    "vision.1.attn.value": 2.2442462203023887e-07,
+    "vision.1.attn.out": 2.9931304456068227e-07,
+    "vision.2.attn.query": 3.8537235822231096e-08,
+    "vision.2.attn.key": 1.592811096077325e-07,
+    "vision.2.attn.value": 4.283624829115047e-07,
+    "vision.2.attn.out": 2.6206256689526787e-07,
+    "vision.3.attn.query": 5.97432360482793e-08,
+    "vision.3.attn.key": 6.539495402255763e-08,
+    "vision.3.attn.value": 4.1811227551259006e-07,
+    "vision.3.attn.out": 7.192550886732837e-07,
+    "vision.4.attn.query": 1.2449283620995113e-07,
+    "vision.4.attn.key": 1.1200624870935479e-07,
+    "vision.4.attn.value": 7.535726143504251e-08,
+    "vision.4.attn.out": 2.1114480918141106e-08,
+    "vision.5.attn.query": 1.0444816808434733e-07,
+    "vision.5.attn.key": 4.178161676171851e-08,
+    "vision.5.attn.value": 1.7770174581752974e-07,
+    "vision.5.attn.out": 2.011801382055345e-07,
+    "vision.6.attn.query": 2.915283762433072e-07,
+    "vision.6.attn.key": 8.124224234366628e-08,
+    "vision.6.attn.value": 2.1476111731227535e-07,
+    "vision.6.attn.out": 2.2157181785901848e-07,
+    "vision.7.attn.query": 5.856702360396423e-08,
+    "vision.7.attn.key": 4.2068509005562023e-07,
+    "vision.7.attn.value": 1.389452122959573e-07,
+    "vision.7.attn.out": 1.114011989377531e-07,
+    "vision.8.attn.query": 4.987112019372023e-07,
+    "vision.8.attn.key": 3.174473359077065e-09,
+    "vision.8.attn.value": 2.2665018925046617e-07,
+    "vision.8.attn.out": 3.86561073411693e-08,
+    "vision.9.attn.query": 1.3218043561748884e-07,
+    "vision.9.attn.key": 4.5147312504676295e-07,
+    "vision.9.attn.value": 8.818498804711127e-08,
+    "vision.9.attn.out": 7.815025229420927e-07,
+    "vision.10.attn.query": 5.243895384971697e-07,
+    "vision.10.attn.key": 1.1971296996228904e-07,
+    "vision.10.attn.value": 2.6809009144881764e-07,
+    "vision.10.attn.out": 2.749404729125492e-07,
+    "vision.11.attn.query": 2.450165926280466e-07,
+    "vision.11.attn.key": 3.377261034782148e-07,
+    "vision.11.attn.value": 5.014196996157414e-07,
+    "vision.11.attn.out": 1.441751324527115e-07,
+    "vision.12.attn.query": 2.708537202259457e-07,
+    "vision.12.attn.key": 8.418930834231117e-08,
+    "vision.12.attn.value": 1.7152913777088678e-06,
+    "vision.12.attn.out": 3.7965205761052116e-07,
+    "vision.13.attn.query": 1.8983660589179232e-07,
+    "vision.13.attn.key": 1.234486913789972e-08,
+    "vision.13.attn.value": 7.04425070176108e-07,
+    "vision.13.attn.out": 8.645455423386101e-07,
+    "vision.14.attn.query": 5.947393354425138e-07,
+    "vision.14.attn.key": 5.898072242731067e-07,
+    "vision.14.attn.value": 8.475631877871943e-07,
+    "vision.14.attn.out": 6.323368021791491e-08,
+    "vision.15.attn.query": 6.395097847820984e-07,
+    "vision.15.attn.key": 5.519390537369031e-07,
+    "vision.15.attn.value": 2.8000934513711175e-07,
+    "vision.15.attn.out": 6.568253961575711e-08,
+    "vision.16.attn.query": 8.522194413537228e-07,
+    "vision.16.attn.key": 5.1796700130647944e-08,
+    "vision.16.attn.value": 6.250913519366288e-07,
+    "vision.16.attn.out": 1.1735498705048138e-07,
+    "vision.17.attn.query": 1.829010687759836e-07,
+    "vision.17.attn.key": 6.675197962774998e-07,
+    "vision.17.attn.value": 1.4040807052228002e-06,
+    "vision.17.attn.out": 5.871592248347301e-07,
+    "vision.18.attn.query": 6.72748851852871e-08,
+    "vision.18.attn.key": 3.762800779328739e-07,
+    "vision.18.attn.value": 4.5954166799438773e-07,
+    "vision.18.attn.out": 5.872962104564785e-07,
+    "vision.19.attn.query": 3.7717746849528247e-07,
+    "vision.19.attn.key": 6.017545936988483e-08,
+    "vision.19.attn.value": 2.9906206893631156e-07,
+    "vision.19.attn.out": 8.043831639727693e-07,
+    "vision.20.attn.query": 4.353888572141942e-07,
+    "vision.20.attn.key": 1.8385432027840848e-07,
+    "vision.20.attn.value": 1.4220943593960486e-06,
+    "vision.20.attn.out": 9.854147383184344e-07,
+    "vision.21.attn.query": 6.687120652332166e-07,
+    "vision.21.attn.key": 4.726752206211749e-07,
+    "vision.21.attn.value": 6.022475847405278e-07,
+    "vision.21.attn.out": 5.444657919140832e-07,
+    "vision.22.attn.query": 5.76471247319362e-07,
+    "vision.22.attn.key": 1.591534098146058e-07,
+    "vision.22.attn.value": 5.396782567172691e-07,
+    "vision.22.attn.out": 9.783891275421613e-07,
+    "vision.23.attn.query": 2.2151549655748647e-07,
+    "vision.23.attn.key": 4.388357298506171e-07,
+    "vision.23.attn.value": 7.18211033668967e-07,
+    "vision.23.attn.out": 2.5677613455537754e-07,
+    "vision.24.attn.query": 1.1691082801445629e-07,
+    "vision.24.attn.key": 4.320046835705454e-07,
+    "vision.24.attn.value": 1.225050064134354e-07,
+    "vision.24.attn.out": 3.130001538392892e-07,
+    "vision.25.attn.query": 2.1225531344060546e-07,
+    "vision.25.attn.key": 8.633987256613227e-07,
+    "vision.25.attn.value": 5.187277206403698e-07,
+    "vision.25.attn.out": 3.158349477697486e-07,
+    "vision.26.attn.query": 3.872212542818836e-07,
+    "vision.26.attn.key": 3.1908770504315603e-07,
+    "vision.26.attn.value": 3.671575765941798e-07,
+    "vision.26.attn.out": 7.960453993650901e-08,
+    "llm.0.q": 2.3052690423241984e-08,
+    "llm.0.kv": 4.63903143099742e-06,
+    "llm.0.out": 4.448171466719941e-07,
+    "llm.1.q": 1.7723837686389743e-07,
+    "llm.1.kv": 4.2736769501061644e-06,
+    "llm.1.out": 1.1657269993747832e-07,
+    "llm.2.q": 1.0712768272469475e-07,
+    "llm.2.kv": 2.272325474450554e-07,
+    "llm.2.out": 2.792687325836596e-07,
+    "llm.3.q": 8.852487098920392e-08,
+    "llm.3.kv": 2.1615784362438717e-07,
+    "llm.3.out": 1.6697597970960487e-08,
+    "llm.4.q": 1.3882802818443452e-07,
+    "llm.4.kv": 3.0726905606570654e-06,
+    "llm.4.out": 8.659273476041562e-08,
+    "llm.5.q": 2.5732255437560525e-08,
+    "llm.5.kv": 1.5690236523369094e-06,
+    "llm.5.out": 1.8280439917361946e-07,
+    "llm.6.q": 5.017308524202235e-08,
+    "llm.6.kv": 3.6548842672345927e-06,
+    "llm.6.out": 3.3482416483821e-07,
+    "llm.7.q": 4.5704680928793096e-08,
+    "llm.7.kv": 5.178563924346236e-07,
+    "llm.7.out": 9.251279209365748e-08,
+    "llm.8.q": 7.593278894546529e-09,
+    "llm.8.kv": 1.1677752809191588e-06,
+    "llm.8.out": 9.818153046126099e-08,
+    "llm.9.q": 1.1205582239881551e-07,
+    "llm.9.kv": 1.900658759268481e-07,
+    "llm.9.out": 7.425001058436465e-08,
+    "llm.10.q": 6.576058808605012e-08,
+    "llm.10.kv": 9.432447711787972e-08,
+    "llm.10.out": 2.0646956500058877e-07,
+    "llm.11.q": 3.586534802479946e-08,
+    "llm.11.kv": 2.6812523401531507e-07,
+    "llm.11.out": 3.501181140563858e-07,
+    "llm.12.q": 9.964458058675518e-08,
+    "llm.12.kv": 1.7099373508244753e-06,
+    "llm.12.out": 4.3947459005266865e-08,
+    "llm.13.q": 6.393979568031227e-09,
+    "llm.13.kv": 4.2746677308969083e-07,
+    "llm.13.out": 7.631368248439685e-08,
+    "llm.14.q": 2.2584988101925774e-08,
+    "llm.14.kv": 8.699612408236135e-08,
+    "llm.14.out": 1.1997276772035548e-07,
+    "llm.15.q": 2.0564133729195078e-10,
+    "llm.15.kv": 2.635109126458701e-07,
+    "llm.15.out": 7.412137126294738e-09,
+    "llm.16.q": 1.0613093737177337e-10,
+    "llm.16.kv": 3.19569892326399e-07,
+    "llm.16.out": 1.4310882257007052e-08,
+    "llm.17.q": 0.0,
+    "llm.17.kv": 2.548453892359248e-09,
+    "llm.17.out": 0.0,
+    "expert.0.q": 4.6225490102358435e-09,
+    "expert.0.kv": 3.996858843891005e-09,
+    "expert.0.out": 1.4710366258441354e-07,
+    "expert.1.q": 3.607780740821909e-11,
+    "expert.1.kv": 1.925430126448191e-07,
+    "expert.1.out": 8.978570775752814e-08,
+    "expert.2.q": 2.813505517451631e-08,
+    "expert.2.kv": 2.1882353706814683e-09,
+    "expert.2.out": 7.293054693491285e-08,
+    "expert.3.q": 2.8507527005672273e-08,
+    "expert.3.kv": 1.0937542427313929e-08,
+    "expert.3.out": 5.7758654747885885e-08,
+    "expert.4.q": 5.182380302670708e-09,
+    "expert.4.kv": 2.170873472095991e-07,
+    "expert.4.out": 6.990922507554842e-09,
+    "expert.5.q": 1.2155607187480655e-08,
+    "expert.5.kv": 4.861620794827104e-08,
+    "expert.5.out": 5.087905208256416e-08,
+    "expert.6.q": 7.680186264735767e-09,
+    "expert.6.kv": 5.152758149051806e-07,
+    "expert.6.out": 5.18797946824634e-08,
+    "expert.7.q": 1.0458894195153334e-08,
+    "expert.7.kv": 6.412406605704746e-08,
+    "expert.7.out": 8.358145464626432e-08,
+    "expert.8.q": 5.017329840484308e-08,
+    "expert.8.kv": 2.969925816387331e-08,
+    "expert.8.out": 1.90088783824649e-07,
+    "expert.9.q": 9.102162579210926e-09,
+    "expert.9.kv": 8.523522865289124e-08,
+    "expert.9.out": 2.3657248959807475e-07,
+    "expert.10.q": 4.394142294472658e-08,
+    "expert.10.kv": 3.704479922816972e-08,
+    "expert.10.out": 2.400607570507418e-07,
+    "expert.11.q": 6.084674453177286e-08,
+    "expert.11.kv": 5.052452252130024e-07,
+    "expert.11.out": 1.4050552721300846e-08,
+    "expert.12.q": 4.2636369101956006e-08,
+    "expert.12.kv": 3.0872075740262517e-07,
+    "expert.12.out": 5.606586483963838e-08,
+    "expert.13.q": 1.0423688934224629e-07,
+    "expert.13.kv": 1.049036654876545e-06,
+    "expert.13.out": 4.2049748572026147e-07,
+    "expert.14.q": 6.23459683879446e-08,
+    "expert.14.kv": 1.3503770901479584e-07,
+    "expert.14.out": 1.0954195772683306e-07,
+    "expert.15.q": 1.1301947466790807e-07,
+    "expert.15.kv": 4.404007540870225e-07,
+    "expert.15.out": 3.7151909282329143e-07,
+    "expert.16.q": 2.6063187164027113e-08,
+    "expert.16.kv": 7.362431801993807e-07,
+    "expert.16.out": 1.1096140184463366e-07,
+    "expert.17.q": 5.929122970371736e-09,
+    "expert.17.kv": 1.282819539483171e-07,
+    "expert.17.out": 3.817763882807412e-08
+  },
   "diagnostics": {
     "scenes": {
       "bread_global": {
@@ -548,10 +773,10 @@
           "llm.5.kv": 0.0016076614847406745,
           "llm.11.out": 0.0005675333086401224,
           "llm.6.out": 0.0010491503635421395,
+          "llm.8.kv": 0.001534883282147348,
+          "expert.13.kv": 0.0008555795066058636,
           "vision.20.attn.out": 0.001086495234631002,
           "vision.22.attn.out": 0.0005752541474066675,
-          "llm.8.kv": 0.001534883282147348,
-          "llm.2.out": 0.001003573532216251,
           "vision.13.attn.out": 0.0009738232474774122,
           "vision.25.attn.key": 0.0010849738027900457,
           "vision.0.attn.value": 0.0007512671290896833,
@@ -559,7 +784,7 @@
           "vision.14.attn.value": 0.0008289016550406814,
           "vision.19.attn.out": 0.0013224172871559858,
           "vision.9.attn.out": 0.0008080755360424519,
-          "vision.3.attn.out": 0.0005822741659358144
+          "expert.16.kv": 0.0006114797433838248
         },
         "restore_gain": {
           "llm.0.kv": 0.0009160349145531654,
@@ -574,10 +799,10 @@
           "llm.5.kv": -0.00018246937543153763,
           "llm.11.out": -0.00011329073458909988,
           "llm.6.out": 0.00026291608810424805,
+          "llm.8.kv": 0.00011103600263595581,
+          "expert.13.kv": 0.00015981029719114304,
           "vision.20.attn.out": 0.0001904107630252838,
           "vision.22.attn.out": 0.00022992491722106934,
-          "llm.8.kv": 0.00011103600263595581,
-          "llm.2.out": 0.00035829562693834305,
           "vision.13.attn.out": 0.00023368466645479202,
           "vision.25.attn.key": -6.640329957008362e-07,
           "vision.0.attn.value": 7.479637861251831e-05,
@@ -585,7 +810,7 @@
           "vision.14.attn.value": -0.00020513776689767838,
           "vision.19.attn.out": -0.0004972284659743309,
           "vision.9.attn.out": -0.00043508782982826233,
-          "vision.3.attn.out": 0.00027168169617652893
+          "expert.16.kv": 0.00024287495762109756
         },
         "interactions": {
           "llm.1.kv": {
@@ -699,10 +924,10 @@
           "llm.5.kv": 0.001517310505732894,
           "llm.11.out": 0.0005507423775270581,
           "llm.6.out": 0.0013243480352684855,
+          "llm.8.kv": 0.0013394346460700035,
+          "expert.13.kv": 0.0005764800007455051,
           "vision.20.attn.out": 0.0006189239211380482,
           "vision.22.attn.out": 0.0005988766206428409,
-          "llm.8.kv": 0.0013394346460700035,
-          "llm.2.out": 0.001301140058785677,
           "vision.13.attn.out": 0.0008212815737351775,
           "vision.25.attn.key": 0.0008554725791327655,
           "vision.0.attn.value": 0.0009962145704776049,
@@ -710,7 +935,7 @@
           "vision.14.attn.value": 0.0010697144316509366,
           "vision.19.attn.out": 0.0007899824413470924,
           "vision.9.attn.out": 0.0005572260124608874,
-          "vision.3.attn.out": 0.00044702747254632413
+          "expert.16.kv": 0.0006620757048949599
         },
         "restore_gain": {
           "llm.0.kv": 0.0005069524049758911,
@@ -725,10 +950,10 @@
           "llm.5.kv": 6.042420864105225e-06,
           "llm.11.out": -0.00019640754908323288,
           "llm.6.out": 0.00011349283158779144,
+          "llm.8.kv": 0.00013871397823095322,
+          "expert.13.kv": 3.57041135430336e-05,
           "vision.20.attn.out": 4.198215901851654e-05,
           "vision.22.attn.out": 0.00018057972192764282,
-          "llm.8.kv": 0.00013871397823095322,
-          "llm.2.out": -0.00041073840111494064,
           "vision.13.attn.out": -5.9260986745357513e-05,
           "vision.25.attn.key": -0.00010517798364162445,
           "vision.0.attn.value": 0.0002693198621273041,
@@ -736,7 +961,7 @@
           "vision.14.attn.value": -0.00018898770213127136,
           "vision.19.attn.out": 6.0888007283210754e-05,
           "vision.9.attn.out": -6.700120866298676e-05,
-          "vision.3.attn.out": 6.990041583776474e-05
+          "expert.16.kv": 9.467639029026031e-05
         },
         "interactions": {
           "llm.1.kv": {
@@ -862,14 +1087,14 @@
         "conflict": 1
       },
       "vision.12.attn.value": {
-        "isolated": 13,
+        "isolated": 12,
         "restore": 4,
-        "conflict": 9
+        "conflict": 8
       },
       "vision.20.attn.value": {
-        "isolated": 12,
+        "isolated": 11,
         "restore": 9,
-        "conflict": 3
+        "conflict": 2
       },
       "llm.0.out": {
         "isolated": 2,
@@ -877,14 +1102,14 @@
         "conflict": 22
       },
       "vision.17.attn.value": {
-        "isolated": 18,
+        "isolated": 17,
         "restore": 5,
-        "conflict": 13
+        "conflict": 12
       },
       "llm.12.kv": {
-        "isolated": 11,
+        "isolated": 10,
         "restore": 23,
-        "conflict": 12
+        "conflict": 13
       },
       "llm.5.kv": {
         "isolated": 6,
@@ -892,74 +1117,74 @@
         "conflict": 11
       },
       "llm.11.out": {
-        "isolated": 23,
+        "isolated": 24,
         "restore": 18,
-        "conflict": 5
+        "conflict": 6
       },
       "llm.6.out": {
         "isolated": 8,
         "restore": 8,
         "conflict": 0
       },
-      "vision.20.attn.out": {
-        "isolated": 19,
-        "restore": 13,
-        "conflict": 6
-      },
-      "vision.22.attn.out": {
-        "isolated": 22,
-        "restore": 6,
-        "conflict": 16
-      },
       "llm.8.kv": {
         "isolated": 7,
         "restore": 12,
         "conflict": 5
       },
-      "llm.2.out": {
-        "isolated": 9,
-        "restore": 16,
-        "conflict": 7
+      "expert.13.kv": {
+        "isolated": 19,
+        "restore": 14,
+        "conflict": 5
+      },
+      "vision.20.attn.out": {
+        "isolated": 18,
+        "restore": 13,
+        "conflict": 5
+      },
+      "vision.22.attn.out": {
+        "isolated": 23,
+        "restore": 6,
+        "conflict": 17
       },
       "vision.13.attn.out": {
-        "isolated": 16,
-        "restore": 14,
-        "conflict": 2
-      },
-      "vision.25.attn.key": {
         "isolated": 15,
         "restore": 15,
         "conflict": 0
       },
-      "vision.0.attn.value": {
-        "isolated": 17,
-        "restore": 7,
-        "conflict": 10
-      },
-      "vision.16.attn.query": {
-        "isolated": 21,
-        "restore": 19,
+      "vision.25.attn.key": {
+        "isolated": 14,
+        "restore": 16,
         "conflict": 2
       },
+      "vision.0.attn.value": {
+        "isolated": 16,
+        "restore": 7,
+        "conflict": 9
+      },
+      "vision.16.attn.query": {
+        "isolated": 22,
+        "restore": 19,
+        "conflict": 3
+      },
       "vision.14.attn.value": {
-        "isolated": 14,
+        "isolated": 13,
         "restore": 21,
-        "conflict": 7
+        "conflict": 8
       },
       "vision.19.attn.out": {
-        "isolated": 10,
+        "isolated": 9,
         "restore": 20,
-        "conflict": 10
+        "conflict": 11
       },
       "vision.9.attn.out": {
         "isolated": 20,
         "restore": 22,
         "conflict": 2
       },
-      "vision.3.attn.out": {
-        "isolated": 24,
+      "expert.16.kv": {
+        "isolated": 21,
         "restore": 11,
-        "conflict": 13
+        "conflict": 10
       }
     },
     "top_k": [
@@ -982,12 +1207,13 @@
     "vision.12.attn.value",
     "vision.22.attn.out",
     "llm.6.out",
+    "expert.16.kv",
     "vision.20.attn.value",
     "llm.8.kv",
-    "vision.3.attn.out",
+    "expert.13.kv",
     "vision.20.attn.out"
   ],
-  "kept_params": 17678336,
+  "kept_params": 17399808,
   "budget_params": 19906560,
   "normalized_gain": {
     "llm.0.kv": 0.05874714431998121,
@@ -1002,10 +1228,10 @@
     "llm.5.kv": -0.01733360075044295,
     "llm.11.out": -0.02276028778692785,
     "llm.6.out": 0.013151885051000761,
+    "llm.8.kv": 0.010547817868423173,
+    "expert.13.kv": 0.0041374982947942444,
     "vision.20.attn.out": 0.004865016775771055,
     "vision.22.attn.out": 0.0209261123553597,
-    "llm.8.kv": 0.010547817868423173,
-    "llm.2.out": -0.047597580938994216,
     "vision.13.attn.out": -0.006867338445784818,
     "vision.25.attn.key": -0.012188335874593557,
     "vision.0.attn.value": 0.007105250189968479,
@@ -1013,18 +1239,19 @@
     "vision.14.attn.value": -0.02190045397325892,
     "vision.19.attn.out": -0.047234006750837,
     "vision.9.attn.out": -0.04133098343644728,
-    "vision.3.attn.out": 0.008100266961832747
+    "expert.16.kv": 0.010971380171953812
   },
   "keep_without_interactions": [
     "llm.1.kv",
     "llm.0.kv",
     "llm.4.kv",
     "vision.17.attn.value",
+    "expert.16.kv",
     "vision.22.attn.out",
     "vision.12.attn.value",
     "vision.20.attn.value",
     "llm.8.kv",
-    "vision.3.attn.out",
+    "expert.13.kv",
     "vision.0.attn.value",
     "vision.20.attn.out",
     "llm.6.out"
@@ -3254,39 +3481,33 @@
         "vision.12.attn.value",
         "vision.22.attn.out",
         "llm.6.out",
+        "expert.16.kv",
         "vision.20.attn.value",
         "llm.8.kv",
-        "vision.3.attn.out",
+        "expert.13.kv",
         "vision.20.attn.out"
       ],
-      "kept_params": 17678336,
+      "kept_params": 17399808,
       "metrics": {
         "eggplant_global": {
-          "mae": 0.008717822842299938,
-          "max_abs_err": 0.3515625,
-          "rel_l2": 0.019976206049483695,
-          "cos_sim": 0.9998015465975456
+          "mae": 0.008814304135739803,
+          "max_abs_err": 0.3154296875,
+          "rel_l2": 0.020069207576115352,
+          "cos_sim": 0.9997996869927195
         },
         "eggplant_wrist": {
-          "mae": 0.010567155666649342,
-          "max_abs_err": 0.6031494140625,
-          "rel_l2": 0.028795775918488788,
-          "cos_sim": 0.9995933844104982
+          "mae": 0.010587740689516068,
+          "max_abs_err": 0.640869140625,
+          "rel_l2": 0.02869923732370934,
+          "cos_sim": 0.999596432670695
         },
         "pooled": {
-          "mae": 0.00964248925447464,
-          "max_abs_err": 0.6031494140625,
-          "rel_l2": 0.024690694449980063,
-          "cos_sim": 0.9996987710195857
+          "mae": 0.009701021015644073,
+          "max_abs_err": 0.640869140625,
+          "rel_l2": 0.024674163322345153,
+          "cos_sim": 0.999699295172173
         }
       }
     }
-  },
-  "warm_pack_screen_s": [
-    0.5535960495471954,
-    0.6342253610491753,
-    0.5526895523071289,
-    0.5542712546885014,
-    0.5476509518921375
-  ]
+  }
 }

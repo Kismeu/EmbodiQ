@@ -3,20 +3,19 @@
   'use strict';
   if(!location.hash)location.replace('#results');
   const data=window.EMBODIQ_DEMO;
-  const demoDiagnostics={methods:{
-    rtn:{conformance:{real:{mae:.0046,rel_l2:.011,cos_sim:.9999},fake:{rel_l2:.0115},real_vs_fake:{rel_l2:.0007}},factorial:{main_effects:{Vision:.0013,LLM:.003,Expert:.0002},interactions:{'Vision:LLM':-.0016},non_monotonic:['Vision+LLM+Expert']},drift:{calibration:{head:{clip_rate:0,max_ratio:1}}}},
-    gptq:{conformance:{real:{mae:.0038,rel_l2:.009,cos_sim:.9999},fake:{rel_l2:.0095},real_vs_fake:{rel_l2:.0006}},factorial:{main_effects:{Vision:.001,LLM:.002,Expert:.0001},interactions:{},non_monotonic:[]},drift:{}},
-    smoothquant:{conformance:{real:{mae:.0028,rel_l2:.007,cos_sim:.9999},fake:{rel_l2:.0075},real_vs_fake:{rel_l2:.0005}},factorial:{main_effects:{Vision:.0008,LLM:.0015,Expert:.0001},interactions:{},non_monotonic:[]},drift:{}},
-    fp8:{conformance:{real:{mae:.0021,rel_l2:.005,cos_sim:1},fake:{rel_l2:.0052},real_vs_fake:{rel_l2:.0003}},factorial:{main_effects:{Vision:.0005,LLM:.001,Expert:.0001},interactions:{},non_monotonic:[]},drift:{}}},
-    timing:{fp16:{p50:25.7},rtn:{p50:26.4},gptq:{p50:26.3},smoothquant:{p50:27.6},fp8:{p50:27.4}},
-    fp_drift:{calibration:{head:{clip_rate:0,max_ratio:1}}}};
+  const diagnostics=()=>({reports:data.diagnostics||[]});
+  const compare=(body={})=>{
+    const model=body.variant_model||body.baseline_model||'openvla';
+    const method=body.variant_method||'awq';
+    return data.comparisons?.[model+'|'+method]||data.comparisons?.['openvla|awq'];
+  };
   const json=(value,status=200)=>Promise.resolve(new Response(JSON.stringify(value),{status,headers:{'Content-Type':'application/json'}}));
   window.fetch=async(input,options={})=>{
     const path=String(input).split('?')[0];
     if(path==='/api/capabilities')return json(data.capabilities);
-    if(path==='/api/diagnostics')return json({reports:[{name:'pi05_cross_module_v1.json',path:'results/pi05_cross_module_v1.json',report:demoDiagnostics}]});
+    if(path==='/api/diagnostics')return json(diagnostics());
     if(path==='/api/plugins'&&!options.method)return json({plugins:[]});
-    if(path==='/api/compare'&&options.method)return json({n:12000,n11:10800,n10:420,n01:300,n00:480,delta_sr:-0.01,delta_ci95:[-0.018,-0.002],p_value:0.0008,max_n10_rate:0.08,gate:'FAIL',by_task:[{suite:'libero_10',task_id:0,n:500,n11:450,n10:30,n01:20,n00:0,delta_sr:-0.02,n10_rate:0.06}]});
+    if(path==='/api/compare'&&options.method)return json(compare(JSON.parse(options.body||'{}')));
     if(path==='/api/gpus')return json({status:'demo',gpus:[0],message:'只读演示，显卡选项不代表本机设备。'});
     if(path==='/api/gpu-memory')return json({status:'demo',memory:null,sampled_at:null,message:'只读演示不读取实时显存，请在正式工作台查看。'});
     if(path==='/api/preview'){

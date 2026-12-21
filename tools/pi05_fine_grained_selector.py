@@ -145,7 +145,8 @@ def run():
                 calibration_source="none", split=dict(selection=dev, test=test), frames=[0, 150, 300],
                 seeds=dict(bread=42, eggplant=43), times_s=times, peak_gib=torch.cuda.max_memory_allocated()/2**30,
                 warm_pack_screen_s=benchmark_screen(model, blocks, bread),
-                params=s.params, budget=BUDGET, taylor=s.scores, diagnostics=diagnostics, **fine,
+                params=s.params, budget=BUDGET, taylor=s.scores, taylor_density=s.density,
+                diagnostics=diagnostics, **fine,
                 keep_without_interactions=plain["keep_bf16"], singles=singles, groups=groups, results=results)
 
 
@@ -190,16 +191,16 @@ def markdown(r):
             lines.extend([f"**{label}**  " + "、".join(row["keep_bf16"]), ""])
 
     a, b = d["scenes"].values()
-    lines.extend(["## Taylor 前 20 层的双向重放", "",
+    lines.extend(["## 总分与密度联合初筛的 24 层双向重放", "",
                   f"全量化 MAE 全局 {a['full_mae']:.7f}，腕部 {b['full_mae']:.7f}。"
                   "前向使用打包核。以每层 Wq + t·(Wfp−Wq) 在 t=0 处的直通梯度近似，"
-                  "对联合平方 L2 损失反传一次，按方向导数绝对值排序。", "",
+                  "对联合平方 L2 损失反传一次，合并 Taylor 总分和单位参数密度各前 12 层，重合名额按密度递补。", "",
                   "e 为浮点背景下仅量化该层的 MAE，Δ 为全量化背景下仅恢复该层带来的 MAE 降幅。"
                   "两项排名均在 24 层内按双视角归一化均值计算，冲突为名次差绝对值。", ""])
-    table("层 | Taylor | 全局 e | 腕部 e | 全局 Δ | 腕部 Δ | 孤立排名 | 恢复排名 | 冲突",
-          ([p, f"{r['taylor'][p]:.5f}", *(f"{s[k][p]:.7f}" for k in ("isolated", "restore_gain")
+    table("层 | Taylor | 每百万参数 Taylor | 全局 e | 腕部 e | 全局 Δ | 腕部 Δ | 孤立排名 | 恢复排名 | 冲突",
+          ([p, f"{r['taylor'][p]:.5f}", f"{1e6*r['taylor_density'][p]:.5f}", *(f"{s[k][p]:.7f}" for k in ("isolated", "restore_gain")
                                           for s in (a, b)), *rank.values()]
-           for p, rank in list(d["ranks"].items())[:20]))
+           for p, rank in d["ranks"].items()))
     top = d["top_k"]
     conflict = max(d["ranks"], key=lambda p: d["ranks"][p]["conflict"])
     rank = d["ranks"][conflict]

@@ -13,3 +13,5 @@ RLark 与 RoboColiseum / Genie Sim 仅作为任务管理及评测展示的设计
 `experiments/` 中下载的 AWQ 上游及历史快照不随发布上传。`src/embodiq/quant/` 的开发接口保留自身方法身份和准入检查，不能将待接入方法描述为可用算法。
 
 当前仓库尚未选定面向外部再分发的整体开源许可证；发布到 GitHub 本身不代表重新授权外部项目或模型。许可证选定后可补充根目录 LICENSE。
+
+- Apache ECharts 5.6.0: offline browser bundle at src/embodiq/web/static/echarts.min.js and demo/echarts.min.js, downloaded from https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js, SHA-256 bf4a223524e40b77c304bec67e1222cf551f14880cf42c69dc046558e11c07b1. Licensed under Apache-2.0. The upstream distribution NOTICE and bundled D3 BSD-3-Clause notice apply.

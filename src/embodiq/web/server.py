@@ -1122,10 +1122,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(400, f'请求体需为 1–{limit} 字节')
                 self.connection.settimeout(10)
                 body = json.loads(self.rfile.read(length))
-            if not post and url.path in {'/', '/app.js', '/style.css'}:
+            if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js'}:
                 name = 'index.html' if url.path == '/' else url.path[1:]
                 mime = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
-                        'style.css': 'text/css; charset=utf-8'}[name]
+                        'style.css': 'text/css; charset=utf-8',
+                        'echarts.min.js': 'text/javascript; charset=utf-8'}[name]
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
