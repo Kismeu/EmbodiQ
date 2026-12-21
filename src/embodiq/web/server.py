@@ -210,9 +210,11 @@ class Workbench:
         from embodiq.quant.registry import METHODS
         cfg = p.prepare_config(self.config)
         caps = p.capabilities()
+        baseline = p.ROOT / 'baselines/libero_quant_v1/baseline.json'
+        baseline_methods = sorted({row.get('method') for row in json.loads(baseline.read_text()).get('rows', []) if row.get('method')}) if baseline.is_file() else []
         caps.update(models=list(cfg['models']), suites=cfg['benchmark']['suites'],
                     quant_methods=sorted(METHODS), benchmarks=sorted(BENCHMARKS),
-                    baseline_available=(p.ROOT / 'baselines/libero_quant_v1/baseline.json').is_file(),
+                    baseline_available=baseline.is_file(), baseline_methods=baseline_methods,
                     csrf_token=self.token, default_gpu=0, runs_root=str(self.root),
                     uploads=self.assets.capabilities())
         return caps

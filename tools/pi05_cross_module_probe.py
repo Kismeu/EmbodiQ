@@ -1,5 +1,6 @@
 """One π0.5 flow evaluation at t=1 on a single Piper view, without text."""
 from functools import cache
+import os
 from math import pi
 from pathlib import Path
 
@@ -257,7 +258,7 @@ def markdown(report):
 
 if __name__ == "__main__":
     report = run_diagnosis(**case())
-    out = Path("results/pi05_cross_module_v1.md")
+    out = Path(os.environ.get("PI05_OUTPUT", "results/pi05_cross_module_v1.md"))
     out.write_text(markdown(report), encoding="utf-8")
     out.with_suffix(".json").write_text(render_json(report) + "\n", encoding="utf-8")
     print(out, report["timing"])

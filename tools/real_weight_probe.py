@@ -1,5 +1,6 @@
 """π0.5 SigLIP first attention block on Piper RGB frames. Run from repository root."""
 import json
+import os
 from io import BytesIO
 from math import prod
 from pathlib import Path
@@ -20,7 +21,7 @@ from embodiq.quant.qlinear import QuantLinear, SimQuantLinear
 from embodiq.quant.smoothquant import SmoothQuantLinear
 
 PARAMS = Path("/workspace/models/openpi/pi05_base/params")
-FRAMES = Path("/workspace/piper_vla_datasets/bread_in_bowl")
+FRAMES = Path(os.environ.get("PI05_FRAMES", "/workspace/piper_vla_datasets/bread_in_bowl"))
 BLOCK = "Transformer.encoderblock."
 ATTN = BLOCK + "MultiHeadDotProductAttention_0."
 GROUPS = ("query", "key", "value", "out")
@@ -149,7 +150,7 @@ def run():
     held["out"] = fp.context(test)
 
     # One set of codes per layer and method, shared by fake and packed paths.
-    checks, errors, factorial = {}, {}, {}
+    checks, errors, factorial, quant_bytes = {}, {}, {}, {}
     for name in ("RTN", "GPTQ"):
         real, fake = Attention(), Attention()
         for g, layer in fp.items():
@@ -165,11 +166,14 @@ def run():
             return Attention({g: (real if g in active else fp)[g] for g in GROUPS})
 
         factorial[name] = module_factorial_replay(replay, GROUPS, test)
+        quant_bytes[name.lower()] = sum(t.nbytes for m in real.values() for t in m.state_dict().values())
 
     def smooth(dynamic):
         return Attention({g: SmoothQuantLinear(fp[g], calibration[g], dynamic=dynamic) for g in GROUPS})
 
     static = smooth(False)
+    quant_bytes["smoothquant_static"] = sum(t.nbytes for t in static.state_dict().values())
+    quant_bytes["smoothquant_dynamic"] = quant_bytes["smoothquant_static"]
     reference = fp(test)
     errors["SQ dynamic"] = _metrics(reference, smooth(True)(test))
     errors["SQ static"] = _metrics(reference, static(test))
@@ -179,9 +183,31 @@ def run():
         with CalibDriftProbe(static, bounds) as probe:
             static(x)
         drift[label] = probe.summary()
-    return errors, checks, factorial, drift
+    return errors, checks, factorial, drift, quant_bytes
 
-def report(errors, checks, factorial, drift):
+def standard_json(errors, checks, factorial, drift, quant_bytes):
+    methods = {}
+    for name in ("RTN", "GPTQ"):
+        methods[name.lower()] = {
+            "bytes": quant_bytes.get(name.lower(), 0),
+            "conformance": checks[name, "attention"],
+            "factorial": factorial[name],
+            "drift": drift,
+            "latency": None,
+            "compare": None,
+        }
+    for name, key in (("SQ dynamic", "smoothquant_dynamic"), ("SQ static", "smoothquant_static")):
+        methods[key] = {
+            "bytes": quant_bytes.get(key, 0),
+            "conformance": {"fake": errors[name], "real": errors[name], "real_vs_fake": errors[name]},
+            "factorial": {"groups": list(GROUPS), "cells": [], "errors": {}, "main_effects": {}, "interactions": {}, "non_monotonic": []},
+            "drift": drift,
+            "latency": None,
+            "compare": None,
+        }
+    return {"methods": methods, "fp_bytes": 4 * 1152 * 1152 * 2, "fp_drift": {}}
+
+def report(errors, checks, factorial, drift, quant_bytes):
     revision = json.loads((PARAMS.parent / "OPENPI_VERIFIED_FILES.json").read_text())["revision"]
     gain = 1 - errors["GPTQ"]["rel_l2"] / errors["RTN"]["rel_l2"]
     lines = [
@@ -253,6 +279,9 @@ def report(errors, checks, factorial, drift):
 
 
 if __name__ == "__main__":
+    values = run()
     out = Path("results/real_weight_probe_v1.md")
-    out.write_text(report(*run()), encoding="utf-8")
-    print(out)
+    out.write_text(report(*values), encoding="utf-8")
+    json_out = Path(os.environ.get("PI05_OUTPUT_JSON", "results/pi05_vision_block0_v1.json"))
+    json_out.write_text(json.dumps(standard_json(*values), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(out, json_out)

@@ -447,69 +447,101 @@ async function refresh(){
   }catch(e){$('connection').textContent='连接中断';$('connection').className='offline';notice(e.message);}finally{refreshing=false;}
 }
 
-const diagnosticsState={reports:[],caps:null,defaultCompared:false};
+const diagnosticsState={reports:[],caps:null,defaultCompared:false,tab:'layers',factorialMethod:''};
 function setDiagnosticOptions(id,values,labels=values){
   $(id).replaceChildren(...values.map((value,i)=>new Option(labels[i]||value,value)));
 }
-function diagnosticBar(label,value,max,cls){
-  const row=node('div',undefined,'diagnostic-bar'),name=node('span',label),track=node('span','', 'diagnostic-track');
-  const fill=node('span','', 'diagnostic-fill '+(cls||'quant'));fill.style.width=(max?Math.max(2,value/max*100):0)+'%';
-  track.append(fill);row.append(name,track,node('strong',Number(value).toFixed(4)));return row;
-}
+function fmtPct(value,digits=3){return (Number(value||0)*100).toFixed(digits)+'%';}
+function fmtSignedPct(value){const n=Number(value||0)*100;return (n>=0?'+':'')+n.toFixed(2)+'%';}
+function diagnosticCaption(text){return node('p',text,'diagnostic-caption');}
 function renderCompareResult(result){
-  const wrap=$('diag-compare-result'),summary=node('div',undefined,'diagnostic-summary');
-  summary.append(node('strong','ΔSR '+(result.delta_sr*100).toFixed(2)+'%'),
-    node('span','p='+Number(result.p_value).toPrecision(4)),
-    node('span','n10='+result.n10+' · n01='+result.n01),
-    node('span','最差任务 n10 '+(result.max_n10_rate*100).toFixed(2)+'%'),
-    node('span','门禁 '+result.gate));
-  const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');
-  chart.setAttribute('viewBox','0 0 600 42');chart.classList.add('stacked-bar');
-  const total=result.n||1, colors=['#8d929b','#c0362f','#2a78d6','#127a3e'], keys=['n00','n10','n01','n11'];let x=0;
-  keys.forEach((key,i)=>{const n=Number(result[key]||0);if(!n)return;const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',x);rect.setAttribute('y',4);rect.setAttribute('width',n/total*600);rect.setAttribute('height',24);rect.setAttribute('fill',colors[i]);chart.append(rect);x+=n/total*600;});
-  const legend=node('p','n11 '+result.n11+' · n10 '+result.n10+' · n01 '+result.n01+' · n00 '+result.n00,'hint');
-  const worst=(result.by_task||[]).slice().sort((a,b)=>b.n10_rate-a.n10_rate)[0];
-  if(worst)legend.append(document.createTextNode(' · 最差 '+worst.suite+'/'+worst.task_id));
+  const wrap=$('diag-compare-result'),n=Number(result.n)||1;
+  const cards=[
+    ['平均成功率变化 (ΔSR)',fmtSignedPct(result.delta_sr),'McNemar p = '+Number(result.p_value).toPrecision(4)],
+    ['原本成功 → 量化失败 (n10)',String(result.n10),'占总局数 '+fmtPct(result.n10/n,2)],
+    ['原本失败 → 量化成功 (n01)',String(result.n01),'总行为翻转率 '+fmtPct((result.n10+result.n01)/n,2)],
+    ['单任务最差退化 (max n10)',fmtPct(result.max_n10_rate,2),'放行门禁 '+result.gate]
+  ];
+  const kpis=node('div',undefined,'compare-kpis');
+  cards.forEach(([label,value,sub],i)=>{const card=node('article',undefined,'compare-kpi '+(i===1?'bad-kpi':i===2?'good-kpi':''));card.append(node('strong',value),node('span',label),node('small',sub));kpis.append(card);});
+  const chart=document.createElementNS('http://www.w3.org/2000/svg','svg');chart.setAttribute('viewBox','0 0 800 54');chart.classList.add('stacked-bar','compare-stack');
+  const colors={n11:'#127a3e',n10:'#c0362f',n01:'#2a78d6',n00:'#8d929b'},labels={n11:'稳住 n11',n10:'退化 n10',n01:'反转 n01',n00:'同败 n00'};let x=0;
+  for(const key of ['n11','n10','n01','n00']){const count=Number(result[key]||0);if(!count)continue;const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',x);rect.setAttribute('y',7);rect.setAttribute('width',count/n*800);rect.setAttribute('height',32);rect.setAttribute('fill',colors[key]);const title=document.createElementNS('http://www.w3.org/2000/svg','title');title.textContent=labels[key]+' '+count;rect.append(title);chart.append(rect);x+=count/n*800;}
+  const chartBox=node('div',undefined,'compare-chart');chartBox.append(chart);
+  const legend=node('div',undefined,'compare-legend');for(const key of ['n11','n10','n01','n00']){const item=node('span',undefined,'compare-legend-item');item.append(node('i',undefined,'legend-swatch '+key),node('span',labels[key]+' '+result[key]));legend.append(item);}
+  chartBox.append(legend);
+  const table=document.createElement('table');table.className='diagnostic-table compare-tasks';table.innerHTML='<thead><tr><th>套件</th><th>任务</th><th>n</th><th>n10</th><th>n10 率</th><th>ΔSR</th></tr></thead>';
+  const body=document.createElement('tbody');(result.by_task||[]).slice().sort((a,b)=>b.n10_rate-a.n10_rate).slice(0,5).forEach(row=>{const tr=document.createElement('tr');[row.suite,row.task_id,row.n,row.n10,fmtPct(row.n10_rate,2),fmtSignedPct(row.delta_sr)].forEach(value=>{const td=document.createElement('td');td.textContent=value;tr.append(td);});body.append(tr);});table.append(body);
   const badge=node('span',result.gate,'badge '+(result.gate==='PASS'?'complete':result.gate==='WARN'?'running':'failed'));
-  summary.append(badge);wrap.replaceChildren(summary,chart,legend);
+  const caption=diagnosticCaption('配对结果按同一套件、任务和回合对齐。ΔSR 是整体成功率变化，n10 与 n01 展示方向相反的逐局翻转，因此平均 ΔSR 不能单独揭示局部退化和任务集中风险。');
+  wrap.replaceChildren(kpis,chartBox,node('div',undefined,'compare-gate'),table,caption);wrap.querySelector('.compare-gate').append(badge);
 }
 async function runDiagnosticCompare(){
-  const body={baseline:$('diag-baseline').value,variant:$('diag-variant').value,
-    baseline_model:$('diag-model').value,variant_model:$('diag-model').value,
-    baseline_method:'fp16',variant_method:$('diag-method').value};
+  const body={baseline:$('diag-baseline').value,variant:$('diag-variant').value,baseline_model:$('diag-model').value,variant_model:$('diag-model').value,baseline_method:'fp16',variant_method:$('diag-method').value};
   $('diag-compare').disabled=true;$('diag-compare-status').textContent='正在比较…';
   try{renderCompareResult(await api('compare',body));$('diag-compare-status').textContent='已完成';}
   catch(e){$('diag-compare-status').textContent='';notice(e.message);}
   finally{$('diag-compare').disabled=false;}
 }
-function renderDiagnosticReport(report){
-  const wrap=$('diag-report-view'),methods=report.methods||{},section=node('div');
-  const table=document.createElement('table');table.className='diagnostic-table';
-  table.innerHTML='<thead><tr><th>方法</th><th>MAE</th><th>相对 L2</th><th>余弦</th><th>Fake / FP</th><th>真实 / Fake</th></tr></thead>';
-  const body=document.createElement('tbody');
-  Object.entries(methods).forEach(([name,row])=>{const c=row.conformance||row,real=c.real||c,tr=document.createElement('tr');
-    [name,real.mae,real.rel_l2,c.fake&&c.fake.rel_l2,c.real_vs_fake&&c.real_vs_fake.rel_l2].forEach((value,i)=>{const td=document.createElement('td');td.textContent=i?Number(value||0).toFixed(6):value;tr.append(td);});
-    body.append(tr);});
-  table.append(body);section.append(table);
-  const bars=node('div',undefined,'diagnostic-bars'),timing=report.timing||{};
-  const values=Object.entries(methods).map(([name,row])=>[name,row.conformance&&row.conformance.real&&row.conformance.real.rel_l2||0]);
-  const max=Math.max(1,...values.map(x=>x[1]));values.forEach(([name,value])=>bars.append(diagnosticBar(name+' rel L2',value,max)));
-  Object.entries(timing).forEach(([name,row])=>bars.append(diagnosticBar(name+' P50 ms',row.p50,Math.max(1,...Object.values(timing).map(x=>x.p50)),'base')));
-  section.append(node('h3','方法误差与 P50 延迟'),bars);
-  Object.entries(methods).forEach(([name,row])=>{const f=row.factorial;if(!f)return;const panel=node('div',undefined,'diagnostic-subpanel');
-    panel.append(node('h3',name+' · 析因'),node('p','主效应 '+Object.entries(f.main_effects||{}).map(([k,v])=>k+' '+Number(v).toFixed(6)).join(' · '),'hint'));
-    panel.append(node('p','交互 '+(Object.entries(f.interactions||{}).map(([k,v])=>k+' '+Number(v).toFixed(6)).join(' · ')||'—'),'hint'));
-    if((f.non_monotonic||[]).length)panel.append(node('p','非单调 '+f.non_monotonic.join('、'),'diagnostic-warn'));
-    section.append(panel);});
-  const drift=document.createElement('tbody');
-  const driftRows=Object.entries(report.fp_drift||{}).flatMap(([label,layers])=>Object.entries(layers).map(([path,d])=>['FP16',label,path,d]));
-  Object.entries(methods).forEach(([name,row])=>Object.entries(row.drift||{}).forEach(([label,layers])=>Object.entries(layers).forEach(([path,d])=>driftRows.push([name,label,path,d]))));
-  driftRows.forEach(([name,label,path,d])=>{const tr=document.createElement('tr');
-    [name,label,path,(d.clip_rate*100).toFixed(5)+'%',Number(d.max_ratio).toFixed(4)].forEach(v=>{const td=document.createElement('td');td.textContent=v;tr.append(td);});drift.append(tr);
-  });
-  if(driftRows.length){const t=document.createElement('table');t.className='diagnostic-table';t.innerHTML='<thead><tr><th>方法</th><th>输入</th><th>层</th><th>clip_rate</th><th>max_ratio</th></tr></thead>';t.append(drift);section.append(node('h3','激活漂移'),t);}
-  wrap.replaceChildren(section);
+function renderScatter(points){
+  const width=760,height=310,left=62,right=20,top=24,bottom=52,plotW=width-left-right,plotH=height-top-bottom;
+  const xs=points.map(p=>p.x).filter(Number.isFinite),ys=points.map(p=>p.y).filter(Number.isFinite),xmin=Math.min(...xs),xmax=Math.max(...xs),ymax=Math.max(0.01,...ys);
+  const xspan=Math.max(.1,xmax-xmin),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');chart.setAttribute('viewBox','0 0 '+width+' '+height);chart.classList.add('pareto-chart');
+  const sx=x=>left+(x-xmin)/xspan*plotW,sy=y=>(top+plotH)-y/ymax*plotH;
+  const axis=(x1,y1,x2,y2)=>{const l=document.createElementNS('http://www.w3.org/2000/svg','line');for(const [k,v] of [['x1',x1],['y1',y1],['x2',x2],['y2',y2]])l.setAttribute(k,v);l.classList.add('chart-axis');chart.append(l);};
+  axis(left,top+plotH,left+plotW,top+plotH);axis(left,top,left,top+plotH);
+  points.forEach(p=>{const c=document.createElementNS('http://www.w3.org/2000/svg','circle');c.setAttribute('cx',sx(p.x));c.setAttribute('cy',sy(p.y));c.setAttribute('r',p.ref?5:6);c.classList.add(p.ref?'pareto-ref':'pareto-point');chart.append(c);const t=document.createElementNS('http://www.w3.org/2000/svg','text');t.setAttribute('x',sx(p.x)+8);t.setAttribute('y',sy(p.y)-8);t.textContent=p.name+' '+p.compression.toFixed(2)+'×';t.classList.add('chart-label');chart.append(t);});
+  const xlabel=document.createElementNS('http://www.w3.org/2000/svg','text');xlabel.setAttribute('x',width/2);xlabel.setAttribute('y',height-12);xlabel.textContent='实测 P50 延迟（ms）';xlabel.classList.add('chart-axis-label');chart.append(xlabel);
+  const ylabel=document.createElementNS('http://www.w3.org/2000/svg','text');ylabel.setAttribute('transform','translate(15 '+(height/2)+') rotate(-90)');ylabel.textContent='相对 L2 误差（%）';ylabel.classList.add('chart-axis-label');chart.append(ylabel);
+  return chart;
 }
+function renderGroupedErrorBars(rows){
+  const width=760,height=rows.length*42+48,max=Math.max(.0001,...rows.flatMap(x=>[x.fake,x.real])),chart=document.createElementNS('http://www.w3.org/2000/svg','svg');chart.setAttribute('viewBox','0 0 '+width+' '+height);chart.classList.add('error-bars');
+  rows.forEach((row,i)=>{const y=30+i*42;const label=document.createElementNS('http://www.w3.org/2000/svg','text');label.setAttribute('x',8);label.setAttribute('y',y+12);label.textContent=row.name;label.classList.add('chart-label');chart.append(label);for(const [key,dy,color] of [['fake',0,'#8a5a00'],['real',17,'#2a78d6']]){const rect=document.createElementNS('http://www.w3.org/2000/svg','rect');rect.setAttribute('x',100);rect.setAttribute('y',y+dy);rect.setAttribute('width',Math.max(2,row[key]/max*620));rect.setAttribute('height',12);rect.setAttribute('fill',color);chart.append(rect);const text=document.createElementNS('http://www.w3.org/2000/svg','text');text.setAttribute('x',108+Math.max(2,row[key]/max*620));text.setAttribute('y',y+dy+10);text.textContent=(row[key]*100).toFixed(3)+'%';text.classList.add('chart-value');chart.append(text);}});
+  return chart;
+}
+function signedBar(label,value,max,kind){
+  const row=node('div',undefined,'signed-bar'),track=node('span',undefined,'signed-track'),zero=node('i',undefined,'signed-zero'),fill=node('i',undefined,'signed-fill '+kind);
+  const width=Math.abs(value)/Math.max(max,.0000001)*50;fill.style.width=width+'%';fill.style.left=(value<0?50-width:50)+'%';track.append(zero,fill);row.append(node('span',label),track,node('strong',value.toFixed(6)));return row;
+}
+function factorialPane(method,row,names){
+  const f=row.factorial||{},pane=node('section',undefined,'diagnostic-pane-tab');pane.id='diag-factorial-pane';
+  const pills=node('div',undefined,'method-pills');names.forEach(name=>{const b=node('button',name,'pill '+(name===method?'active':''));b.type='button';b.onclick=()=>{diagnosticsState.factorialMethod=name;const report=diagnosticsState.reports.find(x=>x.path===$('diag-report').value)?.report;if(report)renderDiagnosticReport(report);};pills.append(b);});pane.append(pills);
+  const main=Object.entries(f.main_effects||{}),inter=Object.entries(f.interactions||{}),maxMain=Math.max(.0000001,...main.map(x=>Math.abs(x[1]))),maxInter=Math.max(.0000001,...inter.map(x=>Math.abs(x[1])));
+  const mainBox=node('div',undefined,'signed-bars');main.forEach(([k,v])=>mainBox.append(signedBar(k,v,maxMain,'main')));pane.append(node('h3','模块主效应'),mainBox);
+  pane.append(node('h3','二阶交互项'),node('p','负值表示误差部分抵消，正值表示误差放大。','hint'));
+  const interBox=node('div',undefined,'signed-bars');inter.forEach(([k,v])=>interBox.append(signedBar(k,v,maxInter,v<0?'negative':'positive')));pane.append(interBox);
+  if((f.non_monotonic||[]).length){
+    const details=(f.non_monotonic_details||[]).map(row=>row.groups.join('+')+' · MAE '+Number(row.error).toFixed(8)+'，相对直接子集下降 '+(Math.max(...row.parents)-row.error).toFixed(8)).join('；');
+    pane.append(node('p','非单调组合：'+f.non_monotonic.join('、')+(details?'。'+details:''),'diagnostic-warn'));
+  }
+  const details=document.createElement('details');details.className='diagnostic-details';details.innerHTML='<summary>展开全部 2^k 组合原始 MAE</summary>';const table=document.createElement('table');table.className='diagnostic-table';table.innerHTML='<thead><tr><th>组合</th><th>MAE</th></tr></thead>';const body=document.createElement('tbody');Object.entries(f.errors||{}).forEach(([k,v])=>{const tr=document.createElement('tr');tr.append(node('td',k),node('td',Number(v).toFixed(8)));body.append(tr);});table.append(body);details.append(table);pane.append(details);
+  pane.append(diagnosticCaption('主效应是单独量化一个模块组带来的平均 MAE 增量。二阶交互 I_AB = e11 − e10 − e01 + e00，用于观察两个模块串联后的误差放大或抵消。非单调组合表示增加量化模块后 MAE 反而下降。'));
+  return pane;
+}
+function driftPane(report,methods){
+  const pane=node('section',undefined,'diagnostic-pane-tab');pane.id='diag-drift-pane';
+  const rows=Object.entries(report.fp_drift||{}).flatMap(([label,layers])=>Object.entries(layers).map(([path,d])=>['FP16',label,path,d]));
+  Object.entries(methods).forEach(([name,row])=>Object.entries(row.drift||{}).forEach(([label,layers])=>Object.entries(layers).forEach(([path,d])=>rows.push([name,label,path,d]))));
+  rows.sort((a,b)=>b[3].max_ratio-a[3].max_ratio);const top=rows.filter(x=>x[3].max_ratio>1).concat(rows.filter(x=>x[3].max_ratio<=1)).slice(0,8),max=Math.max(1,...top.map(x=>x[3].max_ratio));
+  const bars=node('div',undefined,'drift-bars');top.forEach(([name,label,path,d])=>{const row=node('div',undefined,'drift-bar'),track=node('span',undefined,'drift-track'),fill=node('i',undefined,'drift-fill');fill.style.width=Math.min(100,d.max_ratio/max*100)+'%';const limit=node('i',undefined,'drift-limit');limit.style.left=(100/max)+'%';track.append(fill,limit);row.append(node('span',name+' · '+label+' · '+path),track,node('strong',Number(d.max_ratio).toFixed(2)+'× · '+fmtPct(d.clip_rate,3)));bars.append(row);});pane.append(node('h3','重点漂移层'),bars);
+  const details=document.createElement('details');details.className='diagnostic-details';details.innerHTML='<summary>展开全部逐层漂移明细</summary>';const table=document.createElement('table');table.className='diagnostic-table';table.innerHTML='<thead><tr><th>方法</th><th>输入</th><th>层</th><th>max_ratio</th><th>clip_rate</th><th>p99_ratio</th></tr></thead>';const body=document.createElement('tbody');rows.forEach(([name,label,path,d])=>{const tr=document.createElement('tr');[name,label,path,Number(d.max_ratio).toFixed(4),fmtPct(d.clip_rate,4),Number(d.p99_ratio||0).toFixed(4)].forEach(v=>tr.append(node('td',v)));body.append(tr);});table.append(body);details.append(table);pane.append(details);
+  pane.append(diagnosticCaption('max_ratio 是观测绝对峰值相对校准绝对峰值的倍数，1.00× 是校准上限。clip_rate 是超出校准上下界的元素比例，两者用于定位激活分布漂移和潜在截断风险。'));
+  return pane;
+}
+function renderDiagnosticReport(report){
+  const wrap=$('diag-report-view'),methods=Object.entries(report.methods||{}),timing=report.timing||{};
+  methods.sort((a,b)=>(a[1].conformance?.real?.rel_l2||0)-(b[1].conformance?.real?.rel_l2||0));
+  const precision=node('section',undefined,'diagnostic-pane-tab');precision.id='diag-precision-pane';
+  const table=document.createElement('table');table.className='diagnostic-table';table.innerHTML='<thead><tr><th>方法</th><th>MAE</th><th>相对 L2</th><th>余弦</th><th>压缩比</th><th>P50 延迟（ms）</th></tr></thead>';const body=document.createElement('tbody');
+  methods.forEach(([name,row])=>{const c=row.conformance||{},real=c.real||{},tr=document.createElement('tr');const values=[name,Number(real.mae||0).toFixed(6),fmtPct(real.rel_l2,3),Number(real.cos_sim||0).toFixed(6),row.bytes&&report.fp_bytes?(report.fp_bytes/row.bytes).toFixed(2)+'×':'—',timing[name]?.p50==null?'—':Number(timing[name].p50).toFixed(3)];values.forEach(v=>tr.append(node('td',v)));body.append(tr);});table.append(body);precision.append(table);
+  const points=[];if(timing.fp16)points.push({name:'FP16',x:timing.fp16.p50,y:0,compression:1,ref:true});methods.forEach(([name,row])=>{if(timing[name]?.p50!=null)points.push({name,x:timing[name].p50,y:(row.conformance?.real?.rel_l2||0)*100,compression:row.bytes&&report.fp_bytes?report.fp_bytes/row.bytes:1});});if(points.length>1){precision.append(node('h3','精度–延迟二维散点图'),renderScatter(points),diagnosticCaption('横轴为 batch=1 实测 P50 延迟，纵轴为相对 L2 误差百分比，标注为选中权重的压缩比。FP16 作为参考线，左下角代表更低误差与更低延迟。'));}
+  const bars=methods.map(([name,row])=>({name,fake:(row.conformance?.fake?.rel_l2||0),real:(row.conformance?.real?.rel_l2||0)}));if(bars.length){precision.append(node('h3','Fake vs Real 核相对误差'),renderGroupedErrorBars(bars),diagnosticCaption('Fake 与 Real 均相对 FP 输出计算相对 L2 误差，单位为百分比。两组柱的接近程度用于检查真实硬件核与模拟量化路径的一致性。'));}
+  const factorialMethod=diagnosticsState.factorialMethod&&methods.some(x=>x[0]===diagnosticsState.factorialMethod)?diagnosticsState.factorialMethod:(methods.find(x=>x[1].factorial)?.[0]||methods[0]?.[0]);const factorial=factorialMethod?methods.find(x=>x[0]===factorialMethod)[1]:{};
+  const factor=factorialPane(factorialMethod||'',factorial,methods.map(x=>x[0]));const drift=driftPane(report,Object.fromEntries(methods));
+  wrap.replaceChildren(precision,factor,drift);showDiagnosticTab(diagnosticsState.tab||'layers');
+}
+
 async function loadDiagnostics(){
   const data=await api('diagnostics');diagnosticsState.reports=data.reports||[];
   setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(x=>x.name));
@@ -518,6 +550,7 @@ async function loadDiagnostics(){
   const plugins=await api('plugins'),sources=(diagnosticsState.caps?.baseline_available?['baselines/libero_quant_v1/baseline.json']:[])
     .concat((plugins.plugins||[]).filter(x=>x.path.endsWith('.jsonl')).map(x=>x.path));
   setDiagnosticOptions('diag-baseline',sources);setDiagnosticOptions('diag-variant',sources);
+  syncBaselineMethods();
   if(!diagnosticsState.defaultCompared&&diagnosticsState.caps?.baseline_available&&sources.length){
     $('diag-model').value=(diagnosticsState.caps.models||[]).includes('openvla')?'openvla':$('diag-model').value;
     $('diag-method').value=(diagnosticsState.caps.quant_methods||[]).includes('awq')?'awq':$('diag-method').value;
@@ -525,15 +558,23 @@ async function loadDiagnostics(){
   }
 }
 function showDiagnosticTab(tab){
-  const layers=tab!=='episodes';$('diagnostic-layers').hidden=!layers;$('view-episodes').hidden=layers;
-  $('diag-tab-layers').classList.toggle('active',layers);$('diag-tab-episodes').classList.toggle('active',!layers);
-  $('diag-tab-layers').setAttribute('aria-selected',String(layers));$('diag-tab-episodes').setAttribute('aria-selected',String(!layers));
+  diagnosticsState.tab=tab;
+  const episode=tab==='episodes';$('diagnostic-layers').hidden=episode;$('view-episodes').hidden=!episode;
+  for(const [name,id] of [['layers','diag-precision-pane'],['factorial','diag-factorial-pane'],['drift','diag-drift-pane']]){const el=$(id);if(el)el.hidden=name!==tab;}
+  for(const [name,id] of [['layers','diag-tab-layers'],['factorial','diag-tab-factorial'],['drift','diag-tab-drift'],['episodes','diag-tab-episodes']]){const el=$(id);el.classList.toggle('active',name===tab);el.setAttribute('aria-selected',String(name===tab));}
+}
+function syncBaselineMethods(){
+  const values=$('diag-baseline').value==='baselines/libero_quant_v1/baseline.json'?(diagnosticsState.caps?.baseline_methods||[]).filter(x=>x!=='fp16'):(diagnosticsState.caps?.quant_methods||[]).filter(x=>x!=='fp16');
+  setDiagnosticOptions('diag-method',values);
 }
 function initDiagnostics(caps){
   syncCapabilities(caps);
   $('diag-report').onchange=()=>{const row=diagnosticsState.reports.find(x=>x.path===$('diag-report').value);if(row)renderDiagnosticReport(row.report);};
+  $('diag-baseline').onchange=syncBaselineMethods;
   $('diag-compare').onclick=runDiagnosticCompare;
   $('diag-tab-layers').onclick=()=>showDiagnosticTab('layers');
+  $('diag-tab-factorial').onclick=()=>showDiagnosticTab('factorial');
+  $('diag-tab-drift').onclick=()=>showDiagnosticTab('drift');
   $('diag-tab-episodes').onclick=()=>showDiagnosticTab('episodes');
   $('diag-upload').onchange=()=>{$('diag-upload-button').disabled=!$('diag-upload').files.length;};
   $('diag-upload-button').onclick=async()=>{const file=$('diag-upload').files[0];if(!file)return;$('diag-upload-button').disabled=true;$('diag-upload-status').textContent='正在上传…';

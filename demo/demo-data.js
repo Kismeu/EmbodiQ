@@ -14,6 +14,7 @@ window.EMBODIQ_DEMO = {
     "quant_methods": ["awq", "fp8", "gptq", "hsa", "rtn", "smoothquant"],
     "benchmarks": ["libero", "liberoplus", "simpler", "calvin"],
     "baseline_available": true,
+    "baseline_methods": ["awq", "rtn", "rtn_mixed"],
     "benchmark": "libero",
     "profiles": [
       "formal"

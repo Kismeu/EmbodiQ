@@ -481,3 +481,26 @@ td .text-button+.text-button{margin-left:12px}
 .diagnostic-pane{display:grid;gap:20px}
 @media(max-width:900px){.capability-bar{grid-template-columns:1fr 1fr}.capability-bar>div:first-child{grid-column:1/-1}}
 @media(max-width:680px){.capability-bar{grid-template-columns:1fr}.capability-bar>div:first-child{grid-column:auto}.diagnostic-tabs{overflow:auto;white-space:nowrap}}
+
+/* Research diagnostics */
+.compare-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:8px 0 20px}
+.compare-kpi{padding:16px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--surface-2);display:grid;gap:4px}
+.compare-kpi strong{font-size:26px;line-height:1.15;font-variant-numeric:tabular-nums}
+.compare-kpi span{font-size:12px;font-weight:600}.compare-kpi small{color:var(--muted);font-size:11px}
+.compare-kpi.bad-kpi strong{color:var(--bad)}.compare-kpi.good-kpi strong{color:var(--accent)}
+.compare-chart{padding:12px 0}.compare-stack{height:54px}
+.compare-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;color:var(--muted);font-size:12px}
+.compare-legend-item{display:inline-flex;align-items:center;gap:5px}.legend-swatch{width:10px;height:10px;border-radius:2px;display:inline-block}.legend-swatch.n11{background:#127a3e}.legend-swatch.n10{background:#c0362f}.legend-swatch.n01{background:#2a78d6}.legend-swatch.n00{background:#8d929b}
+.compare-gate{display:flex;justify-content:flex-end;margin:8px 0}.compare-tasks{margin-top:12px}
+.diagnostic-caption{margin:18px 0 4px;color:var(--muted);font-size:12px;line-height:1.7}
+.diagnostic-report-select{max-width:520px;margin-bottom:16px}
+.diagnostic-pane-tab{display:grid;gap:14px}.diagnostic-pane-tab[hidden]{display:none}
+.pareto-chart,.error-bars{width:100%;height:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius-sm);padding:8px}
+.chart-axis{stroke:var(--axis);stroke-width:1}.chart-axis-label,.chart-label,.chart-value{fill:var(--ink-2);font-size:12px}.chart-axis-label{font-size:11px}.pareto-point{fill:var(--series-quant);stroke:var(--surface);stroke-width:2}.pareto-ref{fill:var(--series-base);stroke:var(--surface);stroke-width:2}
+.error-bars{height:auto}.method-pills{display:flex;gap:8px;flex-wrap:wrap}.pill{min-height:30px;padding:4px 12px;border-radius:999px;color:var(--muted);background:var(--surface-2)}.pill.active{color:var(--accent-ink);border-color:var(--accent);background:var(--accent-soft)}
+.signed-bars{display:grid;gap:9px}.signed-bar{display:grid;grid-template-columns:140px 1fr 80px;gap:10px;align-items:center;font-size:12px}.signed-bar strong{text-align:right;font-variant-numeric:tabular-nums}.signed-track{height:11px;position:relative;background:var(--surface-3);border-radius:6px;overflow:hidden}.signed-zero{position:absolute;left:50%;top:0;bottom:0;border-left:1px solid var(--ink-2);z-index:1}.signed-fill{position:absolute;top:0;height:100%;border-radius:6px;background:var(--accent)}.signed-fill.negative{background:var(--good)}.signed-fill.positive{background:var(--bad)}
+.diagnostic-warn{padding:10px 12px;border:1px solid color-mix(in srgb,var(--warn) 35%,var(--line));background:var(--warn-soft);border-radius:var(--radius-sm);color:var(--warn)}
+.diagnostic-details{border-top:1px solid var(--line);padding-top:12px}.diagnostic-details summary{color:var(--accent-ink);cursor:pointer}
+.drift-bars{display:grid;gap:10px}.drift-bar{display:grid;grid-template-columns:220px 1fr 130px;gap:10px;align-items:center;font-size:12px}.drift-bar strong{text-align:right;font-variant-numeric:tabular-nums}.drift-track{height:12px;background:var(--surface-3);border-radius:6px;overflow:hidden;position:relative}.drift-fill{display:block;height:100%;background:var(--series-quant);border-radius:6px}.drift-limit{position:absolute;top:0;bottom:0;border-left:2px dashed var(--bad)}
+@media(max-width:900px){.compare-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.drift-bar{grid-template-columns:160px 1fr 110px}}
+@media(max-width:680px){.compare-kpis{grid-template-columns:1fr}.signed-bar{grid-template-columns:100px 1fr 70px}.drift-bar{grid-template-columns:1fr}.drift-bar strong{text-align:left}}

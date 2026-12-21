@@ -78,14 +78,14 @@
 </section>
 </section><section id="view-diagnostics" class="view" hidden aria-label="深度诊断">
 <div class="diagnostic-tabs" role="tablist" aria-label="深度诊断子页">
-<button id="diag-tab-layers" class="tab-button active" type="button" role="tab" aria-selected="true">层级与核诊断</button>
-<button id="diag-tab-episodes" class="tab-button" type="button" role="tab" aria-selected="false">闭环回合回看与失败归因</button>
+<button id="diag-tab-layers" class="tab-button active" type="button" role="tab" aria-selected="true">精度与延迟对比</button>
+<button id="diag-tab-factorial" class="tab-button" type="button" role="tab" aria-selected="false">模块敏感度与交互</button>
+<button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">激活漂移分析</button>
+<button id="diag-tab-episodes" class="tab-button" type="button" role="tab" aria-selected="false">闭环回合回看</button>
 </div>
+<div class="diagnostic-report-select"><label for="diag-report">诊断报告<select id="diag-report"></select></label></div>
 <div id="diagnostic-layers" class="diagnostic-pane">
-<section class="panel"><div class="section-head"><h2>层级与核诊断</h2><span class="muted">Diagnostics</span></div>
-<label for="diag-report">诊断报告<select id="diag-report"></select></label>
 <div id="diag-report-view"><p class="empty">暂无诊断报告。</p></div>
-</section>
 </div>
 <section id="view-episodes" class="view" hidden aria-label="回合回看">
 <div class="panel episodes"><div class="section-head"><h2>回合列表 <span id="episode-total" class="total">0</span></h2><button id="load-episodes" type="button">读取回合</button></div>

@@ -10,6 +10,7 @@ def test_capabilities_expose_registered_extensions(http):
     assert status == 200
     assert {'rtn', 'gptq', 'smoothquant', 'fp8'} <= set(caps['quant_methods'])
     assert {'libero', 'liberoplus', 'simpler', 'calvin'} <= set(caps['benchmarks'])
+    assert {'rtn', 'rtn_mixed', 'awq'} <= set(caps['baseline_methods'])
 
 
 def test_diagnostics_lists_complete_json(http, app, tmp_path):
