@@ -123,17 +123,19 @@ def _parser() -> argparse.ArgumentParser:
     report.add_argument('--run', default=None, help='只汇总指定自动评测运行')
 
     compare = sub.add_parser("compare", help="配对比较两份逐回合运行记录")
-    compare.add_argument("baseline")
-    compare.add_argument("variant")
-    compare.add_argument("--baseline-model", "--base-model", dest="baseline_model")
-    compare.add_argument("--baseline-method", "--base-method", dest="baseline_method")
-    compare.add_argument("--baseline-variant", dest="baseline_variant")
-    compare.add_argument("--variant-model", dest="variant_model")
-    compare.add_argument("--variant-method", dest="variant_method")
-    compare.add_argument("--variant-variant", dest="variant_variant")
+    validate = sub.add_parser("validate", help="校验两份运行记录的可比性")
+    for cmd in (compare, validate):
+        cmd.add_argument("baseline")
+        cmd.add_argument("variant")
+        cmd.add_argument("--baseline-model", "--base-model", dest="baseline_model")
+        cmd.add_argument("--baseline-method", "--base-method", dest="baseline_method")
+        cmd.add_argument("--baseline-variant")
+        cmd.add_argument("--variant-model")
+        cmd.add_argument("--variant-method")
+        cmd.add_argument("--variant-variant")
+        cmd.add_argument("--json", action="store_true", dest="json_output")
+        cmd.add_argument("--out")
     compare.add_argument("--max-n10-rate", type=float, default=0.05)
-    compare.add_argument("--json", action="store_true", dest="json_output")
-    compare.add_argument("--out", default=None)
 
     diagnose = sub.add_parser("diagnose", help="统一精度、核、漂移、时延和逐局诊断")
     diagnose.add_argument("--provider", required=True, help="Python module:callable returning run_diagnosis kwargs")
@@ -162,24 +164,23 @@ def main(argv: list[str] | None = None) -> int:
         return int(evaluate_main(raw[1:]))
 
     args = _parser().parse_args(raw)
-    if args.command == "compare":
+    if args.command in ("compare", "validate"):
         from pathlib import Path
         from embodiq.core.compare import compare_sources, render_markdown
-        result = compare_sources(
-            args.baseline, args.variant,
-            baseline_model=args.baseline_model, baseline_method=args.baseline_method,
-            baseline_variant=args.baseline_variant,
-            variant_model=args.variant_model, variant_method=args.variant_method,
-            variant_variant=args.variant_variant, max_n10_rate=args.max_n10_rate,
-        )
+        from embodiq.core.validator import validate_sources
+        kwargs = {k: v for k, v in vars(args).items() if k.startswith(("baseline_", "variant_"))}
+        if args.command == "validate":
+            result = validate_sources(args.baseline, args.variant, **kwargs)
+            text = "\n".join([result["status"], *result["errors"], *result["warnings"]])
+        else:
+            result = compare_sources(args.baseline, args.variant, max_n10_rate=args.max_n10_rate, **kwargs)
+            text = render_markdown(result)
         if args.json_output:
             text = json.dumps(result, ensure_ascii=False, indent=2)
-        else:
-            text = render_markdown(result)
         if args.out:
             Path(args.out).write_text(text + "\n", encoding="utf-8")
         print(text)
-        return 0
+        return int(result.get("status") == "INVALID")
     if args.command == "diagnose":
         from importlib import import_module
         from pathlib import Path

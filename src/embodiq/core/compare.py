@@ -25,11 +25,12 @@ def _outcome(row):
     return None
 
 
-def _key(row, suite=None):
+def _key(row, suite=None, task=None):
     suite = row.get("suite", row.get("task_suite", row.get("suite_name", suite)))
-    task = row.get("task_id", row.get("task", row.get("task_index", 0)))
-    episode = row.get("episode_idx", row.get("episode", row.get("trial", row.get("episode_id", 0))))
-    return str(suite), int(task), int(episode)
+    task = row.get("task_id", row.get("task", row.get("task_index", task)))
+    episode = row.get("episode_idx", row.get("episode", row.get("trial", row.get("episode_id"))))
+    if None not in (suite, task, episode):
+        return str(suite), int(task), int(episode)
 
 
 def _match(meta, model, method, variant):
@@ -43,72 +44,48 @@ def _match(meta, model, method, variant):
             and (variant is None or got_variant == variant))
 
 
-def _put(out, key, value):
-    if value is not None:
-        out[key] = value
+def _records(source, model=None, method=None, variant=None):
+    """Keep the suite artifact and each key together until after validation."""
+    path = Path(source)
+    if path.is_dir():
+        for file in sorted(path.rglob("*_results.json")):
+            yield from _records(file, model, method, variant)
+        return
+    if path.suffix == ".jsonl":
+        data = (json.loads(line) for line in path.read_text().splitlines() if line.strip())
+    else:
+        data = json.loads(path.read_text())
 
-
-def _task_result_file(path, model, method, variant):
-    data = json.loads(path.read_text())
-    if not _match(data, model, method, variant):
-        return {}
-    suite, task = data["task_suite"], int(data["task_id"])
-    out = {}
-    for episode in data["episodes"]:
-        row = episode if isinstance(episode, dict) else {
-            "episode_idx": episode[0], "success": episode[1],
-        }
-        _put(out, (str(suite), task, int(row["episode_idx"])), _outcome(row))
-    return out
-
-
-def _baseline_row(data, model, method, variant):
-    out = {}
-    for row in data["rows"]:
-        if not _match(row, model, method, variant):
-            continue
-        for suite, cell in row["suites"].items():
-            for episode in cell["episodes"]:
-                if isinstance(episode, dict):
-                    _put(out, _key(episode, suite), _outcome(episode))
-                else:
-                    task, index, success = episode[:3]
-                    _put(out, (str(suite), int(task), int(index)), bool(success))
-    return out
-
-
-def _jsonl(path, model, method, variant):
-    out = {}
-    for line in path.read_text().splitlines():
-        if line.strip():
-            row = json.loads(line)
+    if not isinstance(data, dict):
+        for row in data:
             if _match(row, model, method, variant):
-                _put(out, _key(row), _outcome(row))
-    return out
+                yield row, _key(row), _outcome(row)
+    elif "rows" in data:
+        for row in data["rows"]:
+            if not _match(row, model, method, variant):
+                continue
+            for suite, cell in row["suites"].items():
+                meta = {**row, **cell, "suite": suite}
+                for ep in cell["episodes"]:
+                    if isinstance(ep, dict):
+                        yield meta, _key(ep, suite), _outcome(ep)
+                    else:
+                        yield meta, (suite, int(ep[0]), int(ep[1])), bool(ep[2])
+    elif _match(data, model, method, variant):
+        suite = data.get("task_suite", data.get("suite"))
+        quant = data.get("quant", {})
+        if suite and quant.get("method"):
+            data["_report_path"] = path.parent.parent / "quant_reports" / f"{suite}_{quant['method']}.json"
+        for ep in data.get("episodes", []):
+            if not isinstance(ep, dict):
+                ep = {"episode_idx": ep[0], "success": ep[1]}
+            yield data, _key(ep, suite, data.get("task_id")), _outcome(ep)
 
 
 def load_episodes(source, *, model=None, method=None, variant=None) -> dict[Key, bool]:
     """Load episode outcomes from TaskResult, baseline JSON, or JSONL."""
-    path = Path(source)
-    if path.is_dir():
-        out = {}
-        for file in sorted(path.rglob("*_results.json")):
-            out.update(_task_result_file(file, model, method, variant))
-        return out
-    if path.suffix == ".jsonl":
-        return _jsonl(path, model, method, variant)
-    data = json.loads(path.read_text())
-    if "rows" in data:
-        return _baseline_row(data, model, method, variant)
-    if "episodes" in data and "task_suite" in data:
-        return _task_result_file(path, model, method, variant)
-    if isinstance(data, list):
-        out = {}
-        for row in data:
-            if _match(row, model, method, variant):
-                _put(out, _key(row), _outcome(row))
-        return out
-    return {}
+    return {key: ok for _, key, ok in _records(source, model, method, variant)
+            if key is not None and ok is not None}
 
 
 def _counts(pairs):
@@ -161,11 +138,14 @@ def compare_mappings(baseline: Mapping[Key, bool], variant: Mapping[Key, bool],
 def compare_sources(baseline, variant, *, baseline_model=None, baseline_method=None,
                     baseline_variant=None, variant_model=None, variant_method=None,
                     variant_variant=None, max_n10_rate=0.05):
-    left = load_episodes(baseline, model=baseline_model, method=baseline_method,
-                         variant=baseline_variant)
-    right = load_episodes(variant, model=variant_model, method=variant_method,
-                          variant=variant_variant)
+    from embodiq.core.validator import _validated_pair
+    left, right, validation = _validated_pair(
+        baseline, variant, baseline_model, baseline_method, baseline_variant,
+        variant_model, variant_method, variant_variant)
     result = compare_mappings(left, right, max_n10_rate=max_n10_rate)
+    result["validation"] = validation
+    if validation["status"] == "INVALID":
+        result["gate"] = "INVALID"
     result["sources"] = {"baseline": str(baseline), "variant": str(variant)}
     return result
 
@@ -186,6 +166,9 @@ def render_markdown(result):
         f"**gate** {result['gate']}  max_n10_rate={result['max_n10_rate']:.4f} "
         f"limit={result['gate_limit']:.4f}",
     ]
+    if "validation" in result:
+        check = result["validation"]
+        lines += [f"**validation** {check['status']}", *check["errors"], *check["warnings"]]
     return "\n".join(lines)
 
 
