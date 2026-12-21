@@ -17,9 +17,11 @@ class SmoothQuantLinear(nn.Module):
         self.smoothed = nn.Identity()
         w = linear.weight.detach().float()
         x = inputs.detach().reshape(-1, self.in_features).to(w)
-        xmax = x.abs().amax(0).clamp_min(1e-8)
+        xmax = x.abs().amax(0)
         wmax = w.abs().amax(0).clamp_min(1e-8)
-        s = xmax.pow(alpha) / wmax.pow(1 - alpha)
+        # Keep scale=1 for channels silent in calibration to avoid blowing up active OOD channels.
+        raw_s = (xmax.clamp_min(1e-6).pow(alpha) / wmax.pow(1 - alpha)).clamp(1e-2, 1e2)
+        s = torch.where(xmax > 1e-5, raw_s, torch.ones_like(raw_s))
         q, scales = quantize_int8_per_channel(w * s)
         self.register_buffer("smooth_scale", s)
         self.register_buffer("calib_absmax", (xmax / s).amax())

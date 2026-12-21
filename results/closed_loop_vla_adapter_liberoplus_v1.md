@@ -1,32 +1,32 @@
-# VLA-Adapter LIBERO-Plus 六类扰动闭环榜单（216 回合）
+# VLA-Adapter LIBERO-Plus 六类扰动闭环总榜（72 任务主对比 + 36 任务校准消融，共 468 回合）
 
-- 模型：`LIBERO-Long-Pro`，基准：`LIBERO-plus`（`libero_10`，6 类扰动 × 6 任务 = 36 个扰动场景 / 组），协议：`liberoplus.v1`，随机种子：`42`
-- 校准集：`results/vla_adapter_long_calib.pt`（与干净 `LIBERO-Long` 完全同一份干净任务校准激活）
-
-## 总表（逐局配对 vs FP16）
+- 模型：`LIBERO-Long-Pro`，基准：`LIBERO-plus`（`libero_10` 六类扰动），协议：`liberoplus.v1`，随机种子：`42`
+- 注意：各行 `p-value` 均为与 `FP16` 在对应重叠任务集（`n=72` 或 `n=36`）上的 McNemar 精确双侧检验
 
 | 配置 | 成功率 | ΔSR (pp) | n11 / n10 / n01 / n00 | p-value | 平均步数 | 权重显存 (MiB) | Query P50 (ms) | Validator / Gate |
 |---|---:|---:|---|---:|---:|---:|---:|---|
-| FP16 基线 | 63.89% (23/36) | — | — | — | 416.3 | 3036.9 | 99.0 | BASE |
-| RTN + Fine+Interaction (21 层) | 66.67% (24/36) | +2.78 | 22 / 1 / 2 / 11 | 1 | 419.5 | 1316.7 | 131.4 | VALID / FAIL |
-| Uniform RTN W4 | 61.11% (22/36) | -2.78 | 22 / 1 / 0 / 13 | 1 | 430.8 | 1299.9 | 128.7 | VALID / FAIL |
-| RTN + Isolated Top-5% (24 层) | 61.11% (22/36) | -2.78 | 20 / 3 / 2 / 11 | 1 | 437.6 | 1316.9 | 128.2 | VALID / FAIL |
-| FP8 (E4M3FN) | 55.56% (20/36) | -8.33 | 19 / 4 / 1 / 12 | 0.375 | 450.4 | 1807.8 | 238.8 | VALID / FAIL |
-| GPTQ W4G128 | 36.11% (13/36) | -27.78 | 13 / 10 / 0 / 13 | 0.001953 | 546.7 | 1314.9 | 127.3 | VALID / FAIL |
+| FP16 基线 | 58.33% (42/72) | — | — | — | 441.8 | 3036.9 | 99.6 | BASE |
+| RTN + Fine+Interaction (21层) | 59.72% (43/72) | +1.39 | 38 / 4 / 5 / 25 | 1 | 452.8 | 1316.7 | 130.5 | VALID / FAIL |
+| SmoothQuant W8A8 (死通道保护+512行) | 63.89% (23/36) | +0.00 | 21 / 2 / 2 / 11 | 1 | 411.0 | 1816.8 | 239.2 | INVALID / INVALID |
+| Uniform RTN W4 | 54.17% (39/72) | -4.17 | 37 / 5 / 2 / 28 | 0.4531 | 465.3 | 1299.9 | 127.8 | VALID / FAIL |
+| RTN + Isolated Top-5% (24层) | 55.56% (40/72) | -2.78 | 36 / 6 / 4 / 26 | 0.7539 | 470.3 | 1316.9 | 127.9 | VALID / FAIL |
+| GPTQ W4G128 (512行) | 58.33% (21/36) | -5.56 | 19 / 4 / 2 / 11 | 0.6875 | 453.6 | 1305.8 | 128.3 | INVALID / INVALID |
+| FP8 (E4M3FN) | 55.56% (20/36) | -8.33 | 19 / 4 / 1 / 12 | 0.375 | 450.4 | 1807.8 | 238.8 | INVALID / INVALID |
+| AWQ W4G128 (512行验证) | 47.22% (17/36) | -16.67 | 17 / 6 / 0 / 13 | 0.03125 | 488.5 | 1285.2 | 136.8 | INVALID / INVALID |
+| GPTQ W4G128 (64行) | 36.11% (13/36) | -27.78 | 13 / 10 / 0 / 13 | 0.001953 | 546.7 | 1314.9 | 127.3 | INVALID / INVALID |
 
-## 按扰动类别拆解
+## 按扰动类别拆解（主对比 72 任务 / 校准消融 36 任务）
 
-| 扰动类别 | FP16 | RTN+Fine | Uniform RTN | RTN+Isolated | FP8 | GPTQ |
-|---|---:|---:|---:|---:|---:|---:|
-| Background Textures | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 | 6/6 |
-| Camera Viewpoints | 2/6 | 2/6 | 2/6 | 1/6 | 1/6 | 1/6 |
-| Language Instructions | 5/6 | 5/6 | 5/6 | 5/6 | 4/6 | 3/6 |
-| Light Conditions | 4/6 | 4/6 | 4/6 | 4/6 | 4/6 | 1/6 |
-| Objects Layout | 4/6 | 5/6 | 3/6 | 4/6 | 3/6 | 1/6 |
-| Robot Initial States | 2/6 | 2/6 | 2/6 | 2/6 | 2/6 | 1/6 |
+| 扰动类别 | FP16 基线 | RTN + Fine+Interaction (21层) | SmoothQuant W8A8 (死通道保护+512行) | Uniform RTN W4 | RTN + Isolated Top-5% (24层) | GPTQ W4G128 (512行) | FP8 (E4M3FN) | AWQ W4G128 (512行验证) | GPTQ W4G128 (64行) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Background Textures | 11/12 | 9/12 | 6/6 | 9/12 | 10/12 | 5/6 | 6/6 | 4/6 | 6/6 |
+| Camera Viewpoints | 3/12 | 2/12 | 2/6 | 2/12 | 1/12 | 2/6 | 1/6 | 1/6 | 1/6 |
+| Language Instructions | 10/12 | 11/12 | 4/6 | 9/12 | 11/12 | 4/6 | 4/6 | 5/6 | 3/6 |
+| Light Conditions | 6/12 | 6/12 | 4/6 | 7/12 | 6/12 | 4/6 | 4/6 | 3/6 | 1/6 |
+| Objects Layout | 8/12 | 10/12 | 5/6 | 8/12 | 9/12 | 4/6 | 3/6 | 2/6 | 1/6 |
+| Robot Initial States | 4/12 | 5/12 | 2/6 | 4/12 | 3/12 | 2/6 | 2/6 | 2/6 | 1/6 |
 
-## 配对 vs Uniform RTN W4
+## 直接配对检验（n=72）
 
-- `GPTQ` vs `Uniform RTN`: ΔSR=-25.00 pp, n10=10, n01=1, p=0.01172
-- `FP8` vs `Uniform RTN`: ΔSR=-5.56 pp, n10=4, n01=2, p=0.6875
-- `RTN+Fine` vs `Uniform RTN`: ΔSR=+5.56 pp, n10=1, n01=3, p=0.625
+- `RTN + Fine+Interaction` vs `Uniform RTN`: ΔSR=+5.56 pp, n11=37, n10=2, n01=6, n00=27, p=0.2891
+- `RTN + Fine+Interaction` vs `Isolated Top-5%`: ΔSR=+4.17 pp, n11=39, n10=1, n01=4, n00=28, p=0.375

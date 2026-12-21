@@ -1,0 +1,58 @@
+{
+  "schema": "kernel_bench_v1",
+  "status": "measured",
+  "device": "NVIDIA A800-SXM4-80GB",
+  "torch_version": "2.2.0+cu121",
+  "triton_version": "2.2.0",
+  "checkpoint": "/workspace/emb_env/checkpoints/LIBERO-Long-Pro",
+  "batch_size": 1,
+  "warmup": 10,
+  "iters": 40,
+  "results": {
+    "fp16": {
+      "p50_ms": 83.97450298070908,
+      "p95_ms": 87.56209462881088,
+      "mean_ms": 84.76089434698224,
+      "min_ms": 82.73914456367493,
+      "weights_mib": 2998.1536235809326,
+      "peak_alloc_mib": 3629.2900390625,
+      "iters": 40
+    },
+    "rtn_tinygemm": {
+      "p50_ms": 115.27302861213684,
+      "p95_ms": 116.71677436679602,
+      "mean_ms": 115.50013395026326,
+      "min_ms": 113.93838003277779,
+      "weights_mib": 1257.5396099090576,
+      "peak_alloc_mib": 3300.35009765625,
+      "iters": 40
+    },
+    "rtn_triton": {
+      "p50_ms": 116.31834506988525,
+      "p95_ms": 121.92763593047856,
+      "mean_ms": 117.0763541944325,
+      "min_ms": 113.70924487709999,
+      "weights_mib": 1257.5396099090576,
+      "peak_alloc_mib": 3748.89453125,
+      "iters": 40
+    },
+    "smoothquant_int8": {
+      "p50_ms": 220.3819677233696,
+      "p95_ms": 223.44097886234522,
+      "mean_ms": 221.1439521983266,
+      "min_ms": 217.39038452506065,
+      "weights_mib": 1777.7517642974854,
+      "peak_alloc_mib": 2418.333984375,
+      "iters": 40
+    },
+    "fp8_e4m3fn": {
+      "p50_ms": 211.10554970800877,
+      "p95_ms": 213.39376755058765,
+      "mean_ms": 211.4001203328371,
+      "min_ms": 209.44755151867867,
+      "weights_mib": 1774.5755558013916,
+      "peak_alloc_mib": 3152.98046875,
+      "iters": 40
+    }
+  }
+}
