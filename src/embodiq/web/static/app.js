@@ -601,13 +601,55 @@ function closedLoopPane(report){
   return panel;
 }
 
+const REPORT_LABELS={
+  'closed_loop_vla_adapter_liberoplus_v1.json':'VLA-Adapter · LIBERO-Plus 六类扰动闭环（72 任务主对比 + 校准消融）',
+  'closed_loop_vla_adapter_long_v1.json':'VLA-Adapter · LIBERO-Long 多方法闭环总榜（11 组 · 440 回合）',
+  'vla_adapter_long_selector_v1.json':'VLA-Adapter · LIBERO-Long 345 层选层与 Rollout 量程溢出',
+  'kernel_bench_vla_adapter_v1.json':'VLA-Adapter · 真实硬件内核延迟与显存基准（A800 batch=1）',
+  'closed_loop_vla_adapter_spatial_v1.json':'VLA-Adapter · LIBERO-Spatial 2×2 数值×时延解耦（80 回合）',
+  'closed_loop_openvla7b_long_v1.json':'OpenVLA-7B · LIBERO-Long 跨架构闭环对照（30 回合）',
+  'pi05_fine_grained_selector_v1.json':'π0.5 · 216 层细粒度选层与留出泛化验证',
+  'pi05_cross_module_v1.json':'π0.5 · 跨模块量化与 2^k 交互诊断（bread_global）',
+  'pi05_eggplant_cross_module_v1.json':'π0.5 · 跨模块量化与 2^k 交互诊断（eggplant_in_bowl）',
+  'pi05_vision_block0_v1.json':'π0.5 · Vision Block0 量化与漂移诊断',
+};
+const REPORT_ORDER=Object.keys(REPORT_LABELS);
+function reportTitle(item){return REPORT_LABELS[item.name]||item.name.replace(/\.json$/,'');}
 function renderDiagnosticReport(report){
-  const wrap=$('diag-report-view'),methods=Object.entries(report.methods||{}).filter(([,r])=>r&&r.conformance),timing=report.timing||{};methods.sort((a,b)=>(a[1].conformance?.real?.rel_l2||0)-(b[1].conformance?.real?.rel_l2||0));const precision=node('section',undefined,'diagnostic-pane-tab');precision.id='diag-precision-pane';if(report.cells&&report.latency_matrix)precision.append(closedLoopPane(report));if(report.schema==='closed_loop_mixed_compare_v1'&&report.groups)precision.append(closedLoopComparePane(report));if(report.schema==='kernel_bench_v1'&&report.results)precision.append(kernelBenchPane(report));if(methods.length){const table=document.createElement('table');table.className='diagnostic-table';table.innerHTML='<thead><tr><th>方法</th><th>MAE</th><th>相对 L2</th><th>余弦</th><th>压缩比</th><th>P50 延迟（ms）</th></tr></thead>';const body=document.createElement('tbody');methods.forEach(([name,row])=>{const real=row.conformance?.real||{},tr=document.createElement('tr');[name,Number(real.mae||0).toFixed(6),fmtPct(real.rel_l2,3),Number(real.cos_sim||0).toFixed(6),row.bytes&&report.fp_bytes?(report.fp_bytes/row.bytes).toFixed(2)+'×':'—',timing[name]?.p50==null?'—':Number(timing[name].p50).toFixed(3)].forEach(v=>tr.append(node('td',v)));body.append(tr);});table.append(body);precision.append(table);}const points=[];if(timing.fp16)points.push({name:'FP16',x:timing.fp16.p50,y:0,compression:1});methods.forEach(([name,row])=>{if(timing[name]?.p50!=null)points.push({name,x:timing[name].p50,y:(row.conformance?.real?.rel_l2||0)*100,compression:row.bytes&&report.fp_bytes?report.fp_bytes/row.bytes:1});});if(points.length>1)precision.append(renderScatter(points),diagnosticCaption('横轴为 batch=1 实测 P50 延迟，纵轴为相对 L2 误差百分比，标注压缩比。左下角代表更低误差与更低延迟。'));const bars=methods.map(([name,row])=>({name,fake:row.conformance?.fake?.rel_l2||0,real:row.conformance?.real?.rel_l2||0}));if(bars.length)precision.append(renderGroupedErrorBars(bars),diagnosticCaption('Fake 与 Real 均相对 FP 输出计算相对 L2 误差，单位为百分比。'));const factor=report.diagnostics?.ranks?fineFactorialPane(report):(methods.length?moduleFactorialPane(methods[0][0],methods[0][1],methods.map(x=>x[0])):node('section'));wrap.replaceChildren(precision,factor,driftPane(report,report.methods||{}));showDiagnosticTab(diagnosticsState.tab||'layers');
+  const wrap=$('diag-report-view'),methods=Object.entries(report.methods||{}).filter(([,r])=>r&&r.conformance),timing=report.timing||{};methods.sort((a,b)=>(a[1].conformance?.real?.rel_l2||0)-(b[1].conformance?.real?.rel_l2||0));
+  const precision=node('section',undefined,'diagnostic-pane-tab');precision.id='diag-precision-pane';
+  if(report.cells&&report.latency_matrix)precision.append(closedLoopPane(report));
+  if(report.schema==='closed_loop_mixed_compare_v1'&&report.groups)precision.append(closedLoopComparePane(report));
+  if(report.schema==='kernel_bench_v1'&&report.results)precision.append(kernelBenchPane(report));
+  if(methods.length){const table=document.createElement('table');table.className='diagnostic-table';table.innerHTML='<thead><tr><th>方法</th><th>MAE</th><th>相对 L2</th><th>余弦</th><th>压缩比</th><th>P50 延迟（ms）</th></tr></thead>';const body=document.createElement('tbody');methods.forEach(([name,row])=>{const real=row.conformance?.real||{},tr=document.createElement('tr');[name,Number(real.mae||0).toFixed(6),fmtPct(real.rel_l2,3),Number(real.cos_sim||0).toFixed(6),row.bytes&&report.fp_bytes?(report.fp_bytes/row.bytes).toFixed(2)+'×':'—',timing[name]?.p50==null?'—':Number(timing[name].p50).toFixed(3)].forEach(v=>tr.append(node('td',v)));body.append(tr);});table.append(body);precision.append(table);}
+  const points=[];if(timing.fp16)points.push({name:'FP16',x:timing.fp16.p50,y:0,compression:1});methods.forEach(([name,row])=>{if(timing[name]?.p50!=null)points.push({name,x:timing[name].p50,y:(row.conformance?.real?.rel_l2||0)*100,compression:row.bytes&&report.fp_bytes?report.fp_bytes/row.bytes:1});});if(points.length>1)precision.append(renderScatter(points),diagnosticCaption('横轴为 batch=1 实测 P50 延迟，纵轴为相对 L2 误差百分比，标注压缩比。左下角代表更低误差与更低延迟。'));
+  const bars=methods.map(([name,row])=>({name,fake:row.conformance?.fake?.rel_l2||0,real:row.conformance?.real?.rel_l2||0}));if(bars.length)precision.append(renderGroupedErrorBars(bars),diagnosticCaption('Fake 与 Real 均相对 FP 输出计算相对 L2 误差，单位为百分比。'));
+  const hasPrecision=precision.childElementCount>0;
+  if(!hasPrecision)precision.append(node('p','当前实验为逐层选层 / 漂移专项诊断，请查看已点亮的子页标签。','empty'));
+  let factor;
+  if(report.diagnostics?.ranks){factor=fineFactorialPane(report);}
+  else if(methods.length&&methods.some(([,r])=>r.factorial)){factor=moduleFactorialPane(methods[0][0],methods[0][1],methods.map(x=>x[0]));}
+  else{factor=node('section',undefined,'diagnostic-pane-tab');factor.id='diag-factorial-pane';factor.append(node('p','当前闭环对比实验不包含逐层交互矩阵，请切换至“345 层选层”或“π0.5 选层”实验查看。','empty'));}
+  const hasFactorial=Boolean(report.diagnostics?.ranks||(methods.length&&methods.some(([,r])=>r.factorial)));
+  const drift=driftPane(report,report.methods||{});
+  const hasDrift=!drift.querySelector('.empty');
+  wrap.replaceChildren(precision,factor,drift);
+  const avail={layers:hasPrecision,factorial:hasFactorial,drift:hasDrift};
+  const names={layers:'精度与延迟对比',factorial:'模块敏感度与交互',drift:'校准量程溢出检测'};
+  for(const [k,id] of [['layers','diag-tab-layers'],['factorial','diag-tab-factorial'],['drift','diag-tab-drift']]){
+    const btn=$(id);btn.disabled=!avail[k];btn.title=avail[k]?'':'当前实验不包含该项诊断';
+  }
+  const meta=$('diag-report-meta');
+  if(meta){const included=Object.keys(avail).filter(k=>avail[k]).map(k=>names[k]).join(' · ');meta.textContent='当前实验可用视图：'+(included||'无');}
+  let target=diagnosticsState.tab||'layers';
+  if(target!=='episodes'&&!avail[target])target=Object.keys(avail).find(k=>avail[k])||'layers';
+  showDiagnosticTab(target);
 }
 async function loadDiagnostics(){
-  const data=await api('diagnostics');diagnosticsState.reports=data.reports||[];
-  setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(x=>x.name));
-  const preferred=diagnosticsState.reports.find(x=>x.name==='pi05_cross_module_v1.json')||diagnosticsState.reports[0];
+  const data=await api('diagnostics');
+  diagnosticsState.reports=(data.reports||[]).slice().sort((a,b)=>{const ia=REPORT_ORDER.indexOf(a.name),ib=REPORT_ORDER.indexOf(b.name);return (ia<0?999:ia)-(ib<0?999:ib);});
+  setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(reportTitle));
+  const preferred=diagnosticsState.reports.find(x=>x.name==='closed_loop_vla_adapter_liberoplus_v1.json')||diagnosticsState.reports[0];
   if(preferred){$('diag-report').value=preferred.path;renderDiagnosticReport(preferred.report);}
   const plugins=await api('plugins'),sources=(diagnosticsState.caps?.baseline_available?['baselines/libero_quant_v1/baseline.json']:[])
     .concat((plugins.plugins||[]).filter(x=>x.path.endsWith('.jsonl')).map(x=>x.path));
@@ -642,6 +684,7 @@ function initDiagnostics(caps){
   $('diag-upload-button').onclick=async()=>{const file=$('diag-upload').files[0];if(!file)return;$('diag-upload-button').disabled=true;$('diag-upload-status').textContent='正在上传…';
     try{const content=await file.text(),data=await api('plugins',{name:file.name,content});$('diag-upload-status').textContent='已保存 '+data.path;syncCapabilities(await api('capabilities'));await loadDiagnostics();}
     catch(e){$('diag-upload-status').textContent='';notice(e.message);}finally{$('diag-upload-button').disabled=false;}};
+  if($('results-to-diag'))$('results-to-diag').onclick=()=>{location.hash='#diagnostics';};
   showDiagnosticTab(location.hash==='#episodes'?'episodes':'layers');
   loadDiagnostics().catch(e=>notice(e.message));
 }

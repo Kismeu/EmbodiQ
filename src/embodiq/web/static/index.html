@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="/style.css"><script defer src="./echarts.min.js"></script><script defer src="/app.js"></script></head>
-<body>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="./style.css"><script defer src="./echarts.min.js"></script><script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script><script defer src="./guide.js"></script><link rel="stylesheet" href="./guide.css"></head>
+<body><div class="demo-banner">只读演示 · 按三个步骤浏览已完成的评测，不会启动模型。<a href="../README.md">安装与使用</a></div>
 <a class="skip" href="#main">跳转到主要内容</a>
 <aside class="sidebar">
 <a class="brand" href="#results">EmbodiQ<span>具身模型量化评测</span></a>
@@ -83,7 +83,7 @@
 <button id="diag-tab-drift" class="tab-button" type="button" role="tab" aria-selected="false">校准量程溢出检测</button>
 <button id="diag-tab-episodes" class="tab-button" type="button" role="tab" aria-selected="false">闭环回合回看</button>
 </div>
-<div class="diagnostic-report-select"><label for="diag-report">诊断报告<select id="diag-report"></select></label></div>
+<div class="diagnostic-report-select"><label for="diag-report">选择诊断实验<select id="diag-report"></select></label><p id="diag-report-meta" class="diagnostic-meta"></p></div>
 <div id="diagnostic-layers" class="diagnostic-pane">
 <div id="diag-report-view"><p class="empty">暂无诊断报告。</p></div>
 </div>
