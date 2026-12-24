@@ -613,6 +613,50 @@ function taskTable(tasks) {
     [esc(t.suite), esc(t.task_id), esc(t.episode_id ?? t.episode_idx), ...pairCounts(t)]));
 }
 
+const noRecording = '该历史报告未开启视频录制；在「新建评测」中将录制模式设为“仅失败回合”，即可在此直接回看量化失败视频与原版 FP16 接管视频。';
+async function episodeVideos(path, row) {
+  const url = path + '/' + [row.model, row.method, row.suite, row.task_id, row.episode_idx].map(encodeURIComponent).join('/');
+  const episode = await api(url);
+  const video = (title, file) => `<figure><figcaption>${esc(title)}</figcaption>
+    <video controls playsinline preload="metadata" src="/api/${url}/${file}"></video></figure>`;
+  const main = episode.has_video ? video(prettyMethod(row.method) + ' · 量化回合', 'video') : '';
+  const branch = episode.rescue?.has_branch_video ? video('FP16 接管', 'takeover-video') : '';
+  return main || branch ? `<div class="videos">${main}${branch}</div>` : '';
+}
+
+async function taskReplay(host, entry, task) {
+  const runId = task.run_id || entry.run_id || report.run_id || report.raw.run_id ||
+    runs.find(r => r.run_id === report.report_id)?.run_id;
+  if (readOnly || !runId || task.recorded === false) {
+    host.textContent = noRecording;
+    return;
+  }
+  host.textContent = '正在查找本任务的失败回放…';
+  const path = 'runs/' + encodeURIComponent(runId) + '/episodes';
+  const fields = {model: task.model || entry.model_family || entry.model,
+    method: task.method || entry.method_id, suite: task.suite || entry.task_set};
+  try {
+    const index = task.episode_idx ?? task.episode_id;
+    let episode = index != null && Number.isInteger(Number(index)) ?
+      {...fields, task_id: task.task_id, episode_idx: index} : null;
+    if (!episode) {
+      const params = new URLSearchParams({...fields, status: 'failed', recorded: '1', limit: 100});
+      let offset = 0;
+      do {
+        params.set('offset', offset);
+        const data = await api(path + '?' + params);
+        if (!host.isConnected) return;
+        episode = data.episodes.find(e => e.task_id === task.task_id && (index == null || e.episode_id === index));
+        offset += data.episodes.length;
+        if (episode || !data.episodes.length || offset >= data.n) break;
+      } while (!episode);
+    }
+    host.innerHTML = episode ? await episodeVideos(path, episode) || noRecording : noRecording;
+  } catch (error) {
+    host.textContent = '回放读取失败。' + error.message;
+  }
+}
+
 function closedLoop(entries, raw) {
   const rows = entries.map(r => [esc(methodLabel(r)), success(r), invalid(r) ? '—' : delta(r.paired),
     invalid(r) ? '—' : regression(r.paired?.gate), risk(r), num(latency(r)), num(memory(r))]);
@@ -645,9 +689,15 @@ function closedLoop(entries, raw) {
     const id = task.task_id ?? task;
     const details = raw.paired_comparisons?.[row.method_id]?.by_task || [];
     const records = details.filter(t => t.task_id === id && t.n10 > 0);
+    const info = {...records[0], ...(typeof task === 'object' ? task : {}), task_id: id};
+    const description = info.task_description || info.description || raw.task_descriptions?.[id];
     const target = byId('task-detail');
-    target.innerHTML = `<h3>${esc(methodLabel(row))} · 任务 ${esc(id)}</h3>` +
-      (records.length ? taskTable(records) : task.episode_id != null ? facts({'回合 ID': task.episode_id}) : empty('报告未提供逐局明细。'));
+    for (const b of all('#tasks button')) b.setAttribute('aria-pressed', b === button);
+    target.innerHTML = `<h3>${esc(methodLabel(row))} · 任务 ID ${esc(id)}</h3>
+      ${description ? `<p>${esc(description)}</p>` : ''}
+      <p>原版 FP16 成功、量化后失败（n10）　<strong>${esc(info.n10 ?? info.failure_count)} 局</strong></p>
+      ${records.length ? taskTable(records) : ''}<div class="replay-note"></div>`;
+    taskReplay(target.querySelector('.replay-note'), row, info);
     target.scrollIntoView({block: 'nearest'});
   };
 }
@@ -698,26 +748,21 @@ async function loadReplays(record, version) {
         · 任务 ${esc(row.task_id)} · 回合 ${esc(row.episode_idx)} · ${row.status === 'success' ? '成功' : '失败'}</button>`).join('')}</div>
       <div class="actions">${offset ? '<button data-page="prev">上一页</button>' : ''}
       ${next < data.n ? '<button data-page="next">下一页</button>' : ''}</div>
-      <div class="videos" aria-live="polite"></div>`;
+      <div class="player" aria-live="polite"></div>`;
     if (!section.isConnected) bodyPanel.prepend(section);
     section.onclick = async event => {
       const button = event.target.closest('button');
       if (!button) return;
-      const videos = section.querySelector('.videos');
+      const videos = section.querySelector('.player');
       try {
         if (button.dataset.page) return await page(button.dataset.page === 'next' ? next : Math.max(0, offset - 10));
         const row = data.episodes[button.dataset.index];
-        const url = path + '/' + [row.model, row.method, row.suite, row.task_id, row.episode_idx].map(encodeURIComponent).join('/');
         const token = ++request;
         for (const b of section.querySelectorAll('[data-index]')) b.setAttribute('aria-pressed', b === button);
         videos.textContent = '正在读取回放…';
-        const episode = await api(url);
+        const media = await episodeVideos(path, row);
         if (version !== tabRevision || token !== request) return;
-        const video = (title, file) => `<figure><figcaption>${esc(title)}</figcaption>
-          <video controls playsinline preload="metadata" src="/api/${url}/${file}"></video></figure>`;
-        const main = episode.has_video ? video(prettyMethod(row.method) + ' · 原始回合', 'video') : '';
-        const branch = episode.rescue?.has_branch_video ? video('FP16 接管', 'takeover-video') : '';
-        videos.innerHTML = main + branch || empty('该回合未保留视频。');
+        videos.innerHTML = media || empty('该回合未保留视频。');
       } catch (error) {
         videos.textContent = error.message;
       }
