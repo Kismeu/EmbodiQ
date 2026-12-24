@@ -83,7 +83,8 @@ const slate = palette.getPropertyValue('--slate').trim();
 const rose = palette.getPropertyValue('--rose').trim();
 const barColor = r => r.is_baseline ? slate : r.paired?.gate?.status === 'fail' ? rose : indigo;
 const shortName = r => [r.model, r.benchmark, r.method_label].join(' · ');
-const compactRate = r => percent(r.sr).replace(/\.?0+%$/, '%');
+const compactPercent = value => percent(value).replace(/\.?0+%$/, '%');
+const compactRate = r => compactPercent(r.sr);
 const ciText = r => r.ci95 ? r.ci95.map(percent).join('–') : '未提供';
 const rateText = r => `${compactRate(r)} (n=${r.n})   95% CI ${ciText(r)}`;
 
@@ -93,7 +94,7 @@ function summaryValue(rows, get, format, order = 1) {
   if (!first) return '<strong>—</strong><small>暂无数据</small>';
   const tied = rows.filter(r => get(r) === get(first));
   const title = tied.map(r => shortName(r) + ' · ' + rateText(r)).join('\n');
-  const note = tied.length > 1 ? `<span class="tie">等 ${tied.length} 条</span>` : '';
+  const note = tied.length > 1 ? `<span class="tie">并列 ${tied.length} 条</span>` : '';
   return `<div title="${esc(title)}">${format(first)}<small>${note}${esc(first.method_label)}</small></div>`;
 }
 
@@ -102,7 +103,8 @@ function renderSummary(rows) {
   const benchmarks = unique(rows.map(r => r.benchmark)).length;
   $('summary-count').innerHTML = `<strong>${rows.length}</strong> 条<small>${models} 模型 / ${benchmarks} 数据集</small>`;
   $('summary-success').innerHTML = summaryValue(rows, r => r.sr,
-    r => `<strong>${compactRate(r)}</strong> (n=${esc(r.n)})`, -1);
+    r => `<strong>${compactRate(r)}</strong> (n=${esc(r.n)})
+      <span class="summary-ci">95% CI ${r.ci95 ? r.ci95.map(compactPercent).join('–') : '未提供'}</span>`, -1);
   $('summary-latency').innerHTML = summaryValue(rows, latency,
     r => `<strong>${num(latency(r))}</strong> ms · ${r.kernel?.p95_ms != null ? '核 P95' : '查询 P50'}`);
   $('summary-memory').innerHTML = summaryValue(rows, memory, r => `<strong>${num(memory(r))}</strong> MiB`);
@@ -242,7 +244,10 @@ const reference = (value, color = ink) => Number.isFinite(value) ? {
 } : undefined;
 const key = (color, label, line = false) =>
   `<span><i style="--key:${color}" class="${line ? 'reference' : ''}"></i>${esc(label)}</span>`;
-const rounded = {borderRadius: [0, 5, 5, 0]};
+const rounded = {borderRadius: [2, 5, 5, 2]};
+const barFill = color => new echarts.graphic.LinearGradient(0, 0, 1, 0, [
+  {offset: 0, color: echarts.color.lift(color, 0.17)}, {offset: 1, color}
+]);
 
 // The API supplies both ends of each whisker. Draw them in the bar's own coordinate system.
 function intervalMarks(rows, baselines, grouped) {
@@ -260,10 +265,14 @@ function intervalMarks(rows, baselines, grouped) {
       }
       if (r.ci95) {
         const [lo, hi] = r.ci95.map(v => api.coord([v, i])[0]);
-        const points = [[lo, y-4], [lo, y+4], [lo, y], [hi, y], [hi, y-4], [hi, y+4]];
-        children.push({type: 'polyline', shape: {points}, style: {stroke: '#ffffffac', lineWidth: 3}},
-          {type: 'polyline', shape: {points}, style: {stroke: ink, lineWidth: 1.2}},
-          {type: 'circle', shape: {cx: x, cy: y, r: 3}, style: {fill: 'white', stroke: ink, lineWidth: 1.3}});
+        const segs = [
+          {x1: lo, y1: y, x2: hi, y2: y},
+          {x1: lo, y1: y - 4, x2: lo, y2: y + 4},
+          {x1: hi, y1: y - 4, x2: hi, y2: y + 4},
+        ];
+        for (const shape of segs) children.push({type: 'line', shape, style: {stroke: 'rgba(255,255,255,.78)', lineWidth: 3}});
+        for (const shape of segs) children.push({type: 'line', shape, style: {stroke: ink, lineWidth: 1.25}});
+        children.push({type: 'circle', shape: {cx: x, cy: y, r: 3}, style: {fill: 'white', stroke: ink, lineWidth: 1.3}});
       }
       return {type: 'group', children};
     }
@@ -280,9 +289,9 @@ function successChart() {
     style: {text, font: '12px system-ui', fill: muted}});
   const legend = [key(indigo, '量化方法')];
   if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(rose, '超限'));
-  if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线' + (base ? ' ' + compactRate(base) : ''), true));
+  if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线', true));
   return {
-    caption: '横条越长，成功率越高，细线标出 95% 置信区间。',
+    caption: '横条越长，成功率越高，细线表示 95% 置信区间。',
     legend: legend.join(''),
     height: rows.length && Math.max(196, rows.length * 27 + 36),
     option: {
@@ -300,7 +309,7 @@ function successChart() {
         }},
       series: [{
         type: 'bar', barMaxWidth: 14, showBackground: true, backgroundStyle: {...rounded, color: '#f2f5fa'},
-        data: rows.map(r => ({value: r.sr, itemStyle: {color: barColor(r)}})), itemStyle: rounded,
+        data: rows.map(r => ({value: r.sr, itemStyle: {color: barFill(barColor(r))}})), itemStyle: rounded,
         label: {
           show: true, position: 'right', formatter: ({dataIndex: i}) => {
             const r = rows[i];
@@ -312,7 +321,7 @@ function successChart() {
             ci: {width: 112, align: 'right', color: muted, fontSize: 12}
           }
         },
-        labelLayout: () => ({x: $('chart').clientWidth - 238, align: 'left'}),
+        labelLayout: () => ({x: $('chart').clientWidth - 238, align: 'left', verticalAlign: 'middle'}),
         markLine: reference(base?.sr)
       }, intervalMarks(rows, baselines, grouped)]
     }
@@ -331,7 +340,7 @@ function scatterChart() {
       symbolSize: memory(r) == null ? 11 : Math.min(42, Math.sqrt(memory(r)) / 3),
       itemStyle: {color: memory(r) == null ? 'white' : color, borderColor: color, borderWidth: 1.5,
         opacity: fits ? 0.8 : 0.14},
-      label: {show: fits}
+      label: {show: fits, position: r.is_baseline ? 'left' : 'right'}
     };
   });
   const limit = max_latency_ms.valueAsNumber;
@@ -349,8 +358,8 @@ function scatterChart() {
       tooltip: {formatter: ({value: [x, y]}) => rows.filter(r => latency(r) === x && r.sr === y)
         .map(r => `${shortName(r)}\n${rateText(r)}\n${r.kernel?.p95_ms != null ? '核 P95' : '查询 P50'} ${num(x)} ms · 峰值 ${num(memory(r))} MiB`).join('\n\n')},
       series: [{
-        type: 'scatter', data: points, emphasis: {scale: 1.2, label: {show: true}},
-        label: {position: 'right', distance: 6, color: ink, formatter: '{b}', fontSize: 11},
+        type: 'scatter', data: points, emphasis: {scale: 1.2},
+        label: {distance: 6, color: ink, formatter: '{b}', fontSize: 11, width: 116, overflow: 'truncate'},
         labelLayout: {hideOverlap: true}, markLine: reference(limit, indigo),
         markArea: Number.isFinite(limit) ? {silent: true, itemStyle: {color: '#5563dc09'},
           data: [[{xAxis: 0}, {xAxis: limit}]]} : undefined
@@ -375,7 +384,8 @@ function kernelChart() {
     option: {
       grid: [{...grid, right: '46%'}, {...grid, left: '61%', right: 58}],
       xAxis: [axis, {...axis, gridIndex: 1}],
-      yAxis: [0, 1].map(index => ({...categoryAxis, gridIndex: index, show: !index, data: rows.map(label)})),
+      yAxis: [0, 1].map(index => ({...categoryAxis, gridIndex: index, show: !index,
+        axisLabel: {...categoryAxis.axisLabel, show: !index}, data: rows.map(label)})),
       tooltip: {formatter: ({dataIndex: i}) => {
         const k = rows[i];
         return [label(k), k.device, ...metrics.map(([name, field]) => name + '  ' + num(k[field])),
@@ -385,7 +395,8 @@ function kernelChart() {
         name, type: 'bar', xAxisIndex: i === 2 ? 1 : 0, yAxisIndex: i === 2 ? 1 : 0,
         data: rows.map(k => k[field]), barMaxWidth: 14, itemStyle: {...rounded, color},
         label: {show: true, position: 'right', color: ink, formatter: p => num(p.value)},
-        labelLayout: () => ({x: $('chart').clientWidth * (i === 2 ? 1 : .54) + (i === 2 ? -51 : 7), align: 'left'}),
+        labelLayout: () => ({x: i === 2 ? $('chart').clientWidth - 51 : $('chart').clientWidth * .54 + 7,
+          align: 'left', verticalAlign: 'middle'}),
         markLine: i !== 1 ? reference(base?.[field]) : undefined
       }))
     }
