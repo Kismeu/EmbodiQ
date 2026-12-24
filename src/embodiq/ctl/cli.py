@@ -80,6 +80,13 @@ def _parser() -> argparse.ArgumentParser:
     rescue.add_argument('--allow-shared-gpu', action='store_true', help='显卡上有其他进程时仍然运行')
     rescue.add_argument('--dry-run', action='store_true')
 
+    bk = sub.add_parser("bench-kernel", help="实测本机 CUDA 设备 batch=1 量化核延迟与峰值显存")
+    bk.add_argument("--checkpoint", default="/workspace/emb_env/checkpoints/LIBERO-Long-Pro")
+    bk.add_argument("--model", default="vla_adapter")
+    bk.add_argument("--warmup", type=int, default=10)
+    bk.add_argument("--iters", type=int, default=40)
+    bk.add_argument("--out", default=None)
+
     doctor = sub.add_parser("doctor", help="运行模型环境预检")
     doctor.add_argument("--family", required=True,
                         choices=("openvla", "adapter", "fastwam"))
@@ -369,6 +376,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"planned jobs: {len(jobs)}", file=sys.stderr)
         return 0
 
+    if args.command == "bench-kernel":
+        import subprocess
+        cmd = [sys.executable, str(Path(__file__).resolve().parents[3] / "tools" / "bench_kernel.py"),
+               "--checkpoint", str(args.checkpoint), "--model", args.model,
+               "--warmup", str(args.warmup), "--iters", str(args.iters)]
+        if args.out:
+            cmd += ["--out", str(args.out)]
+        return subprocess.call(cmd)
     if args.command == "doctor":
         from embodiq.ctl.doctor import main as doctor_main
 
