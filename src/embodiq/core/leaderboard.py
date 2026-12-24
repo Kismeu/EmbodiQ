@@ -108,7 +108,7 @@ def _clean_model(name: str) -> str:
         return 'FastWAM'
     if 'pi0' in low or 'π0' in low:
         return 'π0.5'
-    return name
+    return Path(name).name if '/' in name else name
 
 
 def _clean_benchmark(raw_bench: str | None, suite: str | None) -> tuple[str, str]:
@@ -274,6 +274,19 @@ def _report_kind(path: Path, data: dict[str, Any]) -> str:
     return 'diagnostic'
 
 
+def _report_title(kind: str, model: str, bench: str, n_entries: int, stem: str) -> tuple[str, str, list[str]]:
+    if kind == "closed_loop":
+        return f"{model} · {bench}（{n_entries} 配置）", "闭环评测报告", ["overview", "doctor", "compare"]
+    if kind == "layer_selector":
+        return f"{model} · 逐层敏感度与选层", "逐层与模块诊断", ["layers", "overview", "doctor"]
+    if kind == "cross_module":
+        tag = "视觉模块" if "vision" in stem else ("茄子任务" if "eggplant" in stem else "跨模块")
+        return f"{model} · {tag}量化分析", "逐层与模块诊断", ["overview", "doctor"]
+    if kind == "kernel_bench":
+        return f"{model} · 单步核耗时与显存实测", "硬件核实测", ["overview", "doctor"]
+    return stem, "其他诊断", ["overview", "doctor"]
+
+
 def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
     root = Path(results_dir)
     kernel_lookup, kernels = _load_kernels(root) if root.exists() else ({}, [])
@@ -282,6 +295,8 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
 
     if root.exists():
         for path in sorted(root.glob('*.json')):
+            if path.name.startswith('.'):
+                continue
             data = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(data, dict):
                 continue
@@ -291,12 +306,20 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             entries.extend(row_list)
             raw_model = data.get('model') or data.get('checkpoint') or path.stem
             bench, ts = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
+            if kind == 'recipe':
+                continue
+            model_name = _clean_model(raw_model)
+            bench_name = bench if kind == 'closed_loop' else kind
+            title, group_label, tabs = _report_title(kind, model_name, bench_name, len(row_list), path.stem)
             reports.append({
                 'report_id': path.stem,
                 'file': path.name,
                 'kind': kind,
-                'model': _clean_model(raw_model),
-                'benchmark': bench if kind == 'closed_loop' else kind,
+                'title': title,
+                'group': group_label,
+                'available_tabs': tabs,
+                'model': model_name,
+                'benchmark': bench_name,
                 'task_set': ts,
                 'n_entries': len(row_list),
                 'date': mtime,

@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EmbodiQ · 评测榜单</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=5">
+  <link rel="stylesheet" href="./style.css?v=6">
   <script defer src="./echarts.min.js"></script>
 
-<script defer src="./app.js?v=5"></script>
+<script defer src="./app.js?v=6"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -96,8 +96,9 @@
           <h2>评测榜单 <span id="count"></span></h2>
           <small>点击列名排序</small>
         </div>
+        <p id="risk-guide" class="risk-guide">FP16 成功局中，量化后失败的比例应 ≤5%。“样本不够判”表示尚无 95% 把握，即使零退化也至少需要 59 个成功局。</p>
         <div class="scroll" tabindex="0" role="region" aria-label="榜单明细">
-          <table id="scores"><thead></thead><tbody></tbody></table>
+          <table id="scores" aria-describedby="risk-guide"><thead></thead><tbody></tbody></table>
         </div>
         <details class="notes">
           <summary>指标与预算口径</summary>

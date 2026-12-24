@@ -40,8 +40,8 @@ function facts(items) {
     `<div><dt>${key}</dt><dd>${esc(value)}</dd></div>`).join('')}</dl>`;
 }
 
-function badge(label, tone = '') {
-  return `<span class="badge ${tone}">${esc(label)}</span>`;
+function badge(label, tone = '', tip = '') {
+  return `<span class="badge ${esc(tone)}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(label)}</span>`;
 }
 
 function rate(value, n, ci, unit = '%', upper = null) {
@@ -59,11 +59,20 @@ const success = row => rate(row.sr, row.n, row.ci95);
 const invalid = row => row.paired?.gate?.status === 'invalid' || row.provenance?.validation_status === 'INVALID';
 const delta = pair => rate(pair?.delta_sr, pair?.n, pair?.delta_ci95, ' 点');
 const regression = gate => rate(gate?.crr, gate?.n_fp_ok, gate?.ci95, '%', gate?.ucb95);
-const risks = {baseline: ['基线', ''], pass: ['通过', 'pass'], fail: ['超限', 'fail'], insufficient: ['样本不足', 'warn']};
-function risk(row) {
-  const status = row.paired?.gate?.status;
-  return badge(...(risks[status] || risks.insufficient)) + (invalid(row) ? '<small>配对无效</small>' : '');
+const riskHeader = '退化风险 (≤5%)';
+function riskInfo(row) {
+  const gate = row.paired?.gate;
+  const n = gate?.n_fp_ok;
+  const lost = `${row.paired?.n10}/${n}`;
+  switch (invalid(row) ? 'invalid' : gate?.status) {
+    case 'baseline': return ['FP16 基线', '', '原版全精度对照基线'];
+    case 'pass': return ['低风险', 'pass', `原任务退化率与 95% 单侧置信上界均 ≤ 5%（退化 ${lost}）`];
+    case 'fail': return ['退化超 5%', 'fail', `原版 FP16 能做成的任务里，量化后弄坏超过 5%（当前 ${lost}）`];
+    case 'insufficient': return ['样本不够判', 'warn', `当前仅 ${n} 个 FP16 成功局，不足以在 95% 置信度下证明退化 ≤ 5%（零退化至少需 59 局）`];
+    default: return ['未配对', '', '缺少同任务同初态的 FP16 配对校验，无法判定退化风险'];
+  }
 }
+const risk = row => badge(...riskInfo(row));
 
 // The API supplies all estimates, intervals, paired counts and risk decisions.
 const columns = [
@@ -71,7 +80,7 @@ const columns = [
   ['精度/范围', r => r.precision], ['成功率 (n · 95% CI)', r => r.sr],
   ['相对 FP16', r => invalid(r) ? null : r.paired?.delta_sr],
   ['原任务退化率', r => r.paired?.gate?.crr, '基线成功、量化后失败的回合数，除以基线成功的回合数。'],
-  ['单步耗时 (ms)', latency], ['峰值显存 (MiB)', memory], ['风险状态', r => r.paired?.gate?.status]
+  ['单步耗时 (ms)', latency], ['峰值显存 (MiB)', memory], [riskHeader, r => riskInfo(r)[0]]
 ];
 let board, referenceRows, sortKey = -1, direction = 1, budgeted = false, filterTimer;
 const filters = $('filters');
@@ -288,7 +297,7 @@ function successChart() {
   const heading = (text, position) => ({type: 'text', top: 5, ...position,
     style: {text, font: '12px system-ui', fill: muted}});
   const legend = [key(indigo, '量化方法')];
-  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(rose, '超限'));
+  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(rose, '退化超 5%'));
   if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线', true));
   return {
     caption: '横条越长，成功率越高，细线表示 95% 置信区间。',
@@ -305,7 +314,7 @@ function successChart() {
         formatter: ([{dataIndex: i}]) => {
           const r = rows[i], ref = baselines.get(r.report_id);
           return [shortName(r), rateText(r), ref && !r.is_baseline && 'FP16  ' + rateText(ref),
-            invalid(r) ? '配对校验未通过' : risks[r.paired?.gate?.status]?.[0]].filter(Boolean).join('\n');
+            riskInfo(r)[0]].filter(Boolean).join('\n');
         }},
       series: [{
         type: 'bar', barMaxWidth: 14, showBackground: true, backgroundStyle: {...rounded, color: '#f2f5fa'},
@@ -340,9 +349,25 @@ function scatterChart() {
       symbolSize: memory(r) == null ? 11 : Math.min(42, Math.sqrt(memory(r)) / 3),
       itemStyle: {color: memory(r) == null ? 'white' : color, borderColor: color, borderWidth: 1.5,
         opacity: fits ? 0.8 : 0.14},
-      label: {show: fits, position: r.is_baseline ? 'left' : 'right'}
+      label: {show: fits}
     };
   });
+  // Leave room for neighbouring bubbles as well as other labels.
+  function placeLabel({rect, labelRect, dataIndex}) {
+    const y = rect.y + rect.height / 2;
+    const start = rect.x - 6, end = rect.x + rect.width + 6;
+    let left = start - 42, right = chart.getWidth() - end - 4;
+    for (const point of points) {
+      const [px, py] = chart.convertToPixel({seriesIndex: 0}, point.value);
+      const radius = point.symbolSize / 2 + 3;
+      if (Math.abs(py - y) > radius + labelRect.height / 2) continue;
+      if (px > rect.x + rect.width) right = Math.min(right, px - radius - end);
+      if (px < rect.x) left = Math.min(left, start - px - radius);
+    }
+    const before = left > right && (rows[dataIndex].is_baseline || right < labelRect.width);
+    return {x: before ? start : end, y, align: before ? 'right' : 'left', verticalAlign: 'middle',
+      width: Math.max(0, Math.min(labelRect.width + 5, before ? left : right)), hideOverlap: true};
+  }
   const limit = max_latency_ms.valueAsNumber;
   const budget = [max_latency_ms.value && '≤ ' + max_latency_ms.value + ' ms',
     max_vram_mib.value && '≤ ' + max_vram_mib.value + ' MiB'].filter(Boolean).join(' · ');
@@ -359,8 +384,8 @@ function scatterChart() {
         .map(r => `${shortName(r)}\n${rateText(r)}\n${r.kernel?.p95_ms != null ? '核 P95' : '查询 P50'} ${num(x)} ms · 峰值 ${num(memory(r))} MiB`).join('\n\n')},
       series: [{
         type: 'scatter', data: points, emphasis: {scale: 1.2},
-        label: {distance: 6, color: ink, formatter: '{b}', fontSize: 11, width: 116, overflow: 'truncate'},
-        labelLayout: {hideOverlap: true}, markLine: reference(limit, indigo),
+        label: {color: ink, formatter: '{b}', fontSize: 11, overflow: 'truncate'},
+        labelLayout: placeLabel, markLine: reference(limit, indigo),
         markArea: Number.isFinite(limit) ? {silent: true, itemStyle: {color: '#5563dc09'},
           data: [[{xAxis: 0}, {xAxis: limit}]]} : undefined
       }]
@@ -474,7 +499,7 @@ async function loadCreate(_query, version) {
   for (const key of groups) {
     const values = key === 'methods' ? methods : caps[key];
     const previous = picked.getAll(key);
-    $(key).innerHTML = values.map((value, i) => {
+    byId(key).innerHTML = values.map((value, i) => {
       const pending = key === 'methods' && caps.methods[value] && caps.methods[value] !== 'ready';
       const checked = previous.length ? previous.includes(value) : i === 0;
       return `<label><input type="checkbox" name="${key}" value="${esc(value)}"
@@ -540,12 +565,13 @@ createForm.onsubmit = async event => {
 };
 
 // Report overview and server-provided task breakdown
-const kinds = {closed_loop: '闭环评测', layer_selector: '逐层选层', recipe: '混合精度配方',
-  cross_module: '跨模块诊断', kernel_bench: '单步核实测', diagnostic: '诊断报告'};
+const kinds = {closed_loop: '闭环', layer_selector: '选层', cross_module: '模块', kernel_bench: '核实测', diagnostic: '诊断'};
+const reportName = r => (r.title || [r.model, r.benchmark].join(' · ')).replace(/^\/\S*\//, '');
+const runName = r => r.title || r.name || (r.source === 'archive' && r.created) || r.run_id;
 const phases = {complete: '已完成', running: '评测中', planned: '等待开始', stopped: '已停止',
   failed: '失败', interrupted: '中断', waiting_for_gpu: '等待显卡', blocked: '已阻塞'};
 const bodyPanel = $('report-body');
-let reports, runs, report, run, tabRevision = 0;
+let reports, runs, report, run, availableTabs, tabRevision = 0;
 const reportLink = id => '#runs?report=' + encodeURIComponent(id);
 const pairHead = ['配对数 n', '均成功 n11', '退化 n10', '新增 n01', '均失败 n00'];
 const pairCounts = p => [p.n, p.n11, p.n10, p.n01, p.n00].map(v => num(v, 0));
@@ -577,7 +603,8 @@ function closedLoop(entries, raw) {
       ${tasks.map((task, j) => `<button data-entry="${i}" data-task="${j}">任务 ${esc(task.task_id ?? task)}</button>`).join('')}</div>` : '';
   }).join('');
   bodyPanel.innerHTML = `
-    ${table(['量化方法', '成功率', '相对 FP16', '原任务退化率', '风险状态', '单步耗时 (ms)', '峰值显存 (MiB)'], rows)}
+    <p class="risk-guide">${esc($('risk-guide').textContent)}</p>
+    ${table(['量化方法', '成功率', '相对 FP16', '原任务退化率', riskHeader, '单步耗时 (ms)', '峰值显存 (MiB)'], rows)}
     <h3>失败归因</h3>${attribution(report.rescue_summary || raw.rescue_summary)}
     <h3>与 FP16 逐局配对</h3>${pairs.length ? table(['方法', ...pairHead, '校验状态'], pairs) : empty('未提供逐局配对。')}
     ${buttons ? `<h3>退化任务</h3><div id="tasks">${buttons}</div><div id="task-detail" role="status"></div>` : ''}
@@ -619,12 +646,10 @@ function otherReport(raw) {
   if (report.kind === 'kernel_bench') {
     content = table(['计算核', 'P50 (ms)', 'P95 (ms)', '峰值显存 (MiB)', '测量次数'],
       Object.entries(raw.results).map(([name, k]) => [esc(name), num(k.p50_ms), num(k.p95_ms), num(k.peak_alloc_mib ?? k.peak_vram_mib), esc(k.iters)]));
-  } else if (report.kind === 'recipe') {
-    content = facts({保留层数: raw.keep_bf16.length, 参数预算: percent(raw.budget), 来源: raw.source}) +
-      `<details><summary>保留的高精度层</summary><pre>${esc(raw.keep_bf16.join('\n'))}</pre></details>`;
   } else if (raw.params) {
     content = facts({候选层: raw.candidate_layers ?? Object.keys(raw.params).length, 预算: percent(raw.budget),
-      量化格式: raw.format, 检查点: raw.checkpoint}) + '<button id="open-layers">查看逐层敏感度与配方</button>';
+      量化格式: raw.format, 检查点: raw.checkpoint});
+    if (availableTabs.includes('layers')) content += '<button id="open-layers">查看逐层敏感度与配方</button>';
   } else if (raw.methods) {
     content = table(['量化方法', '权重 (字节)', '实核与模拟的平均绝对误差', '中位耗时 (ms)'],
       Object.entries(raw.methods).map(([id, m]) => [esc(id), num(m.bytes, 0),
@@ -660,8 +685,8 @@ function downloadRecipe(data) {
 function layerSelector() {
   const raw = report?.raw;
   if (!raw?.params) {
-    const links = reports.filter(r => r.kind === 'layer_selector').map(r =>
-      `<a class="record" href="${reportLink(r.report_id)}&tab=layers">${esc(r.file)}<small>${esc(r.task_set)}</small></a>`);
+    const links = reports.filter(r => r.available_tabs?.includes('layers') && r.report_id !== report?.report_id).map(r =>
+      `<a class="record" href="${reportLink(r.report_id)}&tab=layers">${esc(reportName(r))}<small>${esc(r.task_set)}</small></a>`);
     bodyPanel.innerHTML = links.length ? '<p>当前报告没有逐层数据。请选择选层报告，并确认模型与检查点一致。</p>' + links.join('') :
       empty('暂无逐层选层报告。');
     return;
@@ -673,7 +698,7 @@ function layerSelector() {
   const selected = new Set(initial.keep_bf16);
   const total = raw.candidate_params ?? raw.budget_params / raw.budget;
   bodyPanel.innerHTML = `
-    <p>${esc(raw.checkpoint)} · ${esc(raw.format)}</p>
+    <p title="${esc(raw.checkpoint)}">${esc(raw.checkpoint?.split('/').pop())} · ${esc(raw.format)}</p>
     <p>初始选择来自报告。调整预算会按${raw.taylor_density ? '单位参数敏感度' : '敏感度'}从高到低重新选层，也可手动勾选。</p>
     <div class="actions">
       <label class="slider">高精度参数预算 <input id="budget" type="range" min="0" max="100" step="0.1" value="${raw.budget * 100}"></label>
@@ -760,7 +785,7 @@ async function compareForm(version) {
     const {plugins} = await api('plugins');
     if (version !== tabRevision) return;
     for (const r of runs.filter(r => r.phase === 'complete')) {
-      sources.push({name: r.name || r.run_id, path: r.path || r.run_id, models: r.models, methods: r.methods});
+      sources.push({name: runName(r), path: r.path || r.run_id, models: r.models, methods: r.methods});
     }
     if (caps.baseline_path) sources.push({name: '平台基线', path: caps.baseline_path,
       methods: unique(['fp16', ...(caps.baseline_methods || [])])});
@@ -769,9 +794,9 @@ async function compareForm(version) {
       if (!source) continue;
       const models = [report.entries.find(r => r.method_id === method)?.model_family].filter(Boolean);
       if (source.baseline && !sources.some(s => s.path === source.baseline)) {
-        sources.push({name: report.report_id + ' · FP16', path: source.baseline, models, methods: ['fp16']});
+        sources.push({name: $('report-title').textContent + ' · FP16', path: source.baseline, models, methods: ['fp16']});
       }
-      if (source.variant) sources.push({name: report.report_id + ' · ' + method, path: source.variant, models, methods: [method]});
+      if (source.variant) sources.push({name: $('report-title').textContent + ' · ' + method, path: source.variant, models, methods: [method]});
     }
     sources.push(...plugins.filter(p => p.path.endsWith('.jsonl')));
   }
@@ -842,11 +867,33 @@ async function compareForm(version) {
   };
 }
 
+const tabButtons = all('#report-tabs button');
+const unavailable = {
+  layers: '当前报告不包含逐层扫描数据，请选择左侧“逐层与模块诊断”报告',
+  compare: '当前报告不包含可配对的回合，请选择左侧“闭环评测报告”或“平台运行记录”',
+  doctor: '当前报告不提供实现体检',
+  overview: '当前报告不提供评测总览'
+};
+
+function configureTabs(meta) {
+  availableTabs = meta?.available_tabs || (meta?.kind === 'layer_selector'
+    ? ['layers', 'overview', 'doctor'] : ['overview', 'doctor', 'compare']);
+  for (const button of tabButtons) {
+    const name = button.dataset.tab;
+    button.disabled = !availableTabs.includes(name);
+    button.title = button.disabled ? unavailable[name] : '';
+    button.setAttribute('aria-disabled', String(button.disabled));
+  }
+}
+
 async function showTab(name) {
   const version = ++tabRevision;
-  const tab = all('#report-tabs button').find(b => b.dataset.tab === name) || $('report-tabs').firstElementChild;
-  const activeTab = tab.dataset.tab;
-  selectTab('report-tabs', tab);
+  const activeTab = availableTabs.includes(name) ? name : availableTabs[0];
+  selectTab('report-tabs', tabButtons.find(b => b.dataset.tab === activeTab));
+  const query = new URLSearchParams(location.hash.split('?')[1]);
+  if (activeTab === availableTabs[0]) query.delete('tab');
+  else query.set('tab', activeTab);
+  history.replaceState(null, '', '#runs' + (query.size ? '?' + query : ''));
   bodyPanel.innerHTML = empty('正在读取…');
   try {
     if (activeTab === 'doctor') await doctor(version);
@@ -860,34 +907,40 @@ async function showTab(name) {
     if (version === tabRevision) bodyPanel.innerHTML = empty(error.message);
   }
 }
-for (const button of $('report-tabs').children) {
-  button.onclick = () => {
-    const query = new URLSearchParams(location.hash.split('?')[1]);
-    if (button.dataset.tab === 'overview') query.delete('tab');
-    else query.set('tab', button.dataset.tab);
-    history.replaceState(null, '', '#runs' + (query.size ? '?' + query : ''));
-    showTab(button.dataset.tab);
-  };
+for (const button of tabButtons) button.onclick = () => showTab(button.dataset.tab);
+
+function recordLink(href, title, tag, date, current) {
+  const label = esc(title).replace(/（[^）]+）$/, '<span class="config-count">$&</span>');
+  return `<a class="record" href="${href}" ${current ? 'aria-current="true"' : ''}>
+    <span>${label}</span><small>${badge(tag)}${esc(date || '')}</small></a>`;
+}
+
+function renderRecords(selected) {
+  const groups = new Map(['闭环评测报告', '逐层与模块诊断', '硬件核实测'].map(name => [name, []]));
+  for (const r of reports) {
+    const name = r.group || '其他诊断';
+    if (!groups.has(name)) groups.set(name, []);
+    groups.get(name).push(recordLink(reportLink(r.report_id), reportName(r), kinds[r.kind] || '诊断',
+      r.date, r.report_id === selected));
+  }
+  groups.set('平台运行记录', runs.map(r => recordLink('#runs?run=' + encodeURIComponent(r.run_id),
+    runName(r), phases[r.phase] || r.phase, r.date || r.created?.match(/^\d{4}-\d\d-\d\d/)?.[0], run === r)));
+  $('records').innerHTML = [...groups].filter(([, links]) => links.length).map(([name, links]) =>
+    `<section><h2>${esc(name)}</h2>${links.join('')}</section>`).join('');
 }
 
 async function loadRecords(query, version) {
+  for (const button of tabButtons) button.disabled = true;
   const [catalog, history] = await Promise.all([api('reports'), api('runs')]);
   if (version !== revision) return;
-  reports = catalog.reports;
+  reports = catalog.reports.filter(r => !r.file?.startsWith('.') && r.kind !== 'recipe');
   runs = history.runs;
   const id = query.get('report') || (!query.has('run') && reports.find(r => r.n_entries)?.report_id);
   run = id ? null : runs.find(r => r.run_id === query.get('run')) || runs[0];
   const selected = id || (!run && reports[0]?.report_id);
-  const link = (href, title, note, current) => `<a class="record" href="${href}" title="${esc(note)}" ${current ? 'aria-current="true"' : ''}>
-    ${esc(title)}<small>${esc(note)}</small></a>`;
-  const titleOf = r => r.n_entries ? r.model + ' · ' + r.benchmark : kinds[r.kind] || r.kind;
-  $('records').innerHTML = '<h2>评测报告</h2>' + reports.map(r =>
-    link(reportLink(r.report_id), titleOf(r), r.file, r.report_id === selected)).join('') +
-    '<h2>平台实验</h2>' + runs.map(r => link('#runs?run=' + encodeURIComponent(r.run_id),
-      r.name || r.run_id, phases[r.phase] || r.phase, run === r)).join('');
+  renderRecords(selected);
   const meta = reports.find(r => r.report_id === selected);
-  $('report-title').textContent = run ? run.name || run.run_id : meta?.n_entries ?
-    meta.model + ' · ' + meta.benchmark : meta?.file || selected || '实验报告';
+  $('report-title').textContent = run ? runName(run) : meta ? reportName(meta) : '实验报告';
   let data = null;
   if (selected) data = await api('reports/' + encodeURIComponent(selected));
   if (run?.phase === 'complete') {
@@ -897,6 +950,7 @@ async function loadRecords(query, version) {
   }
   if (version !== revision) return;
   report = data;
+  configureTabs(meta || run);
   const current = $('records').querySelector('[aria-current]');
   if (current) current.scrollIntoView({block: 'nearest'});
   await showTab(query.get('tab'));
@@ -954,7 +1008,7 @@ async function route() {
   const [key, search] = location.hash.slice(1).split('?');
   const view = Object.hasOwn(views, key) ? key : 'leaderboard';
   if (view !== key) history.replaceState(null, '', '#leaderboard');
-  if ($(view).hidden) window.scrollTo(0, 0);
+  if (byId(view).hidden) window.scrollTo(0, 0);
   for (const page of all('.view')) page.hidden = page.id !== view;
   for (const link of all('nav a')) {
     if (link.hash === '#' + view) {
