@@ -7,8 +7,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-# Canonical display metadata & explicit method -> real kernel mapping.
-# Unknown future methods fall back cleanly to their raw method_id.
+DATACENTER_PATTERNS = ('a100', 'a800', 'h100', 'h200', 'h800', 'b200', 'l40', 'v100')
+
 METHOD_REGISTRY: dict[str, dict[str, Any]] = {
     'fp16': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True},
     'fp_fp': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True},
@@ -20,12 +20,19 @@ METHOD_REGISTRY: dict[str, dict[str, Any]] = {
     'awq_512': {'label': 'AWQ W4 (512行校准)', 'family': 'awq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm'},
     'fp8': {'label': 'FP8 E4M3', 'family': 'fp8', 'precision': 'FP8', 'kernel_id': 'fp8_e4m3fn'},
     'smoothquant': {'label': 'SmoothQuant INT8 (未修复)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8'},
-    'smoothquant_guarded_512': {'label': 'SmoothQuant INT8 (512行)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8'},
-    'smoothquant_fine_5pct': {'label': 'SmoothQuant + 交互选层', 'family': 'smoothquant', 'precision': 'W8/BF16 (5%)', 'kernel_id': 'smoothquant_int8'},
+    'smoothquant_guarded_512': {'label': 'SmoothQuant INT8 (512行防护)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8'},
+    'smoothquant_fine_5pct': {'label': 'SmoothQuant (未修复) + 选层', 'family': 'smoothquant', 'precision': 'W8/BF16 (5%)', 'kernel_id': 'smoothquant_int8'},
     'q_fp': {'label': '视觉量化 + FP16 语言', 'family': 'ablation', 'precision': 'W4/FP16', 'kernel_id': None},
     'fp_q': {'label': 'FP16 视觉 + 语言量化', 'family': 'ablation', 'precision': 'FP16/W4', 'kernel_id': None},
     'q_q': {'label': '全模块量化 (W4)', 'family': 'ablation', 'precision': 'W4', 'kernel_id': 'rtn_tinygemm'},
 }
+
+
+def classify_hardware(device_name: str | None) -> str:
+    if not device_name or device_name.lower().startswith('unknown'):
+        return 'unknown'
+    low = device_name.lower()
+    return 'datacenter_ref' if any(tag in low for tag in DATACENTER_PATTERNS) else 'edge'
 
 
 def wilson_ci95(k: int, n: int) -> list[float] | None:
@@ -91,11 +98,9 @@ def _model_family(name: str) -> str:
         return 'vla_adapter'
     if 'openvla' in low:
         return 'openvla'
-    if 'pi0' in low or 'π0' in low:
-        return 'pi05'
     if 'fastwam' in low:
         return 'fastwam'
-    return low.split()[0] if low else 'unknown'
+    return Path(name).name.lower().split()[0] if name else 'unknown'
 
 
 def _clean_model(name: str) -> str:
@@ -106,8 +111,6 @@ def _clean_model(name: str) -> str:
         return 'OpenVLA-7B'
     if 'fastwam' in low:
         return 'FastWAM'
-    if 'pi0' in low or 'π0' in low:
-        return 'π0.5'
     return Path(name).name if '/' in name else name
 
 
@@ -122,7 +125,7 @@ def _clean_benchmark(raw_bench: str | None, suite: str | None) -> tuple[str, str
         return 'LIBERO-Object', suite or 'libero_object'
     if 'goal' in ts:
         return 'LIBERO-Goal', suite or 'libero_goal'
-    if 'libero_10' in ts or 'long' in ts or bench == 'libero':
+    if 'libero_10' in ts or 'libero_long' in ts or bench == 'libero':
         return 'LIBERO-Long', suite or 'libero_10'
     return raw_bench or suite or 'Unknown', suite or raw_bench or 'default'
 
@@ -140,12 +143,22 @@ def _method_meta(method_id: str, raw_label: str | None = None) -> dict[str, Any]
     }
 
 
+def _safe_load(path: Path) -> dict[str, Any] | None:
+    try:
+        doc = json.loads(path.read_text(encoding='utf-8'))
+        return doc if isinstance(doc, dict) else None
+    except Exception:
+        return None
+
+
 def _load_kernels(results_dir: Path) -> tuple[dict[tuple[str, str], dict[str, Any]], list[dict[str, Any]]]:
     lookup: dict[tuple[str, str], dict[str, Any]] = {}
     rows: list[dict[str, Any]] = []
     for path in sorted(results_dir.glob('kernel_bench_*.json')):
-        data = json.loads(path.read_text(encoding='utf-8'))
-        device = data.get('device', 'Unknown GPU')
+        data = _safe_load(path)
+        if not data:
+            continue
+        device = data.get('device') or 'Unknown GPU'
         ckpt = data.get('checkpoint', path.stem)
         fam = _model_family(ckpt + ' ' + path.stem)
         model = _clean_model(ckpt if fam != 'unknown' else path.stem)
@@ -162,6 +175,7 @@ def _load_kernels(results_dir: Path) -> tuple[dict[tuple[str, str], dict[str, An
                 'kernel_id': kid,
                 'label': item.get('label', kid),
                 'device': device,
+                'hardware_tier': data.get('hardware_tier') or classify_hardware(device),
                 'batch_size': data.get('batch_size', 1),
                 'p50_ms': p50,
                 'p95_ms': item.get('p95_ms'),
@@ -182,7 +196,8 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
     model = _clean_model(raw_model)
     fam = _model_family(raw_model + ' ' + path.stem)
     benchmark, task_set = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
-    hardware = data.get('device') or data.get('hardware') or 'NVIDIA A800-SXM4-80GB'
+    # Do NOT silently fabricate A800 when device is missing; only inherit matched kernel device if same workspace A800 bench.
+    raw_device = data.get('device') or data.get('hardware')
     paired_map = data.get('paired_comparisons') if isinstance(data.get('paired_comparisons'), dict) else {}
     mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
 
@@ -207,10 +222,15 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             val_status = 'VALID'
         elif pc:
             n11, n10, n01, n00 = int(pc.get('n11', 0)), int(pc.get('n10', 0)), int(pc.get('n01', 0)), int(pc.get('n00', 0))
-            val_status = ((pc.get('validation') or {}).get('status')) or 'VALID'
+            pc_n = int(pc.get('n', n))
+            raw_val = (pc.get('validation') or {}).get('status')
+            counts_ok = (n11 + n10 + n01 + n00) == pc_n
+            val_status = raw_val if raw_val else ('VALID' if counts_ok else 'UNVALIDATED')
+            if not counts_ok:
+                val_status = 'INVALID'
             n10_tasks = [t['task_id'] for t in (pc.get('by_task') or []) if t.get('n10', 0) > 0]
             paired = {
-                'n': int(pc.get('n', n)),
+                'n': pc_n,
                 'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
                 'delta_sr': round(float(pc.get('delta_sr', 0.0)), 4),
                 'delta_ci95': [round(float(x), 4) for x in pc['delta_ci95']] if pc.get('delta_ci95') else None,
@@ -224,6 +244,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
 
         kid = meta.get('kernel_id')
         kinfo = kernel_lookup.get((fam, kid)) if kid else None
+        hardware = raw_device or (kinfo['device'] if kinfo else 'Unknown GPU')
 
         entries.append({
             'id': f'{path.stem}:{mid}',
@@ -232,12 +253,14 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'model_family': fam,
             'benchmark': benchmark,
             'task_set': task_set,
-            'hardware': kinfo['device'] if kinfo else hardware,
+            'hardware': hardware,
             'method_id': mid,
             'method_label': meta['label'],
             'method_family': meta['family'],
             'precision': meta['precision'],
             'is_baseline': bool(meta.get('is_baseline')),
+            'is_primary': True,
+            'superseded_by': None,
             'n': n,
             'success': success,
             'sr': sr,
@@ -254,7 +277,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
                 'date': mtime,
                 'seed': data.get('seed'),
                 'validation_status': val_status,
-                'hardware_tier': 'datacenter_ref' if 'A800' in (kinfo['device'] if kinfo else hardware) else 'edge',
+                'hardware_tier': classify_hardware(hardware),
             },
         })
     return entries
@@ -274,17 +297,11 @@ def _report_kind(path: Path, data: dict[str, Any]) -> str:
     return 'diagnostic'
 
 
-def _report_title(kind: str, model: str, bench: str, n_entries: int, stem: str) -> tuple[str, str, list[str]]:
-    if kind == "closed_loop":
-        return f"{model} · {bench}（{n_entries} 配置）", "闭环评测报告", ["overview", "doctor", "compare"]
-    if kind == "layer_selector":
-        return f"{model} · 逐层敏感度与选层", "逐层与模块诊断", ["layers", "overview", "doctor"]
-    if kind == "cross_module":
-        tag = "视觉模块" if "vision" in stem else ("茄子任务" if "eggplant" in stem else "跨模块")
-        return f"{model} · {tag}量化分析", "逐层与模块诊断", ["overview", "doctor"]
-    if kind == "kernel_bench":
-        return f"{model} · 单步核耗时与显存实测", "硬件核实测", ["overview", "doctor"]
-    return stem, "其他诊断", ["overview", "doctor"]
+def _selector_for(root: Path, fam: str, report_id: str) -> Path | None:
+    if 'long' not in report_id.lower():
+        return None
+    p = root / f'{fam}_long_selector_v1.json'
+    return p if p.exists() else None
 
 
 def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
@@ -292,33 +309,38 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
     kernel_lookup, kernels = _load_kernels(root) if root.exists() else ({}, [])
     entries: list[dict[str, Any]] = []
     reports: list[dict[str, Any]] = []
+    errors: list[str] = []
 
     if root.exists():
         for path in sorted(root.glob('*.json')):
             if path.name.startswith('.'):
                 continue
-            data = json.loads(path.read_text(encoding='utf-8'))
-            if not isinstance(data, dict):
+            data = _safe_load(path)
+            if data is None:
+                errors.append(f'无法解析 JSON: {path.name}')
                 continue
             kind = _report_kind(path, data)
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
-            row_list = _extract_closed_loop(path, data, kernel_lookup) if kind == 'closed_loop' else []
+            if kind != 'closed_loop':
+                continue
+            row_list = _extract_closed_loop(path, data, kernel_lookup)
+            if not row_list:
+                continue
             entries.extend(row_list)
             raw_model = data.get('model') or data.get('checkpoint') or path.stem
-            bench, ts = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
-            if kind != 'closed_loop' or not row_list:
-                continue
             model_name = _clean_model(raw_model)
             fam = _model_family(raw_model + ' ' + path.stem)
-            bench_name = bench
-            max_n = max(r['n'] for r in row_list)
-            has_sel = (root / f'{fam}_long_selector_v1.json').exists()
+            bench_name, ts = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
+            ns = [r['n'] for r in row_list]
+            min_n, max_n = min(ns), max(ns)
+            n_label = f'n={max_n}' if min_n == max_n else f'n={min_n}–{max_n}'
+            has_sel = _selector_for(root, fam, path.stem) is not None
             tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
             reports.append({
                 'report_id': path.stem,
                 'file': path.name,
                 'kind': kind,
-                'title': f'{bench_name}（n={max_n} · {len(row_list)} 配置）',
+                'title': f'{bench_name}（{n_label} · {len(row_list)} 配置）',
                 'group': model_name,
                 'available_tabs': tabs,
                 'model': model_name,
@@ -326,16 +348,40 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                 'benchmark': bench_name,
                 'task_set': ts,
                 'n_entries': len(row_list),
+                'min_n': min_n,
                 'max_n': max_n,
                 'has_selector': has_sel,
+                'is_primary': True,
+                'superseded_by': None,
                 'date': mtime,
             })
 
-    # Sort entries: benchmark, model, baseline first or SR descending.
-    entries.sort(key=lambda r: (r['benchmark'], r['model'], -r['n'], -r['sr']))
+    # Mark older smaller-n reports for the same (model, benchmark) as superseded
+    best_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in reports:
+        key = (r['model'], r['benchmark'])
+        prev = best_by_pair.get(key)
+        if prev is None or (r['max_n'], r['date'], r['n_entries']) > (prev['max_n'], prev['date'], prev['n_entries']):
+            best_by_pair[key] = r
+    for r in reports:
+        winner = best_by_pair[(r['model'], r['benchmark'])]
+        if winner['report_id'] != r['report_id']:
+            r['is_primary'] = False
+            r['superseded_by'] = winner['report_id']
+            r['title'] += ' [旧版]'
 
-    reports.sort(key=lambda r: (r['group'], -r.get('max_n', 0), r['benchmark']))
+    rep_map = {r['report_id']: r for r in reports}
+    for e in entries:
+        rm = rep_map.get(e['report_id'])
+        if rm:
+            e['is_primary'] = rm['is_primary']
+            e['superseded_by'] = rm['superseded_by']
 
+    reports.sort(key=lambda r: (not r['is_primary'], r['group'], -r['max_n'], r['benchmark']))
+    entries.sort(key=lambda r: (not r['is_primary'], -r['n'], r['benchmark'], r['model'], -r['sr']))
+
+    primary_reps = [r for r in reports if r['is_primary']]
+    primary_report_id = max(primary_reps, key=lambda r: (r['max_n'], r['n_entries'], r['date']))['report_id'] if primary_reps else None
     filters = {
         'models': sorted({e['model'] for e in entries}),
         'benchmarks': sorted({e['benchmark'] for e in entries}),
@@ -345,10 +391,12 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
     return {
         'schema_version': 'leaderboard.v1',
         'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'primary_report_id': primary_report_id,
         'filters': filters,
         'entries': entries,
         'kernels': kernels,
         'reports': reports,
+        'errors': errors,
     }
 
 
@@ -361,9 +409,12 @@ def filter_leaderboard(
     method: str | None = None,
     max_vram_mib: float | None = None,
     max_latency_ms: float | None = None,
+    include_superseded: bool = False,
 ) -> dict[str, Any]:
     out = []
     for e in board['entries']:
+        if not include_superseded and not e.get('is_primary', True):
+            continue
         if model and e['model'] != model:
             continue
         if benchmark and e['benchmark'] != benchmark:
@@ -389,20 +440,39 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
     path = root / f'{report_id}.json'
     if not path.exists():
         return None
-    data = json.loads(path.read_text(encoding='utf-8'))
+    data = _safe_load(path)
+    if data is None:
+        return None
     kernel_lookup, _ = _load_kernels(root)
     kind = _report_kind(path, data)
     entries = _extract_closed_loop(path, data, kernel_lookup) if kind == 'closed_loop' else []
     raw_model = data.get('model') or data.get('checkpoint') or report_id
     fam = _model_family(raw_model + ' ' + report_id)
-    sel_path = root / f'{fam}_long_selector_v1.json'
-    attached_selector = json.loads(sel_path.read_text(encoding='utf-8')) if (kind == 'closed_loop' and sel_path.exists()) else None
+
+    sel_path = _selector_for(root, fam, report_id) if kind == 'closed_loop' else None
+    attached_selector = _safe_load(sel_path) if sel_path else None
     k_path = root / f'kernel_bench_{fam}_v1.json'
-    attached_kernel = json.loads(k_path.read_text(encoding='utf-8')) if (kind == 'closed_loop' and k_path.exists()) else None
+    attached_kernel = _safe_load(k_path) if (kind == 'closed_loop' and k_path.exists()) else None
+
+    # Strictly bind sample_videos ONLY to the exact n=100 report that generated them
     vid_path = root / 'sample_videos_manifest.json'
     sample_videos = []
-    if kind == 'closed_loop' and fam == 'vla_adapter' and 'long' in report_id and vid_path.exists():
-        sample_videos = json.loads(vid_path.read_text(encoding='utf-8')).get('videos') or []
+    if report_id == 'closed_loop_vla_adapter_long_n100_v1' and vid_path.exists():
+        sample_videos = (_safe_load(vid_path) or {}).get('videos') or []
+
+    # Factual paired failure summary (honest when step-level rescue handoff logs weren't run)
+    n10_by_method = {
+        e['method_label']: e['paired']['n10']
+        for e in entries
+        if not e['is_baseline'] and e.get('paired') and e['paired'].get('n10', 0) > 0
+    }
+    rescue_summary = data.get('rescue_summary') or {
+        'mode': 'paired_only',
+        'total_n10': sum(n10_by_method.values()),
+        'n10_by_method': n10_by_method,
+        'note': '当前报告已完成逐局配对退化统计（未运行 FP16 逐步接管重放；如需定位具体不可逆步，请对失败回合执行 embodiq rescue）。',
+    }
+
     return {
         'schema_version': 'report.v1',
         'report_id': report_id,
@@ -412,4 +482,5 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         'attached_selector': attached_selector,
         'attached_kernel': attached_kernel,
         'sample_videos': sample_videos,
+        'rescue_summary': rescue_summary,
     }

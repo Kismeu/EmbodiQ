@@ -26,9 +26,10 @@ const methodNames = {
   rtn_triton: 'RTN · Triton', smoothquant_int8: 'SmoothQuant INT8', fp8_e4m3fn: 'FP8 E4M3FN'
 };
 function prettyMethod(id, label) {
-  if (!id) return label || '—';
+  if (label?.trim() && label !== id) return label;
+  if (!id) return '—';
   if (id.includes(' ')) return id;
-  return methodNames[id] || (label && label !== id ? label : id.replaceAll('_', ' ').toUpperCase());
+  return methodNames[id] || id.replaceAll('_', ' ').toUpperCase();
 }
 const methodLabel = r => prettyMethod(r.method_id, r.method_label);
 function prettyScene(id) {
@@ -82,7 +83,11 @@ const memory = row => row.kernel?.peak_vram_mib;
 const success = row => rate(row.sr, row.n, row.ci95);
 const invalid = row => row.paired?.gate?.status === 'invalid' || row.provenance?.validation_status === 'INVALID';
 const delta = pair => rate(pair?.delta_sr, pair?.n, pair?.delta_ci95, ' 点');
-const regression = gate => rate(gate?.crr, gate?.n_fp_ok, gate?.ci95, '%', gate?.ucb95);
+function regression(row) {
+  if (row.is_baseline) return '—（基线）';
+  const gate = row.paired?.gate;
+  return invalid(row) ? '—' : rate(gate?.crr, gate?.n_fp_ok, gate?.ci95, '%', gate?.ucb95);
+}
 const riskHeader = '退化风险 (≤5%)';
 function riskInfo(row) {
   const gate = row.paired?.gate;
@@ -100,10 +105,11 @@ const risk = row => badge(...riskInfo(row));
 
 // The API supplies all estimates, intervals, paired counts and risk decisions.
 const columns = [
-  ['模型', r => r.model], ['数据集', r => r.benchmark], ['量化方法', methodLabel],
+  ['模型', r => r.model], ['数据集', r => r.benchmark], ['实验 / 日期', r => r.provenance?.date],
+  ['量化方法', methodLabel],
   ['精度/范围', r => r.precision], ['成功率 (n · 95% CI)', r => r.sr],
   ['相对 FP16', r => invalid(r) ? null : r.paired?.delta_sr],
-  ['原任务退化率', r => r.paired?.gate?.crr, '基线成功、量化后失败的回合数，除以基线成功的回合数。'],
+  ['原任务退化率', r => r.is_baseline ? null : r.paired?.gate?.crr, '基线成功、量化后失败的回合数，除以基线成功的回合数。'],
   ['单步耗时 (ms)', latency], ['峰值显存 (MiB)', memory], [riskHeader, r => riskInfo(r)[0]]
 ];
 let board, referenceRows, sortKey = -1, direction = 1, budgeted = false, filterTimer;
@@ -162,9 +168,11 @@ function renderRows() {
   }).join('') + '<th>详情</th></tr>';
   $('scores').tBodies[0].innerHTML = rows.map(r => `<tr>
     <td title="${esc(r.hardware)}">${esc(r.model)}</td><td>${esc(r.benchmark)}</td>
+    <td class="experiment" title="${esc(r.provenance?.date)}">n=${esc(r.n)} · ${esc(r.provenance?.date?.slice(5, 10))}
+      ${r.is_primary === false ? '<small class="old-version">[旧版]</small>' : ''}</td>
     <td>${esc(methodLabel(r))}</td><td>${esc(r.precision)}</td>
     <td class="meter" style="--fill:${percent(r.sr)};--bar:${barColor(r)}">${success(r)}</td>
-    <td>${invalid(r) ? '—' : delta(r.paired)}</td><td>${invalid(r) ? '—' : regression(r.paired?.gate)}</td>
+    <td>${invalid(r) ? '—' : delta(r.paired)}</td><td>${regression(r)}</td>
     <td>${num(latency(r))}<small>${r.kernel?.p95_ms != null ? '核 P95' : r.query_p50_ms != null ? '查询 P50' : ''}</small></td>
     <td title="${r.kernel ? esc(r.kernel.kernel_id) : '未测峰值显存'}">${num(memory(r))}${memory(r) == null && r.weights_mib != null ? `<small>权重 ${num(r.weights_mib)}</small>` : ''}</td>
     <td>${risk(r)}</td>
@@ -177,7 +185,7 @@ $('scores').tHead.onclick = event => {
   const button = event.target.closest('button');
   if (!button) return;
   const key = Number(button.dataset.sort);
-  direction = key === sortKey ? -direction : (key < 4 ? 1 : -1);
+  direction = key === sortKey ? -direction : (key < 5 ? 1 : -1);
   sortKey = key;
   renderRows();
   $('scores').parentElement.scrollTop = 0;
@@ -186,7 +194,8 @@ $('scores').tHead.onclick = event => {
 
 async function loadBoard(query, version) {
   // Restore numeric inputs before awaiting the response so a second edit cannot be overwritten.
-  for (const input of filters.querySelectorAll('input')) input.value = query.get(input.name) || '';
+  for (const input of filters.querySelectorAll('input[type=number]')) input.value = query.get(input.name) || '';
+  filters.elements.include_superseded.checked = query.get('include_superseded') === '1';
   const scope = new URLSearchParams(query);
   scope.delete('max_vram_mib');
   scope.delete('max_latency_ms');
@@ -230,7 +239,10 @@ filters.oninput = event => {
 filters.onsubmit = event => { event.preventDefault(); applyFilters(); };
 filters.onreset = event => {
   event.preventDefault();
-  for (const field of filters.elements) if (field.name) field.value = '';
+  for (const field of filters.elements) {
+    if (field.type === 'checkbox') field.checked = false;
+    else if (field.name) field.value = '';
+  }
   applyFilters();
 };
 
@@ -249,15 +261,17 @@ function setChartGroups() {
     if (!groups.has(row.report_id)) groups.set(row.report_id, []);
     groups.get(row.report_id).push(row);
   }
-  const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
-  groupPicker.innerHTML = ordered.map(rows => {
+  const meta = new Map(board.reports.map(r => [r.report_id, r]));
+  groupPicker.innerHTML = [...groups.values()].map(rows => {
     const r = rows[0];
-    const duplicate = ordered.some(([x]) => x !== r && x.model === r.model && x.benchmark === r.benchmark);
-    const name = [r.model, r.benchmark, duplicate && 'n=' + r.n, rows.length + ' 条'].filter(Boolean);
+    const info = meta.get(r.report_id);
+    const n = info?.min_n != null && info.min_n !== info.max_n ? info.min_n + '–' + info.max_n : r.n;
+    const name = [r.model, r.benchmark, 'n=' + n, rows.length + ' 条', r.is_primary === false && '[旧版]'].filter(Boolean);
     return option(r.report_id, name.join(' · '));
   }).join('');
-  if (ordered.length > 1) groupPicker.add(new Option('全部分组 · ' + board.entries.length + ' 条', ''));
-  groupPicker.disabled = ordered.length < 2;
+  if (groups.has(board.primary_report_id)) groupPicker.value = board.primary_report_id;
+  if (groups.size > 1) groupPicker.add(new Option('全部分组 · ' + board.entries.length + ' 条', ''));
+  groupPicker.disabled = groups.size < 2;
 }
 groupPicker.onchange = drawChart;
 
@@ -422,11 +436,11 @@ function kernelChart() {
     (!model.value || k.model === model.value || families.has(k.model_family)));
   const isBase = k => /^(bf16|fp16)$/i.test(k.kernel_id);
   const base = rows.find(isBase);
-  const label = k => isBase(k) ? 'BF16 基线' : prettyMethod(k.kernel_id, k.label);
+  const label = k => isBase(k) ? 'FP16 / BF16 基线' : prettyMethod(k.kernel_id, k.label);
   const metrics = [['P50 (ms)', 'p50_ms', blue], ['P95 (ms)', 'p95_ms', '#93C5FD'], ['峰值显存 (MiB)', 'peak_vram_mib', teal]];
   return {
-    caption: '左侧比较单步耗时，右侧比较峰值显存，虚线分别标出 BF16 的中位耗时和峰值显存。',
-    legend: metrics.map(([name, , color]) => key(color, name)).join('') + (base ? key(ink, 'BF16 基线', true) : ''),
+    caption: '左侧比较单步耗时，右侧比较峰值显存，虚线标出基线的中位耗时和峰值显存。',
+    legend: metrics.map(([name, , color]) => key(color, name)).join('') + (base ? key(ink, 'FP16 / BF16 基线', true) : ''),
     height: rows.length && Math.max(220, rows.length * 58 + 44),
     option: {
       grid: [{...grid, right: '46%'}, {...grid, left: '61%', right: 58}],
@@ -537,6 +551,10 @@ async function loadCreate(_query, version) {
   if (recipes.some(r => r.path === path)) $('recipe').value = path;
   savedRecipe = null;
   useRecipe();
+  if (readOnly) {
+    for (const field of createForm.elements) field.disabled = true;
+    return;
+  }
   preview();
 }
 
@@ -598,6 +616,14 @@ const pairHead = ['配对数 n', '均成功 n11', '退化 n10', '新增 n01', '�
 const pairCounts = p => [p.n, p.n11, p.n10, p.n01, p.n00].map(v => num(v, 0));
 
 function attribution(summary) {
+  if (summary?.mode === 'paired_only') {
+    const counts = Object.entries(summary.n10_by_method);
+    return `<section class="paired-summary">
+      <strong>各方法合计退化 ${esc(summary.total_n10)} 局（n10）</strong>
+      ${counts.length ? `<ul>${counts.map(([name, count]) =>
+        `<li>${esc(name)} <b>${esc(count)} 局</b></li>`).join('')}</ul>` : ''}
+      <p>${esc(summary.note)}</p></section>`;
+  }
   const groups = summary?.groups || (summary ? [summary] : []);
   if (!groups.length) return empty('未提供接管分析，无法判定失败类型。');
   return table(['模型 / 方法', '已分析 / 失败', '拖延型', '不可逆转折', '转折中位步', '非量化引入'], groups.map(g => {
@@ -701,7 +727,7 @@ function kernelTable(kernel) {
 function closedLoop(entries, raw) {
   const {sample_videos: episodes, attached_kernel: kernel} = report;
   const rows = entries.map(r => [esc(methodLabel(r)), success(r), invalid(r) ? '—' : delta(r.paired),
-    invalid(r) ? '—' : regression(r.paired?.gate), risk(r), num(latency(r)), num(memory(r))]);
+    regression(r), risk(r), num(latency(r)), num(memory(r))]);
   const paired = entries.filter(r => !r.is_baseline && r.paired);
   const pairs = paired.map(r => [esc(methodLabel(r)), ...pairCounts(r.paired), esc(r.provenance.validation_status)]);
   const buttons = paired.map((r, i) => {
@@ -1077,106 +1103,46 @@ async function doctor(version) {
       ${facts({证据: c.evidence, 'FP16 对照': c.fp16_ref, 建议: c.recommendation})}</section>`).join('');
 }
 
-async function compareForm(version) {
-  const pairs = caps.comparison_pairs;
-  const sources = [];
-  if (pairs) {
-    sources.push({name: '快照配对记录', path: 'snapshot', models: unique(pairs.map(([model]) => model))});
-  } else {
-    const {plugins} = await api('plugins');
-    if (version !== tabRevision) return;
-    for (const r of runs.filter(r => r.phase === 'complete')) {
-      sources.push({name: runName(r), path: r.path || r.run_id, models: r.models, methods: r.methods});
-    }
-    if (caps.baseline_path) sources.push({name: '平台基线', path: caps.baseline_path,
-      methods: unique(['fp16', ...(caps.baseline_methods || [])])});
-    for (const [method, pair] of Object.entries(report?.raw?.paired_comparisons || {})) {
-      const source = pair.sources;
-      if (!source) continue;
-      const models = [report.entries.find(r => r.method_id === method)?.model_family].filter(Boolean);
-      if (source.baseline && !sources.some(s => s.path === source.baseline)) {
-        sources.push({name: $('report-title').textContent + ' · FP16', path: source.baseline, models, methods: ['fp16']});
-      }
-      if (source.variant) sources.push({name: $('report-title').textContent + ' · ' + prettyMethod(method), path: source.variant, models, methods: [method]});
-    }
-    sources.push(...plugins.filter(p => p.path.endsWith('.jsonl')));
-  }
-  const purpose = '<p class="purpose">目的：将同一模型的「原版 FP16」与「所选量化方法」按相同任务和初始状态逐局对齐，直接对比量化弄坏了几局原本能做成的任务、耗时与显存分别变了多少。</p>';
-  if (!sources.length) {
-    bodyPanel.innerHTML = purpose + empty('暂无可配对记录，请先完成评测或导入逐局记录。');
+function compareForm() {
+  const entries = report?.entries || [];
+  const baseline = entries.find(e => e.is_baseline);
+  const variants = entries.filter(e => !e.is_baseline && e.paired);
+  if (!baseline || !variants.length) {
+    bodyPanel.innerHTML = empty('当前报告没有与 FP16 逐局配对的量化方法，无法比较。');
     return;
   }
-  const sides = ['baseline', 'variant'];
-  bodyPanel.innerHTML = purpose + `<form id="compare-form">
-    <p>${pairs ? '快照提供已配对的平台实验，选择模型和方法即可与 FP16 对比。' : '选择两组实验。服务端按任务和初始状态配对，校验通过后展示差值。'}</p>
-    <div class="columns">${sides.map((side, i) => `<fieldset><legend>${i ? '对比实验' : '基线实验'}</legend>
-      <label>实验来源<select name="${side}">${sources.map((s, j) => option(j, s.name || s.path)).join('')}</select></label>
-      <label>模型<select name="${side}_model"></select></label>
-      <label>方法<select name="${side}_method"></select></label>
-    </fieldset>`).join('')}</div>
-    <button class="primary" type="submit">开始对比</button></form><div id="comparison" role="status"></div>`;
-  const form = byId('compare-form'), fields = form.elements, result = byId('comparison');
-  function options(side) {
-    const source = sources[fields[side].value];
-    const model = fields[side + '_model'], method = fields[side + '_method'];
-    model.innerHTML = (source.models || caps.models).map(m => option(m)).join('');
-    const methods = source.methods || Object.keys(caps.methods).filter(m => caps.methods[m] === 'ready');
-    method.innerHTML = methods.map(m => option(m, prettyMethod(m))).join('');
-    if (side === 'baseline' && methods.includes('fp16')) method.value = 'fp16';
-    if (side === 'variant') method.value = methods.find(m => m !== fields.baseline_method.value) || methods[0];
+  bodyPanel.innerHTML = `<p class="purpose">对比本报告中相同任务、相同初态下的 FP16 和量化结果，核对退化与新增成功的回合，以及单步耗时和显存。</p>
+    <label class="compare-method">量化方法<select id="compare-method" name="variant_method">
+      ${variants.map(e => option(e.method_id, methodLabel(e))).join('')}
+    </select></label>
+    <div id="comparison" aria-live="polite"></div>`;
+  const select = byId('compare-method');
+  function renderComparison() {
+    const variant = variants[select.selectedIndex];
+    const raw = report.raw.paired_comparisons?.[variant.method_id];
+    const pair = variant.paired;
+    const sides = [baseline, variant];
+    const invalidPair = invalid(variant);
+    const resource = r => r.kernel?.p95_ms != null ? '核 P95' : r.query_p50_ms != null ? '查询 P50' : '';
+    byId('comparison').innerHTML = `<h3>原版 FP16（基准） vs 所选量化方案</h3>
+      ${table(['本次实验', esc(methodLabel(baseline)), esc(methodLabel(variant))], [
+        ['评测回合 n', ...sides.map(e => esc(e.n))],
+        ['成功率', ...sides.map(success)],
+        ['单步耗时 (ms)', ...sides.map(e => num(latency(e)) + ' ' + resource(e))],
+        ['峰值显存 (MiB)', ...sides.map(e => num(memory(e)))],
+        ['原任务退化率', ...sides.map(regression)]
+      ])}
+      ${invalidPair ? '<p class="warn pair-warning">配对校验未通过。下方仅列出报告原值，不能据此判断退化风险或显著性。</p>' : ''}
+      ${table(pairHead, [pairCounts(pair)])}
+      ${table(['成功率差 ΔSR（百分点 · 95% CI）', 'McNemar p-value'], [
+        [delta(raw || pair), esc(raw?.p_value ?? pair.p_value)]
+      ])}
+      ${raw?.by_task?.length ? '<details><summary>分任务明细</summary>' + taskTable(raw.by_task) + '</details>' : ''}`;
   }
-  function snapshotPair() {
-    const model = fields.baseline_model.value;
-    fields.variant_model.innerHTML = option(model);
-    fields.baseline_method.innerHTML = option('fp16', 'FP16');
-    fields.variant_method.innerHTML = pairs.filter(([m]) => m === model).map(([, method]) => option(method, prettyMethod(method))).join('');
-  }
-  if (sources.length > 1) fields.variant.value = '1';
-  sides.forEach(options);
-  if (pairs) snapshotPair();
-  form.onchange = event => {
-    result.replaceChildren();
-    if (sides.includes(event.target.name)) options(event.target.name);
-    if (pairs && event.target === fields.baseline_model) snapshotPair();
-  };
-  form.onsubmit = async event => {
-    event.preventDefault();
-    const body = Object.fromEntries(new FormData(form));
-    for (const side of sides) body[side] = sources[body[side]].path;
-    const button = form.querySelector('button');
-    button.disabled = true;
-    for (const fieldset of form.querySelectorAll('fieldset')) fieldset.disabled = true;
-    result.textContent = '正在配对…';
-    try {
-      const p = await api('compare', body);
-      if (p.validation?.status === 'INVALID') {
-        result.textContent = '配对校验未通过。' + (p.validation.errors || []).join(' ');
-        return;
-      }
-      const metrics = sides.map(side => {
-        const paired = report?.raw?.paired_comparisons?.[body.variant_method];
-        if (paired?.sources?.[side] === body[side]) return report.entries.find(e => e.method_id === body[side + '_method']);
-        return p.resources?.[side];
-      });
-      const referenceName = body.baseline_method === 'fp16' ? '原版 FP16（基准）' : prettyMethod(body.baseline_method) + '（基准）';
-      result.innerHTML = `<h3>${esc(referenceName)} vs 所选量化方案</h3>` +
-        table(['配对结果', '基线实验', '对比实验'], [
-          ['模型 · 方法', ...sides.map(side => esc(body[side + '_model'] + ' · ' + prettyMethod(body[side + '_method'])))],
-          ['仅该组成功', esc(p.n10) + '（n10）', esc(p.n01) + '（n01）'],
-          ['成功率差（百分点）', '参照', delta(p)],
-          ['单步耗时 (ms)', ...metrics.map(m => m ? num(latency(m)) : '—')],
-          ['峰值显存 (MiB)', ...metrics.map(m => num(m?.peak_vram_mib ?? m?.kernel?.peak_vram_mib))]
-        ]) + facts({'均成功 n11': p.n11, '均失败 n00': p.n00, '配对数 n': p.n}) +
-        (metrics.some(m => !m) ? '<p>「—」表示配对记录中没有对应的资源实测值。</p>' : '') +
-        (p.by_task?.length ? '<details><summary>分任务明细</summary>' + taskTable(p.by_task) + '</details>' : '');
-    } catch (error) {
-      result.textContent = error.message;
-    } finally {
-      button.disabled = false;
-      for (const fieldset of form.querySelectorAll('fieldset')) fieldset.disabled = false;
-    }
-  };
+  select.onchange = renderComparison;
+  renderComparison();
 }
+
 
 const tabButtons = all('#report-tabs button');
 const unavailable = {
@@ -1210,7 +1176,7 @@ async function showTab(name) {
   bodyPanel.innerHTML = empty('正在读取…');
   try {
     if (activeTab === 'doctor') await doctor(version);
-    else if (activeTab === 'compare') await compareForm(version);
+    else if (activeTab === 'compare') compareForm();
     else if (activeTab === 'layers') {
       const sel = report.attached_selector || report.raw;
       layerSelector();
@@ -1303,7 +1269,7 @@ async function loadRecords(query, version) {
   if (version !== revision) return;
   reports = [...catalog.reports].sort((a, b) => Number(!!b.has_selector) - Number(!!a.has_selector));
   runs = history.runs;
-  const id = query.get('report') || (!query.has('run') && reports.find(r => r.n_entries)?.report_id);
+  const id = query.get('report') || (!query.has('run') && reports.find(r => r.is_primary !== false && r.n_entries)?.report_id);
   run = id ? null : runs.find(r => r.run_id === query.get('run')) || runs[0];
   const selected = id || (!run && reports[0]?.report_id);
   renderRecords(selected);

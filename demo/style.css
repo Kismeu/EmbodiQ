@@ -119,12 +119,13 @@ main:has(#leaderboard:not([hidden])) { padding-top: 22px }
 #filters {
   display: grid;
   align-items: end;
-  grid-template-columns: 1.1fr 1fr 1.3fr 1.3fr .95fr .95fr auto;
+  grid-template-columns: 1.1fr 1fr 1.25fr 1.35fr .95fr .95fr auto auto;
   gap: 12px;
   padding: 12px var(--pad) 14px;
 }
 #filters label { font-size: 12px; gap: 4px; color: #475569 }
-#filters :is(input, select, button) { min-height: 34px; height: 34px; padding-block: 4px }
+#filters :is(input[type=number], select, button) { min-height: 34px; height: 34px; padding-block: 4px }
+#filters .inline-check { display: flex; height: 34px; align-items: center; gap: 6px; cursor: pointer; white-space: nowrap; padding-inline: 3px }
 #filters select { text-overflow: ellipsis }
 #filters button, #summary-strip dt, #chart-tabs button, #chart-key span { display: inline-flex; align-items: center; gap: 6px }
 #filters button { color: #334155; padding-inline: 12px; justify-content: center }
@@ -167,11 +168,13 @@ td small { margin-top: 2px; font-size: 11px }
 #scores th, #scores td { padding: 10px clamp(5px, .43vw, 14px) }
 #scores td:first-child, #scores th:first-child { padding-left: var(--pad) }
 #scores td:first-child { font-weight: 550 }
-#scores td:nth-child(3), #scores td:nth-child(4) { white-space: normal; min-width: 73px; max-width: 180px; overflow-wrap: anywhere }
-#scores td:nth-child(3) { min-width: 102px }
-#scores td:nth-child(8), #scores td:nth-child(9) { text-align: right; padding-right: 12px }
-#scores th:nth-child(8), #scores th:nth-child(9) { text-align: right }
-#scores th:nth-child(10) button { white-space: normal; word-break: keep-all }
+#scores .experiment { font-size: 11px; color: #475569 }
+#scores .old-version { color: #92400E; margin-top: 3px }
+#scores td:nth-child(4), #scores td:nth-child(5) { white-space: normal; min-width: 73px; max-width: 180px; overflow-wrap: anywhere }
+#scores td:nth-child(4) { min-width: 102px }
+#scores td:nth-child(9), #scores td:nth-child(10) { text-align: right; padding-right: 12px }
+#scores th:nth-child(9), #scores th:nth-child(10) { text-align: right }
+#scores th:nth-child(11) button { white-space: normal; word-break: keep-all }
 .badge[title] { cursor: help }
 #scores th:last-child, #scores td:last-child:not([colspan]) { position: sticky; right: 0; padding-right: var(--pad) }
 #scores th:last-child { z-index: 2 }
@@ -219,6 +222,9 @@ td small { margin-top: 2px; font-size: 11px }
 .choices label { display: flex; align-items: center; padding: 9px 12px; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; font-weight: 450 }
 .choices label:has(:checked) { background: var(--tint); color: var(--accent); border-color: #BFDBFE }
 .choices label:has(:disabled) { opacity: .6; cursor: not-allowed }
+#create-form fieldset:disabled { opacity: 1 }
+#create-form fieldset:disabled .choices label:has(:checked) { opacity: .9 }
+#create-form :is(input, select):disabled { opacity: .75; background-color: var(--soft) }
 .columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px }
 .workspace { display: grid; grid-template-columns: minmax(280px, 25%) minmax(0, 1fr); align-items: start; gap: 16px }
 #records { padding: 8px; max-height: calc(100vh - 108px); overflow: auto; scrollbar-width: thin; scrollbar-color: #CBD5E1 transparent }
@@ -299,10 +305,15 @@ dd { margin: 3px 0 0; font-size: 13px }
 #report-body .task-description { margin: 10px 0 14px; font-size: 13px; color: #475569; line-height: 1.6 }
 .kernel-details { margin-top: 22px; padding: 12px 14px; background: var(--soft); border: 1px solid var(--line); border-radius: 9px }
 .kernel-details summary { font-weight: 560; color: #334155 }
-#compare-form fieldset { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px }
-#compare-form legend { padding: 0 6px }
-#compare-form button { margin-top: 18px }
-
+.compare-method { display: flex; align-items: center; gap: 12px; white-space: nowrap }
+.compare-method select { width: auto; flex: 1; text-overflow: ellipsis }
+#comparison { color: var(--ink) }
+#report-body .pair-warning { color: #92400E; padding: 9px 12px; font-size: 13px; border-radius: 6px }
+.paired-summary { border: 1px solid var(--line); border-radius: 9px; background: var(--soft); padding: 14px }
+.paired-summary ul { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px }
+.paired-summary li { font-size: 12px; padding: 4px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 6px }
+.paired-summary b { margin-left: 6px }
+#report-body .paired-summary p { font-size: 12px; color: #475569; margin: 10px 0 0 }
 @media (min-width: 1401px) {
   #scores .rate small { white-space: nowrap }
 }
@@ -312,15 +323,15 @@ dd { margin: 3px 0 0; font-size: 13px }
   #scores th, #scores td { padding-inline: 5px }
   #scores th button { white-space: normal; word-break: keep-all }
   #scores .rate small span { display: block }
-  #scores td:nth-child(9) small { white-space: normal }
-  #scores td:nth-child(9) { min-width: 73px }
+  #scores td:nth-child(10) small { white-space: normal }
+  #scores td:nth-child(10) { min-width: 73px }
   #scores .badge { padding-inline: 5px }
   #scores .detail { padding-inline: 6px }
   #scores th:last-child, #scores td:last-child:not([colspan]) { box-shadow: -4px 0 7px #223c6010 }
 }
 @media (max-width: 1170px) {
   #summary-strip .summary-ci { display: none }
-  #filters { grid-template-columns: repeat(6, minmax(0, 1fr)) auto }
+  #filters { grid-template-columns: repeat(6, minmax(0, 1fr)) auto auto }
   #filters :is(select,button) { padding-inline: 6px }
   #summary-strip > div { padding-inline: 12px }
   #count::after { content: " · 左右滑动查看全部列" }
@@ -359,7 +370,7 @@ dd { margin: 3px 0 0; font-size: 13px }
   .tabs button { font-size: 13px }
   .board .heading { gap: 4px; padding-block: 13px }
   #generated { font-size: 11px }
-  #filters button { grid-column: 1 / -1 }
+  .compare-method { display: grid; gap: 5px }
   #summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 14px }
   #summary-strip > div:nth-child(odd) { border: none }
   #summary-strip strong { font-size: 17px }

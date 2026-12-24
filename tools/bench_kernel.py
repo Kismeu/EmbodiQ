@@ -34,6 +34,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument('--out', type=Path, default=None, help='output JSON path (auto-named under results/ if omitted)')
     args = ap.parse_args(argv)
 
+    if args.model != 'vla_adapter':
+        raise SystemExit(
+            f'bench-kernel currently ships a built-in runner for vla_adapter only (got --model {args.model}). '
+            'Add a model wrapper in tools/bench_kernel.py before benchmarking other architectures.'
+        )
+
     import torch
     if not torch.cuda.is_available():
         raise SystemExit('No CUDA device detected. Run bench-kernel on a CUDA GPU (e.g. RTX 4090 / Jetson Orin / A800).')

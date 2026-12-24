@@ -251,6 +251,7 @@ class Workbench:
             method=_g('method'),
             max_vram_mib=_f('max_vram_mib'),
             max_latency_ms=_f('max_latency_ms'),
+            include_superseded=_g('include_superseded') in {'1', 'true', 'yes'},
         )
 
     def doctor_report(self, report_id=None):

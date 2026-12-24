@@ -85,3 +85,13 @@ def test_real_workspace_results_aggregate():
     assert 'LIBERO-Long' in board['filters']['benchmarks']
     assert 'LIBERO-Plus' in board['filters']['benchmarks']
     assert len(board['kernels']) >= 5
+    # Round 2 P0 regression gates: n=100 supersedes n=40, and sample_videos bind strictly to n=100
+    primary = filter_leaderboard(board, model='VLA-Adapter', benchmark='LIBERO-Long')
+    assert all(e['report_id'] == 'closed_loop_vla_adapter_long_n100_v1' for e in primary['entries'])
+    rep100 = build_report('closed_loop_vla_adapter_long_n100_v1', results_dir)
+    rep40 = build_report('closed_loop_vla_adapter_long_v1', results_dir)
+    assert rep100 and len(rep100['sample_videos']) == 5
+    assert all(v['fp16_success'] and not v['quant_success'] for v in rep100['sample_videos'])
+    assert rep40 and rep40['sample_videos'] == []
+    rep_plus = build_report('closed_loop_vla_adapter_liberoplus_v1', results_dir)
+    assert rep_plus and rep_plus['attached_selector'] is None

@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EmbodiQ · 评测榜单</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=10">
+  <link rel="stylesheet" href="./style.css?v=11">
   <script defer src="./echarts.min.js"></script>
-  <script defer src="./demo-data.js?v=10"></script><script defer src="./demo.js?v=10"></script>
-  <script defer src="./app.js?v=10"></script>
+  <script defer src="./demo-data.js?v=11"></script><script defer src="./demo.js?v=11"></script>
+  <script defer src="./app.js?v=11"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -53,6 +53,7 @@
           <label>量化方法<select name="method"></select></label>
           <label>显存上限 (MiB)<input type="number" min="0" step="any" placeholder="不限" name="max_vram_mib"></label>
           <label>延迟上限 (ms)<input type="number" min="0" step="any" placeholder="不限" name="max_latency_ms"></label>
+          <label class="inline-check"><input type="checkbox" name="include_superseded" value="1">显示旧版本</label>
           <button type="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>重置</button>
         </form>
         <dl id="summary-strip" aria-label="当前筛选结果" aria-live="polite">
