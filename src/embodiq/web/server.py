@@ -233,6 +233,75 @@ class Workbench:
         except ValueError:
             return str(path)
 
+    def leaderboard(self, query=None):
+        board = build_leaderboard(self.results_root())
+        if not query:
+            return board
+        def _g(k):
+            v = query.get(k, [''])[0].strip()
+            return v or None
+        def _f(k):
+            v = _g(k)
+            return float(v) if v else None
+        return filter_leaderboard(
+            board,
+            model=_g('model'),
+            benchmark=_g('benchmark'),
+            hardware=_g('hardware'),
+            method=_g('method'),
+            max_vram_mib=_f('max_vram_mib'),
+            max_latency_ms=_f('max_latency_ms'),
+        )
+
+    def doctor_report(self):
+        return run_quant_doctor(self.results_root())
+
+    def list_recipes(self):
+        out = []
+        roots = [self.results_root(), self.uploads_root() / 'recipes']
+        for root in roots:
+            if not root.exists():
+                continue
+            for path in sorted(root.glob('*.json')):
+                try:
+                    doc = json.loads(path.read_text(encoding='utf-8'))
+                except Exception:
+                    continue
+                if isinstance(doc, dict) and isinstance(doc.get('keep_bf16'), list):
+                    out.append({
+                        'id': path.stem,
+                        'name': path.name,
+                        'path': str(path),
+                        'n_layers': len(doc['keep_bf16']),
+                        'budget': doc.get('budget'),
+                        'kept_params': doc.get('kept_params'),
+                        'source': doc.get('source', root.name),
+                    })
+        return {'recipes': out}
+
+    def save_recipe(self, body):
+        name = re.sub(r'[^a-zA-Z0-9._-]+', '_', str(body.get('name') or 'keep_bf16_custom')).strip('_')
+        if not name.endswith('.json'):
+            name += '.json'
+        layers = body.get('keep_bf16') or []
+        dest = self.uploads_root() / 'recipes' / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            'schema': 'keep_bf16_v1',
+            'keep_bf16': list(layers),
+            'budget': body.get('budget'),
+            'kept_params': body.get('kept_params'),
+            'source': body.get('source') or 'web_selector',
+        }
+        dest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        return {'id': dest.stem, 'name': dest.name, 'path': str(dest), 'n_layers': len(layers)}
+
+    def report_detail(self, report_id):
+        rep = build_report(report_id, self.results_root())
+        if rep is None:
+            raise APIError(404, f'未找到报告: {report_id}')
+        return rep
+
     def diagnostics(self):
         root = self.results_root
         return {'reports': [{'name': path.name, 'path': self._display_path(path),
@@ -291,7 +360,7 @@ class Workbench:
                             if path.suffix.lower() in {'.py', '.json', '.jsonl'}]}
 
     def selection(self, body):
-        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name'}:
+        if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name', 'recipe'}:
             raise APIError(400, '请求包含未知字段')
         for field in ('models', 'methods', 'suites'):
             value = body.get(field)
@@ -313,6 +382,8 @@ class Workbench:
         except (ValueError, KeyError, TypeError) as exc:
             raise APIError(400, str(exc)) from exc
         self.assets.apply(cfg, body.get('weights', {}))
+        if body.get('recipe'):
+            cfg['recipe_keep_file'] = str(body['recipe'])
         return cfg, gpus, wait
 
     def preview(self, body):
@@ -1130,6 +1201,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
+            if route == ['api', 'doctor'] and not post:
+                return self.reply(200, app.doctor_report())
+            if route == ['api', 'recipes']:
+                return self.reply(201 if post else 200, app.save_recipe(body) if post else app.list_recipes())
+            if route == ['api', 'leaderboard'] and not post:
+                return self.reply(200, app.leaderboard(parse_qs(url.query, keep_blank_values=False)))
+            if route == ['api', 'reports'] and not post:
+                return self.reply(200, {'reports': app.leaderboard()['reports']})
+            if len(route) == 3 and route[:2] == ['api', 'reports'] and not post:
+                return self.reply(200, app.report_detail(route[2]))
             if route == ['api', 'diagnostics'] and not post:
                 return self.reply(200, app.diagnostics())
             if route == ['api', 'compare'] and post:

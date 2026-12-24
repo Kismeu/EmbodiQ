@@ -75,9 +75,10 @@ def test_diagnostics_skips_hidden_reports(http, app, tmp_path):
 def test_run_workflow_exposes_registered_methods():
     html = Path('src/embodiq/web/static/index.html').read_text()
     js = Path('src/embodiq/web/static/app.js').read_text()
-    assert all(f'href="#{step}"' in html for step in ('assets', 'run', 'results', 'diagnostics'))
-    assert all(f'{method}:' in js for method in ('gptq', 'smoothquant', 'fp8'))
-    assert "routeAliases = {create:'run',tasks:'run',episodes:'diagnostics'}" in js
+    assert all(f'href="#{step}"' in html for step in ('leaderboard', 'create', 'runs', 'assets'))
+    from embodiq.core.leaderboard import METHOD_REGISTRY
+    assert all(method in METHOD_REGISTRY for method in ('gptq', 'smoothquant', 'fp8'))
+    assert all(k not in js for k in ('lbUpper', 'lbCohort', 'lbMethods'))
 
 
 def test_echarts_bundle_is_served_offline(http):

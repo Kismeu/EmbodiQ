@@ -1,0 +1,87 @@
+"""Tests for Python single-source leaderboard and report aggregation."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from embodiq.core.leaderboard import (
+    build_leaderboard,
+    build_report,
+    clopper_pearson_ucb95,
+    filter_leaderboard,
+    risk_gate,
+    wilson_ci95,
+)
+
+
+def test_exact_binomial_and_wilson_math():
+    lo, hi = wilson_ci95(23, 36)
+    assert 0.47 < lo < 0.49 and 0.77 < hi < 0.79
+    # 0 regressions out of 59 FP successes => UCB <= 0.05 (PASS)
+    assert clopper_pearson_ucb95(0, 59) <= 0.05
+    assert risk_gate(0, 59)['status'] == 'pass'
+    # 0 regressions out of 23 FP successes => UCB > 0.05 (insufficient)
+    assert clopper_pearson_ucb95(0, 23) > 0.05
+    assert risk_gate(0, 23)['status'] == 'insufficient'
+    # 3 regressions out of 23 FP successes => CRR > 0.05 (fail)
+    g = risk_gate(3, 23)
+    assert g['status'] == 'fail' and abs(g['crr'] - 3 / 23) < 1e-3
+    assert risk_gate(0, 100, valid=False)['status'] == 'invalid'
+
+
+def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
+    sample = {
+        'schema': 'closed_loop_v1',
+        'model': 'NewPolicy-3B',
+        'benchmark': 'SIMPLER',
+        'task_suite': 'simpler_widowx',
+        'device': 'Jetson AGX Orin',
+        'seed': 7,
+        'groups': {
+            'fp16': {'label': 'FP16', 'n': 100, 'success': 80, 'sr': 0.80, 'query_p50_ms': 42.0, 'weights_mib': 6000},
+            'my_custom_w4': {'label': 'MyCustom W4', 'n': 100, 'success': 79, 'sr': 0.79, 'query_p50_ms': 28.0, 'weights_mib': 2100},
+        },
+        'paired_comparisons': {
+            'my_custom_w4': {
+                'n': 100, 'n11': 79, 'n10': 1, 'n01': 0, 'n00': 20,
+                'delta_sr': -0.01, 'delta_ci95': [-0.03, 0.01], 'p_value': 1.0,
+                'by_task': [{'task_id': 3, 'n10': 1}],
+                'validation': {'status': 'VALID'},
+            },
+        },
+    }
+    (tmp_path / 'closed_loop_newpolicy_simpler.json').write_text(json.dumps(sample))
+
+    board = build_leaderboard(tmp_path)
+    assert board['schema_version'] == 'leaderboard.v1'
+    assert board['filters']['models'] == ['NewPolicy-3B']
+    assert board['filters']['benchmarks'] == ['SIMPLER']
+    assert board['filters']['hardware'] == ['Jetson AGX Orin']
+    assert len(board['entries']) == 2
+
+    custom = next(e for e in board['entries'] if e['method_id'] == 'my_custom_w4')
+    assert custom['method_label'] == 'MyCustom W4'
+    assert custom['paired']['n10_tasks'] == [3]
+    assert custom['paired']['gate']['status'] == 'insufficient'  # 1/80 UCB ~0.058 > 0.05
+    assert custom['provenance']['hardware_tier'] == 'edge'
+
+    # Filtering by latency/VRAM works cleanly
+    fast = filter_leaderboard(board, max_latency_ms=30.0)
+    assert [e['method_id'] for e in fast['entries']] == ['my_custom_w4']
+
+    # Single report lookup works
+    rep = build_report('closed_loop_newpolicy_simpler', tmp_path)
+    assert rep is not None and rep['kind'] == 'closed_loop' and len(rep['entries']) == 2
+
+
+def test_real_workspace_results_aggregate():
+    results_dir = Path('/workspace/embodiq/results')
+    if not results_dir.exists():
+        return
+    board = build_leaderboard(results_dir)
+    assert len(board['entries']) >= 20
+    assert 'VLA-Adapter' in board['filters']['models']
+    assert 'OpenVLA-7B' in board['filters']['models']
+    assert 'LIBERO-Long' in board['filters']['benchmarks']
+    assert 'LIBERO-Plus' in board['filters']['benchmarks']
+    assert len(board['kernels']) >= 5
