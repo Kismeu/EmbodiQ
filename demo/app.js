@@ -5,8 +5,9 @@ const methodNames = {fp16:'原始精度', rtn:'四位量化（RTN）', rtn_mixed
 const suiteNames = {libero_spatial:'空间关系', libero_object:'目标物体', libero_goal:'任务目标', libero_10:'长时程操作'};
 const suiteDescriptions = {libero_spatial:'理解物体的位置关系',libero_object:'识别并操作指定物体',libero_goal:'根据指令完成目标',libero_10:'连续完成多步操作'};
 const phases = {planned:'等待开始',starting:'正在启动',preflight:'检查模型与输入',waiting_for_gpu:'等待空闲显卡',running:'正在评测',complete:'已完成',blocked:'需要处理',failed:'运行失败',stopped:'已停止',interrupted:'运行中断',pending:'等待开始'};
-const pageInfo = {assets:['资产与扩展','上传权重、量化插件、诊断报告和逐局记录。'],run:['评测运行','配置评测并监控实验进度。'],results:['结果与对比','查看逐局对比、成功率和资源结果。'],diagnostics:['深度诊断','核一致性、析因回放、激活漂移与失败归因。']};
+const pageInfo = {leaderboard:['公开主榜单','低比特量化的能力保留与资源实测。'],assets:['资产与扩展','上传权重、量化插件、诊断报告和逐局记录。'],run:['评测运行','配置评测并监控实验进度。'],results:['结果与对比','查看逐局对比、成功率和资源结果。'],diagnostics:['深度诊断','核一致性、析因回放、激活漂移与失败归因。']};
 const routeAliases = {create:'run',tasks:'run',episodes:'diagnostics'};
+routeAliases.configure='run';
 let token='', current='', state=null, allRuns=[], refreshing=false, previewRevision=0, reportRevision=0, submitting=false, reportData=null, reportSuite='all', reportMethod='rtn', readingReport=false,reportMode='performance',tradeoffMetric='steady_nvml_gib';
 let lastPreview=null,gpuMemoryRequest=null,gpuMemoryRevision=0,gpuMemorySelection=null;
 let gpuListLoading=false,gpuListSelection=null;
@@ -438,7 +439,7 @@ async function logs(){
 }
 async function refresh(){
   if(refreshing)return;refreshing=true;
-  try{const data=await api('runs');allRuns=data.runs.filter(run=>run.profile==='formal');$('connection').textContent='已连接 · 每 3 秒更新';$('connection').className='online';
+  try{const data=await api('runs');allRuns=data.runs.filter(run=>run.profile==='formal');$('connection').textContent=window.EMBODIQ_DEMO?'离线演示 · 只读':'已连接 · 每 3 秒更新';$('connection').className='online';
     if(!allRuns.some(run=>run.run_id===current)){current=allRuns[0]?.run_id||'';clearReport();}
     const options=allRuns.length?allRuns.map(run=>[runLabel(run),run.run_id]):[['暂无实验','']];
     setOptions('runs',options,current);setOptions('report-run',options,current);setEpisodeRuns(options);
@@ -462,10 +463,11 @@ async function runDiagnosticCompare(){
   finally{$('diag-compare').disabled=false;}
 }
 function shortLayer(name){return String(name||'').replace(/^model\./,'').replace(/^language_model\.model\.layers\./,'llm.L').replace(/^vision_backbone\.fused_featurizer\.blocks\./,'siglip.B').replace(/^vision_backbone\.featurizer\.blocks\./,'dino.B').replace(/^action_head\.model\.mlp_resnet_blocks\./,'act.B');}
-function chartPanel(title,height=300){
+function chartPanel(title,height=300,host){
   const section=node('section',undefined,'diagnostic-chart');
   if(title)section.append(node('h3',title));
   const el=node('div',undefined,'echarts-canvas');el.style.height=height+'px';section.append(el);
+  if(host)$(host).append(section);
   const chart=echarts.init(el,null,{renderer:'svg'});
   const fit=()=>{if(el.clientWidth>0)chart.resize();};
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(fit).observe(el);
@@ -648,6 +650,7 @@ function renderDiagnosticReport(report){
 async function loadDiagnostics(){
   const data=await api('diagnostics');
   diagnosticsState.reports=(data.reports||[]).slice().sort((a,b)=>{const ia=REPORT_ORDER.indexOf(a.name),ib=REPORT_ORDER.indexOf(b.name);return (ia<0?999:ia)-(ib<0?999:ib);});
+  showLeaderboard();
   setDiagnosticOptions('diag-report',diagnosticsState.reports.map(x=>x.path),diagnosticsState.reports.map(reportTitle));
   const preferred=diagnosticsState.reports.find(x=>x.name==='closed_loop_vla_adapter_liberoplus_v1.json')||diagnosticsState.reports[0];
   if(preferred){$('diag-report').value=preferred.path;renderDiagnosticReport(preferred.report);}
@@ -684,24 +687,243 @@ function initDiagnostics(caps){
   $('diag-upload-button').onclick=async()=>{const file=$('diag-upload').files[0];if(!file)return;$('diag-upload-button').disabled=true;$('diag-upload-status').textContent='正在上传…';
     try{const content=await file.text(),data=await api('plugins',{name:file.name,content});$('diag-upload-status').textContent='已保存 '+data.path;syncCapabilities(await api('capabilities'));await loadDiagnostics();}
     catch(e){$('diag-upload-status').textContent='';notice(e.message);}finally{$('diag-upload-button').disabled=false;}};
-  if($('results-to-diag'))$('results-to-diag').onclick=()=>{location.hash='#diagnostics';};
   showDiagnosticTab(location.hash==='#episodes'?'episodes':'layers');
   loadDiagnostics().catch(e=>notice(e.message));
 }
 
+// Each Plus task ID identifies one rollout in these two panels.
+const lbMethods = {
+  smoothquant_guarded_512:['SmoothQuant','SmoothQuant Guarded'],
+  rtn_fine_5pct:['RTN + Fine','RTN + Fine+Interaction','blue'],
+  fp8:['FP8','FP8 E4M3FN','amber'],
+  rtn_uniform:['RTN','Uniform RTN W4'],
+  rtn_isolated_5pct:['Isolated','RTN + Isolated'],
+  gptq:['GPTQ-64','GPTQ-64','orange'],
+  gptq_512:['GPTQ-512','GPTQ-512','violet'],
+  awq_512:['AWQ','AWQ W4']
+};
+const lbPct = x => fmtPct(x,2);
+const lbPP = x => (x > 0 ? '+' : '') + (x*100).toFixed(2);
+const lbShift = r => r.cleanRank===r.rank ? '持平' : (r.cleanRank>r.rank?'↑':'↓') + Math.abs(r.cleanRank-r.rank);
+
+// One-sided 95% Clopper–Pearson upper limit: P(X <= k | p = upper) = 0.05.
+function lbUpper(k,n){
+  if(k===n)return 1;
+  if(!k)return 1-Math.pow(.05,1/n);
+  // Sum down from k so that the first term does not underflow near p = 1.
+  let logChoose=0,lo=k/n,hi=1;
+  for(let j=1;j<=k;j++)logChoose+=Math.log((n-j+1)/j);
+  for(let step=0;step<44;step++){
+    const p=(lo+hi)/2;
+    let term=Math.exp(logChoose+k*Math.log(p)+(n-k)*Math.log1p(-p)),cdf=term;
+    for(let j=k;j>0;j--){
+      term*=j*(1-p)/((n-j+1)*p);
+      cdf+=term;
+    }
+    if(cdf>.05)lo=p;else hi=p;
+  }
+  return hi;
+}
+function lbGate(lost,n,valid=true){
+  if(!valid||!n)return ['无效','配对不一致或缺少基线成功样本'];
+  const upper=lbUpper(lost,n),keptUpper=lbUpper(n-lost,n);
+  return [upper<=.05?'通过':keptUpper<.95?'超限':'证据不足',
+    `丢失 ${lost}/${n} · 单侧 95% 下界 ${lbPct(1-keptUpper)} · 上界 ${lbPct(upper)}`];
+}
+
+function lbCohort(long,plus,n){
+  const ids=n===36?Object.keys(lbMethods):['rtn_fine_5pct','rtn_isolated_5pct','rtn_uniform'];
+  const pairs=plus.paired_comparisons;
+  const keyed=id=>new Map(pairs[id].by_task.map(t=>[t.suite+'/'+t.task_id,t]));
+  // Use a fixed panel, never choose a different intersection per method.
+  const keys=[...keyed(n===36?'gptq':'rtn_uniform').keys()], baseline=keyed('rtn_uniform');
+  const fp=keys.map(k=>{const t=baseline.get(k);return t.n11+t.n10;});
+  const successes=fp.reduce((a,b)=>a+b,0);
+  const ref={id:'fp16',name:'FP16 基线',clean:long.fp16.sr,sr:successes/n,p50:long.fp16.query_p50_ms};
+  const rows=ids.map(id=>{
+    const [short,name,color='slate']=lbMethods[id],data=keyed(id);
+    const trials=keys.map(k=>data.get(k));
+    const valid=keys.length===n&&trials.every((t,i)=>t?.n===1&&t.n11+t.n10===fp[i]);
+    const count=field=>valid?trials.reduce((sum,t)=>sum+t[field],0):NaN;
+    const n11=count('n11'),n10=count('n10'),n01=count('n01');
+    const clean=long[id].sr,sr=(n11+n01)/n;
+    return {id,short,name,color,n11,n10,n01,clean,sr,crr:n10/successes,
+      erl:(ref.sr-sr)-(ref.clean-clean),p50:long[id].query_p50_ms,gate:lbGate(n10,successes,valid)};
+  });
+  const rank=(row,key)=>1+rows.filter(other=>other[key]>row[key]).length;
+  rows.forEach(row=>{row.cleanRank=rank(row,'clean');row.rank=rank(row,'sr');});
+  return {n,successes,ref,rows:rows.sort((a,b)=>a.rank-b.rank)};
+}
+
+function lbSummary(rows,kernels){
+  const pairs=rows.flatMap((a,i)=>rows.slice(i+1).map(b=>[a,b]));
+  const strict=pairs.filter(([a,b])=>a.clean!==b.clean&&a.sr!==b.sr);
+  const flips=strict.filter(([a,b])=>(a.clean-b.clean)*(a.sr-b.sr)<0).length;
+  const regret=Math.max(...pairs.filter(([a,b])=>a.clean===b.clean).map(([a,b])=>Math.abs(a.sr-b.sr)));
+  const {rtn_uniform:rtn,rtn_isolated_5pct:iso,gptq,gptq_512:g512}=Object.fromEntries(rows.map(r=>[r.id,r]));
+  $('lb-reversal').textContent=lbPct(flips/strict.length);
+  $('lb-pairs').textContent=`${flips}/${strict.length} 严格可比对 · 排除 ${pairs.length-strict.length} 对并列`;
+  $('lb-regret').textContent=(100*regret).toFixed(2)+' pp';
+  $('lb-risk-ratio').textContent=(iso.crr/rtn.crr).toFixed(2)+'×';
+  $('lb-risk-note').textContent=`同为 ${lbPct(rtn.sr)} · Isolated ${lbPct(iso.crr)} vs RTN ${lbPct(rtn.crr)}`;
+  $('lb-faster').textContent=`${kernels.filter(k=>k.p50_ms<kernels[0].p50_ms).length} / ${kernels.length-1}`;
+  $('lb-speed-note').textContent=`A800 · batch=1 · P50 基线 ${kernels[0].p50_ms.toFixed(2)} ms`;
+  $('lb-swing').textContent=`领先 ${((gptq.clean-g512.clean)*100).toFixed(2)} pp → 落后 ${((g512.sr-gptq.sr)*100).toFixed(2)} pp`;
+}
+
+function lbSlope(chart,rows,c){
+  // Ranks stay tied. Distinct label lanes keep all eight methods readable.
+  const clean=[...rows].sort((a,b)=>b.clean-a.clean);
+  const tips=r=>`<b>${r.name}</b><br>干净 SR　${lbPct(r.clean)}　#${r.cleanRank}<br>扰动 SR　${lbPct(r.sr)}　#${r.rank}<br>ERL　${lbPP(r.erl)} pp　·　${lbShift(r)}`;
+  function layout(compact){
+    const gutter=compact?101:168;
+    return {grid:{left:gutter,right:gutter,top:15,bottom:15},series:rows.map((r,i)=>{
+      const left=clean.indexOf(r),highlight=r.color!=='slate',color=c[r.color];
+      function end(x,y,rank,sr){
+        const name=`{name|${r.short}}`,place=`{rank|#${rank}}`,score=`{score|${lbPct(sr)}}`;
+        return {value:[x,y],symbolSize:highlight?9:7,label:{show:true,position:x?'right':'left',distance:7,
+          formatter:compact?(x?place+name:name+place)+'\n'+score:(x?place+name+score:score+name+place),
+          rich:{
+            name:{color:highlight?color:c.text,width:compact?69:82,fontWeight:highlight?650:500,fontSize:compact?10:12,align:x?'left':'right'},
+            rank:{color:highlight?color:c.text,width:compact?18:23,fontSize:compact?10:12,fontWeight:700,align:x?'left':'right'},
+            score:{color:c.muted,width:compact?87:48,fontSize:compact?10:11,lineHeight:12,align:x?'right':'left'}
+          }}};
+      }
+      return {name:r.name,type:'line',smooth:.36,smoothMonotone:'x',triggerLineEvent:true,
+        symbol:'circle',symbolSize:0,z:highlight?4:2,lineStyle:{color,width:highlight?3:1.7,opacity:highlight?1:.72},
+        itemStyle:{color,borderColor:c.paper,borderWidth:1},emphasis:{focus:'series',lineStyle:{width:4}},
+        data:[end(0,left,r.cleanRank,r.clean),[.13,left],[.87,i],end(1,i,r.rank,r.sr)]};
+    })};
+  }
+  chart.setOption({baseOption:{animation:false,xAxis:{type:'value',show:false,min:0,max:1},
+    yAxis:{type:'value',show:false,min:0,max:rows.length-1,inverse:true},
+    tooltip:{confine:true,formatter:p=>tips(rows[p.seriesIndex])},...layout(false)},
+    media:[{query:{maxWidth:475},option:layout(true)},{option:layout(false)}]});
+}
+
+function lbScatter(chart,kernels,c){
+  const memory=$('lb-memory'),latency=$('lb-latency');
+  const axis={type:'value',axisLine:{show:false},axisTick:{show:false},axisLabel:{color:c.muted,fontSize:11},
+    splitLine:{lineStyle:{color:c.grid,type:'dashed'}}};
+  chart.setOption({animation:false,grid:{top:12,left:48,right:20,bottom:48},
+    xAxis:{...axis,min:50,max:250,interval:50,name:'P95 延迟 (ms)',nameLocation:'middle',nameGap:29,nameTextStyle:{color:c.text}},
+    yAxis:{...axis,min:2000,max:4000,interval:500},
+    tooltip:{confine:true,formatter:({data:k})=>`<b>${k.name}</b> · ${k.fit?'预算内':'超出预算'}<br>P95　${k.value[0].toFixed(2)} ms<br>峰值分配　${k.value[1].toFixed(2)} MiB`},
+    series:[{type:'scatter',z:3,symbol:'circle',label:{show:true,formatter:'{b}',fontSize:11,fontWeight:600,textBorderColor:c.paper,textBorderWidth:2},
+      markArea:{silent:true,itemStyle:{color:'rgba(16,180,129,.13)'},data:[]},
+      markLine:{z:1,silent:true,symbol:'none',label:{show:false},lineStyle:{type:'dashed',color:c.teal,width:1.2},data:[]}}]});
+  function update(){
+    const m=memory.valueAsNumber,t=latency.valueAsNumber;
+    for(const input of [memory,latency])input.style.setProperty('--fill',100*(input.value-input.min)/(input.max-input.min)+'%');
+    $('lb-memory-value').textContent=m.toLocaleString('en-US');
+    $('lb-latency-value').textContent=t;
+    const data=kernels.map(({name,position,p95_ms:x,peak_alloc_mib:y})=>{
+      const fit=x<=t&&y<=m;
+      return {name,value:[x,y],fit,symbolSize:fit?15:11,
+        itemStyle:{color:fit?c.teal:c.slate,borderColor:c.paper,borderWidth:2,opacity:1},
+        label:{position,color:fit?c.teal:c.muted}};
+    });
+    chart.setOption({series:[{data,markArea:{data:[[{coord:[50,2000]},{coord:[t,m]}]]},
+      markLine:{data:[{xAxis:t},{yAxis:m}]}}]});
+    const ok=data.filter(k=>k.fit).sort((a,b)=>a.value[0]-b.value[0]);
+    const result=$('lb-recommendation');
+    result.classList.toggle('lb-empty',!ok.length);
+    result.replaceChildren(node('b',`${ok.length} / ${data.length} 可行`),node('span',
+      ok.length?`推荐 ${ok[0].name} · ${ok[0].value[0].toFixed(2)} ms`:'无可行配置，请放宽预算'));
+    result.title=ok.map(v=>v.name).join('、');
+  }
+  memory.oninput=latency.oninput=update;
+  $('lb-reset').onclick=()=>{memory.value=memory.defaultValue;latency.value=latency.defaultValue;update();};
+  update();
+}
+
+function lbRetention(chart,{n,rows,successes},c){
+  $('lb-retain-note').textContent=`Plus-${n} · FP16 成功 ${successes} 局。${n===36?'RTN 和 Isolated 均为 61.11%，分别丢失 1 局和 3 局。':'Fine 比 FP16 多成功 1 局，丢失 4 局，新增 5 局。'}`;
+  const data=[...rows].sort((a,b)=>a.crr-b.crr);
+  const segments=[['n11','保留',c.blue],['n10','丢失',c.orange],['n01','新增',c.teal]];
+  chart.getDom().style.height=(rows.length*33+12)+'px';
+  chart.resize();
+  chart.setOption({animation:false,grid:{left:91,right:62,top:4,bottom:4},
+    tooltip:{trigger:'axis',confine:true,axisPointer:{type:'shadow'},formatter:params=>{
+      const r=data[params[0].dataIndex];
+      return `<b>${r.name}</b> · CRR ${lbPct(r.crr)}<br>保留 ${r.n11}　丢失 ${r.n10}　新增 ${r.n01}`;
+    }},
+    xAxis:{type:'value',show:false,max:successes+Math.max(...data.map(r=>r.n01))},
+    yAxis:[data.map(r=>r.short),data.map(r=>lbPct(r.crr))].map((labels,i)=>({
+      type:'category',inverse:true,data:labels,position:i?'right':'left',axisTick:{show:false},axisLine:{show:false},
+      axisLabel:{color:c.text,fontSize:11,fontWeight:i?650:500,margin:10,lineHeight:13,
+        formatter:(name,j)=>i||chart.getWidth()>=500?name:name+'\n'+[data[j].n11,data[j].n10,data[j].n01].join(' / ')}
+    })),
+    series:segments.map(([field,name,color])=>({type:'bar',name,stack:'changes',barWidth:18,
+      itemStyle:{color},data:data.map(r=>r[field]),label:{show:true,position:'inside',fontSize:11,
+        color:c.paper,fontWeight:600,formatter:p=>p.value&&(field==='n11'||chart.getWidth()>=500)?p.value:''}}))
+  },true);
+}
+
+function lbTable({n,rows,ref,successes}){
+  $('lb-cohort').textContent=`VLA-Adapter · Long-40 → Plus-${n} · FP16 成功 ${successes}/${n} · ${rows.length} 个量化配置，按扰动 SR 排序`;
+  const headings=[...$('lb-table').tHead.rows[0].cells].map(th=>th.dataset.short||th.firstChild.textContent);
+  $('lb-rows').replaceChildren(...[ref,...rows].map(r=>{
+    const base=r===ref,tr=node('tr',undefined,base?'lb-reference':'');
+    const cell=(value,cls)=>{const td=node('td',value,cls);td.dataset.label=headings[tr.cells.length];tr.append(td);return td;};
+    cell(base?'—':'#'+r.rank);
+    cell(r.name,'lb-name lb-'+(r.color||'slate'));
+    cell(lbPct(r.clean)).title=Math.round(r.clean*40)+'/40';
+    cell(lbPct(r.sr),'lb-sr').title=Math.round(r.sr*n)+'/'+n;
+    cell(base?'—':lbShift(r),r.cleanRank>r.rank?'lb-better':r.cleanRank<r.rank?'lb-worse':'');
+    cell(base?'—':`${r.n10} / ${r.n01}`);
+    cell(base?'—':lbPct(r.crr));
+    cell(base?'—':lbPP(r.erl));
+    cell(r.p50.toFixed(2));
+    if(base)cell('—');
+    else{
+      const badge=node('span',r.gate[0],'lb-gate');
+      badge.dataset.gate=r.gate[0];badge.title=r.gate[1];cell().append(badge);
+    }
+    return tr;
+  }));
+}
+
+function showLeaderboard(){
+  if($('view-leaderboard').hidden||$('lb-slope').childElementCount||!diagnosticsState.reports.length)return;
+  const report=file=>diagnosticsState.reports.find(r=>r.name===file+'.json').report;
+  const long=report('closed_loop_vla_adapter_long_v1').groups,plus=report('closed_loop_vla_adapter_liberoplus_v1');
+  const results=report('kernel_bench_vla_adapter_v1').results;
+  const kernels=[['fp16','16-bit 基线','top'],['rtn_tinygemm','tinygemm W4','bottom'],
+    ['rtn_triton','Triton W4','right'],['fp8_e4m3fn','FP8','left'],['smoothquant_int8','SmoothQuant INT8','left']]
+    .map(([id,name,position])=>({name,position,...results[id]}));
+  const css=getComputedStyle($('view-leaderboard'));
+  const c=Object.fromEntries(['blue','amber','orange','violet','teal','slate','paper','text','muted','grid']
+    .map(k=>[k,css.getPropertyValue('--lb-'+k).trim()]));
+  const panels={36:lbCohort(long,plus,36),72:lbCohort(long,plus,72)};
+  lbSummary(panels[36].rows,kernels);
+  lbSlope(chartPanel('',262,'lb-slope')[1],panels[36].rows,c);
+  lbScatter(chartPanel('',210,'lb-scatter')[1],kernels,c);
+  const retention=chartPanel('',276,'lb-retention')[1];
+  const switches=document.querySelectorAll('[data-lb-n]');
+  function select(n){
+    switches.forEach(btn=>btn.setAttribute('aria-pressed',String(+btn.dataset.lbN===n)));
+    lbTable(panels[n]);lbRetention(retention,panels[n],c);
+  }
+  switches.forEach(btn=>btn.onclick=()=>select(+btn.dataset.lbN));
+  select(36);
+}
+
 function showView(){
-  const requested=location.hash.slice(1),view=routeAliases[requested]|| (pageInfo[requested]?requested:'results');
+  const requested=location.hash.slice(1),view=routeAliases[requested]|| (pageInfo[requested]?requested:'leaderboard');
   if(view!=='run'&&$('notice').classList.contains('info'))notice();
   for(const name of Object.keys(pageInfo))$('view-'+name).hidden=name!==view;
   for(const link of document.querySelectorAll('nav a')){if(link.hash==='#'+view)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
   $('page-name').textContent=pageInfo[view][0];$('page-title').textContent=pageInfo[view][0];$('page-description').textContent=pageInfo[view][1];$('new-link').hidden=view==='run';
   document.title=pageInfo[view][0]+' · EmbodiQ';
+  if(view==='leaderboard')showLeaderboard();
   if(view==='run')refreshGpuMemory();
   if(view==='assets'&&uploadCaps)refreshAssets();
   if(view==='results'&&diagnosticsState.caps)loadDiagnostics();
   if(view==='diagnostics'&&diagnosticsState.caps){loadDiagnostics();showDiagnosticTab(requested==='episodes'?'episodes':'layers');}
 }
 
+if(!location.hash)history.replaceState(null,'','#leaderboard');
 window.addEventListener('hashchange',showView);showView();
 $('create-form').addEventListener('input',event=>{if(event.target.name==='models'||event.target.name==='suites')renderWeightSources();preview();});
 $('asset-kind').onchange=assetGuidance;$('asset-family').onchange=assetGuidance;
@@ -1559,8 +1781,29 @@ $('episode-speed').onchange=()=>{if(episodeView)syncEpisode(true);};
 $('episode-show-rot').onchange=()=>{if(episodeView)renderEpisodeCharts();};
 for(const id of ['episode-model','episode-method','episode-suite','episode-status','episode-rescue-filter','episode-recorded'])$(id).onchange=()=>loadEpisodes();
 window.addEventListener('resize',()=>{if(episodeView&&!$('episode-detail').hidden){clearTimeout(window.episodeResize);window.episodeResize=setTimeout(()=>{renderTimeline();renderEpisodeCharts();},150);}});
+// The live workbench owns its API. Only a standalone demo installs the read-only transport.
+async function initialCapabilities(){
+  if(location.protocol!=='file:' && location.pathname==='/'){
+    const response=await fetch('/api/capabilities');
+    if(response.status!==404){
+      if(!response.ok)throw new Error('无法读取评测服务配置');
+      return response.json();
+    }
+  }
+  const stylesheet=node('link');
+  stylesheet.rel='stylesheet';stylesheet.href='./guide.css';document.head.append(stylesheet);
+  for(const file of ['demo-data.js','demo.js','guide.js']){
+    await new Promise((resolve,reject)=>{
+      const script=node('script');script.src='./'+file;
+      script.onload=resolve;script.onerror=()=>reject(new Error('无法载入 '+file));
+      document.head.append(script);
+    });
+  }
+  document.querySelector('.demo-banner').hidden=false;
+  return api('capabilities');
+}
 (async()=>{
-  try{const caps=await api('capabilities');token=caps.csrf_token;
+  try{const caps=await initialCapabilities();token=caps.csrf_token;
     choices('models',caps.models,modelNames);choices('suites',caps.suites,suiteNames);
     syncCapabilities(caps);choices('asset-suites',caps.suites,suiteNames,()=>true,()=>false);initDiagnostics(caps);uploadCaps=caps.uploads||{enabled:false};
     if(uploadCaps.enabled)renderAssetQuota(uploadCaps);else $('asset-storage-limit').textContent='只读演示不接收文件。请在真实工作台使用上传功能。';

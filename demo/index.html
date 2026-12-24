@@ -1,25 +1,140 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EmbodiQ · 量化评测</title><link rel="stylesheet" href="./style.css"><script defer src="./echarts.min.js"></script><script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script><script defer src="./guide.js"></script><link rel="stylesheet" href="./guide.css"></head>
-<body><div class="demo-banner">只读演示 · 按三个步骤浏览已完成的评测，不会启动模型。<a href="../README.md">安装与使用</a></div>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EmbodiQ · 公开主榜单</title>
+<link rel="stylesheet" href="./style.css">
+<script defer src="./echarts.min.js"></script><script defer src="./demo-data.js"></script><script defer src="./demo.js"></script><script defer src="./app.js"></script>
+</head>
+<body>
 <a class="skip" href="#main">跳转到主要内容</a>
-<aside class="sidebar">
-<a class="brand" href="#results">EmbodiQ<span>具身模型量化评测</span></a>
-<nav aria-label="研究工作流">
-<a class="workflow-step" href="#assets"><span class="step-badge">1</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM4 8V4h6l3 4M12 11v6m-3-3 3-3 3 3"/></svg>资产与扩展</a>
-<a class="workflow-step" href="#run"><span class="step-badge">2</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>评测运行</a>
-<a class="workflow-step" href="#results"><span class="step-badge">3</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16h16M8 16v-4M12 16V7M16 16v-6"/></svg>结果与对比</a>
-<a class="workflow-step" href="#diagnostics"><span class="step-badge">4</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5M4 19h16M8 16v-4M12 16V8M16 16v-7"/></svg>深度诊断</a>
-</nav>
-<div class="sidebar-foot">本地评测环境<span>LIBERO 机器人操作任务</span></div>
-</aside>
+<header class="site-head">
+  <div class="site-nav">
+    <a class="site-brand" href="#leaderboard" aria-label="EmbodiQ 首页">
+      <svg viewBox="0 0 36 36" aria-hidden="true"><path d="M18 2 32 10v16L18 34 4 26V10Z" fill="currentColor"/><path d="m11 13 7-4 7 4-14 8v-8l7 4m0 9 7-4v-5l-11 6.5 4 2.5Zm4-2 5 3" fill="none" stroke="white" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/></svg>
+      <span>Embodi<b>Q</b></span>
+    </a>
+    <nav aria-label="研究工作流">
+      <a class="workflow-step" href="#leaderboard"><span class="step-badge">1</span>公开主榜单 <small>Leaderboard</small></a>
+      <a class="workflow-step" href="#diagnostics"><span class="step-badge">2</span>深度诊断 <small>Diagnostics</small></a>
+      <a class="workflow-step" href="#results"><span class="step-badge">3</span>历史基线对比 <small>Results</small></a>
+      <a class="workflow-step" href="#run"><span class="step-badge">4</span>新建评测</a>
+      <a class="workflow-step" href="#assets"><span class="step-badge">5</span>资产与上传</a>
+    </nav>
+    <span class="demo-banner" hidden title="只读演示，不会启动模型">离线演示</span>
+  </div>
+</header>
 <div class="shell">
 <header class="topbar"><span>评测工作台 <span class="crumb">/ <span id="page-name">任务管理</span></span></span><span id="connection">正在连接…</span></header>
 <main id="main">
 <div class="page-heading"><div><h1 id="page-title">结果与对比</h1><p id="page-description">查看逐局对比、成功率和资源结果。</p></div><a class="button primary" id="new-link" href="#run">开始评测</a></div>
 <div id="notice" role="status" aria-live="polite" hidden></div>
-<section id="view-run" class="view" aria-label="评测运行">
-<div class="workflow-intro"><span class="step-badge">2</span><div><strong>评测运行</strong><p>配置量化评测并在同一页查看实验记录与实时进度。</p></div></div>
+<section id="view-leaderboard" class="view" aria-labelledby="lb-title" hidden>
+  <header class="lb-hero">
+    <div class="lb-intro">
+      <h1 id="lb-title"><span>EmbodiQ ·</span> 低比特之后，<b>机器人还保留多少真实任务能力？</b></h1>
+      <span class="lb-status">探索性结果 · A800 实测 · 端侧实时闭环待验证</span>
+    </div>
+    <div class="lb-questions">
+      <span><svg viewBox="0 0 24 24"><path d="M4 8 12 3l8 5v9l-8 5-8-5zm0 0 8 5 8-5m-8 5v9"/></svg>装得下吗 <small>Can it fit?</small></span>
+      <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>来得及吗 <small>Can it react?</small></span>
+      <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>还做得成吗 <small>Can it still succeed?</small></span>
+    </div>
+  </header>
+
+  <div id="summary-cards" class="lb-metrics" aria-label="共同 36 局与独立内核实测摘要">
+    <article class="lb-card lb-blue">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h3c5 0 6 12 11 12h4m-3-3 3 3-3 3M3 18h3c5 0 6-12 11-12h4m-3-3 3 3-3 3"/></svg>
+      <h2>跨环境严格排名反转</h2><strong id="lb-reversal"></strong><p id="lb-pairs"></p>
+    </article>
+    <article class="lb-card lb-orange">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5v14h16M7 8l5 4 3-2 5 6m-5 0h5v-5"/></svg>
+      <h2>同分最大选型代价 <small>Regret</small></h2><strong id="lb-regret"></strong><p>干净 SR 同为 95% · RTN 与 GPTQ-64</p>
+    </article>
+    <article class="lb-card lb-violet">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5Zm0 6v4m0 4v-.2"/></svg>
+      <h2>同分退化风险比 <small>CRR</small></h2><strong id="lb-risk-ratio"></strong><p id="lb-risk-note"></p>
+    </article>
+    <article class="lb-card lb-teal">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9Z"/></svg>
+      <h2>快于 16-bit 基线的实核配置</h2><strong id="lb-faster"></strong><p id="lb-speed-note"></p>
+    </article>
+  </div>
+
+  <div class="lb-figures">
+    <section class="lb-card lb-rank">
+      <div class="lb-head"><h2>干净 → 扰动排名反转</h2><span class="lb-meta">VLA-Adapter · 8 个量化配置</span></div>
+      <div class="lb-axis"><span>干净 · <span class="lb-suite">LIBERO-</span>Long <b>40 局</b></span><span>扰动 · <span class="lb-suite">LIBERO-</span>Plus <b>共同 36 局</b></span></div>
+      <div id="lb-slope" role="img" aria-label="八个量化配置竞赛排名，GPTQ-64 从第 4 降至第 8，FP8 从第 2 降至第 6，GPTQ-512 从第 7 升至第 5，RTN 加 Fine 从第 2 升至第 1"></div>
+      <div class="lb-takeaway"><b>GPTQ-64 与 GPTQ-512</b><span id="lb-swing"></span></div>
+      <p class="lb-note">同分并列，错行显示。悬停或轻触曲线查看成功率、名次与 ERL。</p>
+    </section>
+    <section class="lb-card lb-resources">
+      <div class="lb-head"><h2>部署资源可行域</h2><span class="lb-meta">A800 · batch=1 · 独立实核</span></div>
+      <div class="lb-axis"><span>峰值分配显存 (MiB)</span><span class="lb-key"><i></i>预算内<i></i>超出预算</span></div>
+      <div id="lb-scatter" role="img" aria-label="按显存与 P95 延迟筛选实核配置，左下绿色区域同时满足两项预算"></div>
+      <div class="lb-controls">
+        <label>峰值显存上限 (MiB)<output id="lb-memory-value" for="lb-memory"></output>
+          <input id="lb-memory" type="range" min="2000" max="4000" value="3500" aria-label="峰值显存上限 (MiB)">
+        </label>
+        <label>P95 延迟上限 (ms)<output id="lb-latency-value" for="lb-latency"></output>
+          <input id="lb-latency" type="range" min="50" max="250" value="120" aria-label="P95 延迟上限 (ms)">
+        </label>
+      </div>
+      <div class="lb-budget"><div id="lb-recommendation" role="status"></div><button type="button" id="lb-reset" class="text-button">重置</button></div>
+      <p class="lb-note">按可行配置中最低 P95 推荐。资源达标不代表实时闭环通过。</p>
+    </section>
+  </div>
+
+  <section class="lb-card lb-board" aria-labelledby="lb-board-title">
+    <div class="lb-head">
+      <div><h2 id="lb-board-title">量化主排行榜</h2><p id="lb-cohort" class="lb-note" aria-live="polite"></p></div>
+      <div class="lb-switch" role="group" aria-label="主榜和能力保留图的配对样本">
+        <button type="button" data-lb-n="36" aria-pressed="true">共同 36 局<span>（8 配置全方法对比）</span></button>
+        <button type="button" data-lb-n="72" aria-pressed="false">完整 72 局<span>（4 配置主对比）</span></button>
+      </div>
+    </div>
+    <div class="lb-table-wrap" tabindex="0" role="region" aria-label="VLA-Adapter 量化主排行榜">
+      <table id="lb-table">
+        <thead><tr><th>排名</th><th>方法</th><th>干净 SR</th><th>扰动 SR ↑</th><th>名次变化</th><th data-short="丢失 / 新增">丢失 / 新增<small>n10 / n01</small></th><th>CRR ↓</th><th data-short="ERL · pp">ERL ↓<small>pp</small></th><th data-short="P50 · ms">Query P50<small>Long · ms</small></th><th>风险门禁<small>CRR ≤ 5%</small></th></tr></thead>
+        <tbody id="lb-rows"></tbody>
+      </table>
+    </div>
+    <details class="lb-method"><summary>计分口径与四态门禁</summary>
+      <p>按扰动成功率从高到低排列。FP16 仅作参照，名次变化在各自面板的量化配置中计算。上方摘要和交叉图固定为 Long-40 → Plus-36，切换样本只同步本表与下方保留图。</p>
+      <p>Plus 按同一套件和任务编号取共同样本，每个变体一局。36 局面板从逐任务配对记录重算，原 36 对 72 的缺键比较不直接用作门禁。完整初态与权重指纹仍待核验。</p>
+      <p>CRR = 丢失 / FP16 成功。ERL = 扰动下相对 FP16 的成功率损失 − 干净下相对 FP16 的成功率损失。Query P50 取 Long-40 闭环查询时间，与独立内核 P95 分开。</p>
+      <p>以 5% 为示例风险上限。精确二项单侧 95% 上界不超过 5% 为通过，下界高于 5% 为超限，其余为证据不足。配对不一致为无效。零退化仍需至少 59 个独立的基线成功样本。任务变体可能相关，门禁仅供探索。</p>
+    </details>
+  </section>
+
+  <div class="lb-risk-grid">
+    <section class="lb-card">
+      <div class="lb-head">
+        <h2>原有能力保留与丢失</h2>
+        <div class="lb-switch lb-small" role="group" aria-label="切换能力保留图和主榜样本">
+          <button type="button" data-lb-n="36" aria-pressed="true">36 局</button>
+          <button type="button" data-lb-n="72" aria-pressed="false">72 局</button>
+        </div>
+      </div>
+      <p id="lb-retain-note" class="lb-note"></p>
+      <div class="lb-axis"><span class="lb-key lb-counts"><i></i>保留 n11<i></i>丢失 n10<i></i>新增 n01</span><b>CRR ↓</b></div>
+      <div id="lb-retention" role="img" aria-label="各配置保留、丢失与新增的成功局数和条件退化风险"></div>
+    </section>
+    <aside class="lb-card lb-external">
+      <div class="lb-head"><h2>外部跨基准验证</h2><span class="lb-meta">独立复算</span></div>
+      <p>VLAQuantBench 公开 π0.5（800 局）</p>
+      <div class="lb-match"><span>FP 与 RTN W4 同为</span><strong>774/800 <small>96.75%</small></strong></div>
+      <dl><div><dt>退化 n10</dt><dd>18</dd></div><div><dt>改善 n01</dt><dd>18</dd></div><div><dt>CRR</dt><dd>2.33%</dd></div></dl>
+      <p>总成功率持平，36 局成败互换。</p>
+      <a href="https://github.com/jiuyixu25/VLAQuantBench/tree/4a2cb7c1bf9160ae683fe598ec583d7c9b9c13c9/results/libero" target="_blank" rel="noopener noreferrer">查看公开逐局数据 ↗</a>
+      <p class="lb-note">四套 LIBERO 默认 e2e 记录逐局配对，未计入 A800 榜单。</p>
+    </aside>
+  </div>
+</section>
+<section id="view-run" class="view" aria-label="评测运行" hidden>
+<div id="view-configure">
+<div class="workflow-intro"><span class="step-badge">4</span><div><strong>评测运行</strong><p>配置量化评测并在同一页查看实验记录与实时进度。</p></div></div>
 <section id="view-create" class="view" aria-label="新建评测">
 <form id="create-form" class="create-layout">
 <div class="panel form-panel">
@@ -47,6 +162,7 @@
 <aside class="panel submit-panel"><h2>本次评测</h2><dl id="selection-summary"></dl><div class="estimate" id="estimate" aria-live="polite">正在读取配置…</div><p id="profile-note" class="hint">按统一任务协议执行正式评测。</p><button class="primary" id="submit" type="submit" disabled>开始评测</button><p class="hint after-submit">提交后可在“任务管理”查看进度。</p></aside>
 </form>
 </section>
+</div>
 <section id="view-tasks" class="view" aria-label="任务管理">
 <div class="panel task-list"><div class="section-head"><h2>实验记录 <span id="run-total" class="total">0</span></h2><button id="refresh" type="button">刷新</button></div>
 <div class="list-tools"><label class="search-label" for="run-search">查找实验<input id="run-search" type="search" placeholder="搜索模型、方法或实验编号"></label><label for="run-filter">运行状态<select id="run-filter"><option value="all">全部状态</option><option value="active">正在执行</option><option value="complete">已完成</option><option value="attention">需要处理</option></select></label></div>
@@ -60,6 +176,7 @@
 </section></section>
 </section>
 <section id="view-results" class="view" hidden aria-label="评测结果">
+<div class="results-diag-link"><a href="#diagnostics" id="results-to-diag">查看深度诊断 →</a></div>
 <div class="panel results"><div class="section-head"><h2>结果对比</h2><button id="load-report" type="button" disabled>读取结果</button></div><label for="report-run">选择实验</label><select id="report-run"><option value="">暂无实验</option></select><p class="hint">仅展示所选实验的结果。完成评测后，点击“读取结果”加载。</p><div id="report"><p class="empty">尚未读取结果。</p></div></div>
 <div class="panel summary-panel"><div class="section-head"><h2>跨实验汇总</h2><button id="load-summary" type="button" disabled>汇总所选实验</button></div><p class="hint">把多次已完成的评测合并成一张表：每个“模型 · 方法”一行，每个任务集合一列。量化方法与同一模型的原始精度逐回合配对比较（同一组初始状态），给出成功率差值与显著性（McNemar 检验）。</p><div id="summary-runs" class="choices summary-runs"></div><div id="summary"></div></div>
 <details class="panel glossary"><summary>指标怎么看？</summary><dl><dt>任务成功率</dt><dd>成功完成操作的回合占比，越高越好。</dd><dt>平均成功率</dt><dd>对所选任务集合的成功率取平均。只有正式评测完成全部四个集合时，才展示“四集合平均”。</dd><dt>单次推理耗时</dt><dd>模型从收到一帧观测（图像、指令、机械臂状态）到输出一组动作所用的时间，不含仿真环境的时间。不同模型一次输出的动作数不同（OpenVLA 1 步、VLA-Adapter 8 步、FastWAM 10 步），跨模型比较请看“每动作推理耗时”。</dd><dt>每动作推理耗时</dt><dd>单次推理耗时除以这次推理实际执行的动作数，可跨模型比较；它不是机器人完成整个任务的时间。</dd><dt>P95 单次推理耗时</dt><dd>95% 的推理不超过这个时间，反映偶发的慢推理（控制卡顿）。</dd><dt>每动作能耗</dt><dd>固定输入测试中整张显卡的耗电量除以输出的动作数，同时受功率和速度影响；量化后更快不一定更省电。只在独占显卡时有效。</dd><dt>平均功耗</dt><dd>固定输入测试期间整张显卡的平均功率（瓦）。</dd><dt>量化范围比特/参数</dt><dd>被量化的那部分权重平均每个参数占多少比特，含缩放系数等额外开销；原始 BF16 为 16。</dd><dt>量化范围压缩倍数</dt><dd>被量化的那部分权重的存储比原来缩小了多少倍。</dd><dt>动作平均绝对误差</dt><dd>在同一组固定输入上，量化模型输出的动作与原始精度相差多少（7 个动作维度的平均）。越小越接近原始模型。</dd><dt>夹爪一致率</dt><dd>量化模型与原始精度给出相同夹爪开合指令的比例。夹爪开合是离散动作，一次翻转就可能导致抓取失败。</dd><dt>保真度结论</dt><dd>按动作误差、夹爪一致率等判断量化是否明显改变了动作：近似无损 / 有损 / 不足以判断。“有损”只说明动作有差别，是否影响任务还要看成功率。</dd><dt>运行峰值显存</dt><dd>推理期间进程占用的显存峰值，由显卡监测读取。</dd><dt>加载峰值显存</dt><dd>模型加载期间推理框架分配显存的峰值，与运行峰值统计口径不同，不能相加。</dd><dt>成功率差值</dt><dd>量化方法成功率减去原始精度成功率；负数表示量化后成功率下降。</dd><dt>显存单位</dt><dd>GiB 是二进制存储单位，1 GiB = 1,024³ 字节。</dd><dt>回合 / 步</dt><dd>回合是一次完整的任务尝试；步是机械臂执行的一个动作。每个回合最多 400 步（长时程集合 700 步）。</dd><dt>诊断录制</dt><dd>评测时保存回合视频和每一步的动作与仿真状态，用于“回合回看”和失败归因；不影响评测结果，会增加一些运行时间。</dd><dt>失败归因</dt><dd>在量化模型失败的回合中，从中途把控制权交给同一权重的原始精度模型，看任务还能否完成，从而找出量化模型从哪一步起把任务做砸了。</dd><dt>最晚可挽回步 / 不可逆点</dt><dd>最晚可挽回步：此时交给原始精度模型仍能完成；不可逆点：从这一步起无论何时交接都无法完成。决定性错误发生在两者之间。</dd><dt>暂时不可挽回区间</dt><dd>在这段时间交接会失败，但之后交接又能成功，说明只是对原始精度模型也难处理的中间状态，任务并未丢失。</dd><dt>拖延型 / 非量化引入</dt><dd>拖延型：任何时刻交接都能完成，量化模型只是没在时限内完成；非量化引入：原始精度模型从头开始也做不到，失败与量化无关。</dd></dl></details>

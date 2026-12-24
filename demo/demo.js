@@ -1,7 +1,7 @@
 /* Read-only local transport for the showcase. No model execution or network API. */
 (() => {
   'use strict';
-  if(!location.hash)location.replace('#results');
+  if(!location.hash)location.replace('#leaderboard');
   const data=window.EMBODIQ_DEMO;
   const diagnostics=()=>({reports:data.diagnostics||[]});
   const compare=(body={})=>{
