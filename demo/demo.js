@@ -38,7 +38,13 @@
       case '/api/capabilities': return json({...data.capabilities, comparison_pairs: pairs});
       case '/api/leaderboard': return json(leaderboard(searchParams));
       case '/api/reports': return json({reports: data.leaderboard.reports});
-      case '/api/doctor': return json(data.doctor);
+      case '/api/doctor': {
+        const id = searchParams.get('report');
+        const scoped = id && (data.doctor.by_report?.[id] || data.doctor[id] || data.report_details[id]?.doctor);
+        if (scoped?.checks) return json(scoped);
+        // An aggregate snapshot must retain its real scope even for a report-specific request.
+        return json(id ? {...data.doctor, requested_report: id} : data.doctor);
+      }
       case '/api/recipes': return json({recipes: data.recipes});
       case '/api/runs': return json({runs: data.runs, errors: []});
       case '/api/plugins': return json({plugins: data.plugins || []});

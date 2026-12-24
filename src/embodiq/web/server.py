@@ -253,8 +253,8 @@ class Workbench:
             max_latency_ms=_f('max_latency_ms'),
         )
 
-    def doctor_report(self):
-        return run_quant_doctor(self.results_root())
+    def doctor_report(self, report_id=None):
+        return run_quant_doctor(self.results_root(), report_id=report_id)
 
     def list_recipes(self):
         out = []
@@ -1202,7 +1202,8 @@ class Handler(BaseHTTPRequestHandler):
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
             if route == ['api', 'doctor'] and not post:
-                return self.reply(200, app.doctor_report())
+                q = parse_qs(url.query, keep_blank_values=False)
+                return self.reply(200, app.doctor_report((q.get('report') or [None])[0]))
             if route == ['api', 'recipes']:
                 return self.reply(201 if post else 200, app.save_recipe(body) if post else app.list_recipes())
             if route == ['api', 'leaderboard'] and not post:

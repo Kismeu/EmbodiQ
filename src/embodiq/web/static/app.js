@@ -86,11 +86,11 @@ let board, referenceRows, sortKey = -1, direction = 1, budgeted = false, filterT
 const filters = $('filters');
 const filterKeys = {benchmark: 'benchmarks', model: 'models', hardware: 'hardware', method: 'methods'};
 
-const palette = getComputedStyle($('leaderboard'));
-const indigo = palette.getPropertyValue('--indigo').trim();
-const slate = palette.getPropertyValue('--slate').trim();
-const rose = palette.getPropertyValue('--rose').trim();
-const barColor = r => r.is_baseline ? slate : r.paired?.gate?.status === 'fail' ? rose : indigo;
+const palette = getComputedStyle(document.documentElement);
+const blue = palette.getPropertyValue('--accent').trim();
+const graphite = palette.getPropertyValue('--graphite').trim();
+const coral = palette.getPropertyValue('--fail').trim();
+const barColor = r => r.is_baseline ? graphite : r.paired?.gate?.status === 'fail' ? coral : blue;
 const shortName = r => [r.model, r.benchmark, r.method_label].join(' · ');
 const compactPercent = value => percent(value).replace(/\.?0+%$/, '%');
 const compactRate = r => compactPercent(r.sr);
@@ -161,6 +161,8 @@ $('scores').tHead.onclick = event => {
 };
 
 async function loadBoard(query, version) {
+  // Restore numeric inputs before awaiting the response so a second edit cannot be overwritten.
+  for (const input of filters.querySelectorAll('input')) input.value = query.get(input.name) || '';
   const scope = new URLSearchParams(query);
   scope.delete('max_vram_mib');
   scope.delete('max_latency_ms');
@@ -178,9 +180,7 @@ async function loadBoard(query, version) {
     const select = filters.elements[name];
     select.innerHTML = option('', '全部') + board.filters[key].map(value =>
       option(value, name === 'method' && labels.has(value) ? labels.get(value) + ' · ' + value : value)).join('');
-  }
-  for (const input of filters.elements) {
-    if (input.name) input.value = query.get(input.name) || '';
+    select.value = query.get(name) || '';
   }
   $('generated').textContent = board.generated_at ? '数据生成于 ' + board.generated_at.slice(0, 10) : '';
   renderSummary(board.entries);
@@ -213,8 +213,10 @@ filters.onreset = event => {
 // One SVG surface. The group picker affects only the success chart.
 const groupPicker = $('chart-group');
 let chart, chartType = 'success';
-const observer = new ResizeObserver(() => {
-  if (chart && $('chart').clientWidth) chart.resize();
+const observer = new ResizeObserver(entries => {
+  for (const {target} of entries) {
+    if (target.clientWidth) echarts.getInstanceByDom(target)?.resize();
+  }
 });
 
 function setChartGroups() {
@@ -235,11 +237,11 @@ function setChartGroups() {
 }
 groupPicker.onchange = drawChart;
 
-const ink = '#293a57', muted = '#64738a', teal = '#238e9f';
+const ink = graphite, muted = '#64748B', teal = '#0891B2';
 const grid = {left: 8, right: 26, top: 10, bottom: 6, containLabel: true};
 const axis = {
   type: 'value', axisLabel: {color: muted, fontSize: 11}, axisTick: {show: false},
-  axisLine: {show: false}, splitLine: {lineStyle: {color: '#e7ecf4', type: 'dashed'}}
+  axisLine: {show: false}, splitLine: {lineStyle: {color: '#E2E8F0', type: 'dashed'}}
 };
 const percentAxis = {...axis, min: 0, max: 1, interval: 0.2,
   axisLabel: {...axis.axisLabel, formatter: v => num(v * 100, 0) + '%'}};
@@ -254,10 +256,6 @@ const reference = (value, color = ink) => Number.isFinite(value) ? {
 const key = (color, label, line = false) =>
   `<span><i style="--key:${color}" class="${line ? 'reference' : ''}"></i>${esc(label)}</span>`;
 const rounded = {borderRadius: [2, 5, 5, 2]};
-const barFill = color => new echarts.graphic.LinearGradient(0, 0, 1, 0, [
-  {offset: 0, color: echarts.color.lift(color, 0.17)}, {offset: 1, color}
-]);
-
 // The API supplies both ends of each whisker. Draw them in the bar's own coordinate system.
 function intervalMarks(rows, baselines, grouped) {
   return {
@@ -296,8 +294,8 @@ function successChart() {
   const grouped = !id && groupPicker.options.length > 1;
   const heading = (text, position) => ({type: 'text', top: 5, ...position,
     style: {text, font: '12px system-ui', fill: muted}});
-  const legend = [key(indigo, '量化方法')];
-  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(rose, '退化超 5%'));
+  const legend = [key(blue, '量化方法')];
+  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(coral, '退化超 5%'));
   if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线', true));
   return {
     caption: '横条越长，成功率越高，细线表示 95% 置信区间。',
@@ -310,15 +308,15 @@ function successChart() {
         axisLabel: {...categoryAxis.axisLabel, width: grouped ? 310 : 186}},
       graphic: [heading(grouped ? '模型 · 数据集 · 方法' : '量化方法', {left: 8}),
         heading('成功率 (n)', {right: 156}), heading('95% CI', {right: 12})],
-      tooltip: {trigger: 'axis', axisPointer: {type: 'shadow', shadowStyle: {color: '#5265d309'}},
+      tooltip: {trigger: 'axis', axisPointer: {type: 'shadow', shadowStyle: {color: '#2563EB0A'}},
         formatter: ([{dataIndex: i}]) => {
           const r = rows[i], ref = baselines.get(r.report_id);
           return [shortName(r), rateText(r), ref && !r.is_baseline && 'FP16  ' + rateText(ref),
             riskInfo(r)[0]].filter(Boolean).join('\n');
         }},
       series: [{
-        type: 'bar', barMaxWidth: 14, showBackground: true, backgroundStyle: {...rounded, color: '#f2f5fa'},
-        data: rows.map(r => ({value: r.sr, itemStyle: {color: barFill(barColor(r))}})), itemStyle: rounded,
+        type: 'bar', barMaxWidth: 14, showBackground: true, backgroundStyle: {...rounded, color: '#F1F5F9'},
+        data: rows.map(r => ({value: r.sr, itemStyle: {color: barColor(r)}})), itemStyle: rounded,
         label: {
           show: true, position: 'right', formatter: ({dataIndex: i}) => {
             const r = rows[i];
@@ -343,7 +341,7 @@ function scatterChart() {
   const matches = new Set(board.entries.map(r => r.id));
   const points = rows.map(r => {
     const fits = matches.has(r.id);
-    const color = r.is_baseline ? slate : indigo;
+    const color = barColor(r);
     return {
       value: [latency(r), r.sr, memory(r)], name: r.method_label,
       symbolSize: memory(r) == null ? 11 : Math.min(42, Math.sqrt(memory(r)) / 3),
@@ -373,8 +371,8 @@ function scatterChart() {
     max_vram_mib.value && '≤ ' + max_vram_mib.value + ' MiB'].filter(Boolean).join(' · ');
   return {
     caption: '越靠左上，耗时越低、成功率越高，气泡越大表示峰值显存越高，空心点缺少峰值实测。',
-    legend: budgeted ? key(indigo, '预算内 ' + budget) + key('#dce0f4', '预算外') :
-      key(slate, 'FP16 基线') + key(indigo, '量化方法'),
+    legend: budgeted ? key(blue, '预算内 ' + budget) + key('#DBEAFE', '预算外') :
+      key(graphite, 'FP16 基线') + key(blue, '量化方法') + key(coral, '退化超 5%'),
     height: rows.length && 338,
     option: {
       grid: {...grid, top: 36, right: 44, bottom: 38},
@@ -385,8 +383,8 @@ function scatterChart() {
       series: [{
         type: 'scatter', data: points, emphasis: {scale: 1.2},
         label: {color: ink, formatter: '{b}', fontSize: 11, overflow: 'truncate'},
-        labelLayout: placeLabel, markLine: reference(limit, indigo),
-        markArea: Number.isFinite(limit) ? {silent: true, itemStyle: {color: '#5563dc09'},
+        labelLayout: placeLabel, markLine: reference(limit, blue),
+        markArea: Number.isFinite(limit) ? {silent: true, itemStyle: {color: '#2563EB0D'},
           data: [[{xAxis: 0}, {xAxis: limit}]]} : undefined
       }]
     }
@@ -401,7 +399,7 @@ function kernelChart() {
   const isBase = k => /^(bf16|fp16)$/i.test(k.kernel_id);
   const base = rows.find(isBase);
   const label = k => isBase(k) ? `BF16 基线 (${k.kernel_id})` : k.label;
-  const metrics = [['P50 (ms)', 'p50_ms', indigo], ['P95 (ms)', 'p95_ms', '#a5aff1'], ['峰值显存 (MiB)', 'peak_vram_mib', teal]];
+  const metrics = [['P50 (ms)', 'p50_ms', blue], ['P95 (ms)', 'p95_ms', '#93C5FD'], ['峰值显存 (MiB)', 'peak_vram_mib', teal]];
   return {
     caption: '左侧比较单步耗时，右侧比较峰值显存，虚线分别标出 BF16 的中位耗时和峰值显存。',
     legend: metrics.map(([name, , color]) => key(color, name)).join('') + (base ? key(ink, 'BF16 基线', true) : ''),
@@ -452,7 +450,7 @@ function drawChart() {
   chart.resize();
   chart.setOption({
     animation: false, textStyle: {fontFamily: 'system-ui, sans-serif', color: ink},
-    ...spec.option, tooltip: {renderMode: 'richText', confine: true, backgroundColor: '#17253d',
+    ...spec.option, tooltip: {renderMode: 'richText', confine: true, backgroundColor: '#0F172A',
       borderWidth: 0, padding: 12, textStyle: {fontSize: 12, color: '#fff', lineHeight: 20}, ...spec.option.tooltip}
   }, true);
 }
@@ -660,6 +658,55 @@ function otherReport(raw) {
   if (byId('open-layers')) byId('open-layers').onclick = () => $('report-tabs').querySelector('[data-tab=layers]').click();
 }
 
+// Only request recorded episodes in the live workbench. Resolve videos on demand.
+async function loadReplays(record, version) {
+  if (readOnly || record.record === 'off') return;
+  const path = 'runs/' + encodeURIComponent(record.run_id) + '/episodes';
+  const section = document.createElement('section');
+  section.className = 'replays';
+  let request = 0;
+  async function page(offset) {
+    const current = ++request;
+    const data = await api(path + '?' + new URLSearchParams({recorded: '1', offset, limit: 10}));
+    if (version !== tabRevision || current !== request || !data.episodes.length) return;
+    const next = offset + data.episodes.length;
+    section.innerHTML = `<h3>单回合回放</h3><div class="episode-list">${data.episodes.map((row, i) =>
+      `<button data-index="${i}">${esc(row.model)} · ${esc(row.method)} · ${esc(row.suite)}
+        · 任务 ${esc(row.task_id)} · 回合 ${esc(row.episode_idx)} · ${row.status === 'success' ? '成功' : '失败'}</button>`).join('')}</div>
+      <div class="actions">${offset ? '<button data-page="prev">上一页</button>' : ''}
+      ${next < data.n ? '<button data-page="next">下一页</button>' : ''}</div>
+      <div class="videos" aria-live="polite"></div>`;
+    if (!section.isConnected) bodyPanel.prepend(section);
+    section.onclick = async event => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const videos = section.querySelector('.videos');
+      try {
+        if (button.dataset.page) return await page(button.dataset.page === 'next' ? next : Math.max(0, offset - 10));
+        const row = data.episodes[button.dataset.index];
+        const url = path + '/' + [row.model, row.method, row.suite, row.task_id, row.episode_idx].map(encodeURIComponent).join('/');
+        const token = ++request;
+        for (const b of section.querySelectorAll('[data-index]')) b.setAttribute('aria-pressed', b === button);
+        videos.textContent = '正在读取回放…';
+        const episode = await api(url);
+        if (version !== tabRevision || token !== request) return;
+        const video = (title, file) => `<figure><figcaption>${esc(title)}</figcaption>
+          <video controls playsinline preload="metadata" src="/api/${url}/${file}"></video></figure>`;
+        const main = episode.has_video ? video(row.method + ' · 原始回合', 'video') : '';
+        const branch = episode.rescue?.has_branch_video ? video('FP16 接管', 'takeover-video') : '';
+        videos.innerHTML = main + branch || empty('该回合未保留视频。');
+      } catch (error) {
+        videos.textContent = error.message;
+      }
+    };
+  }
+  try { await page(0); }
+  catch (error) {
+    if (version === tabRevision) bodyPanel.insertAdjacentHTML('beforeend', empty('回放加载失败。' + error.message));
+  }
+}
+
+
 function platformOverview() {
   bodyPanel.innerHTML = facts({
     实验: run.run_id, 状态: phases[run.phase] || run.phase, 创建时间: run.created,
@@ -681,6 +728,142 @@ function downloadRecipe(data) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
+
+// Report charts use only matched layer measurements, never imputed cells or baselines.
+function shortLayer(name) {
+  return name.replace(/^(?:model\.)?language_model\.model\.layers\.(\d+)\.(?:self_attn|mlp)\./, 'L$1.')
+    .replace(/^vision\.(\d+)\.attn\./, 'V$1.').replace(/_proj$/, '');
+}
+
+function clearReportPanel() {
+  for (const host of bodyPanel.querySelectorAll('.diagnostic-chart')) {
+    observer.unobserve(host);
+    echarts.getInstanceByDom(host)?.dispose();
+  }
+  for (const video of bodyPanel.querySelectorAll('video')) video.pause();
+  bodyPanel.replaceChildren();
+}
+
+function diagnosticPanel(title, caption, choices, render, extra = '') {
+  const panel = document.createElement('section');
+  panel.className = 'diagnostic';
+  panel.innerHTML = `<div class="heading"><h3>${title}</h3>
+    <select aria-label="${title}场景" ${choices.length === 1 ? 'disabled' : ''}>
+      ${choices.map((c, i) => option(i, c.label)).join('')}</select></div>
+    <p>${caption}</p>${extra}
+    <div class="scroll" tabindex="0"><div class="diagnostic-chart" role="img" aria-label="${title}"></div></div>`;
+  const rawDetails = bodyPanel.querySelector(':scope > details:last-child');
+  bodyPanel.insertBefore(panel, rawDetails);
+  const host = panel.querySelector('.diagnostic-chart');
+  const select = panel.querySelector('select');
+  const graph = echarts.init(host, null, {renderer: 'svg'});
+  observer.observe(host);
+  function draw() {
+    const {height, width, option} = render(choices[select.value], panel);
+    host.style.height = height + 'px';
+    host.style.minWidth = width + 'px';
+    graph.resize();
+    graph.setOption({animation: false, textStyle: {fontFamily: 'system-ui, sans-serif', color: ink},
+      ...option, tooltip: {renderMode: 'richText', confine: true, ...option.tooltip}}, true);
+  }
+  panel.onchange = draw;
+  draw();
+}
+
+function interactionScenes(raw) {
+  const scenes = [];
+  for (const [label, scene] of Object.entries(raw?.diagnostics?.scenes || {})) {
+    const matrix = scene.interactions;
+    if (!matrix) continue;
+    const names = raw.diagnostics.top_k || Object.keys(matrix);
+    const cells = [];
+    names.forEach((row, y) => names.forEach((col, x) => {
+      const value = matrix[row]?.[col];
+      if (Number.isFinite(value)) cells.push([x, y, value]);
+    }));
+    if (cells.some(([x, y]) => x !== y)) scenes.push({label, names, cells});
+  }
+  return scenes;
+}
+
+function showInteractions(raw) {
+  const scenes = interactionScenes(raw);
+  if (!scenes.length) return;
+  diagnosticPanel('跨层二阶交互热力图',
+    '正值（红）表示两层同时量化会放大误差，应优先拆开保护；负值（蓝）表示误差相互抵消，可一起量化。',
+    scenes, ({names, cells}, panel) => {
+      const exact = panel.querySelector('input').checked;
+      // Symmetric colour domain keeps zero neutral even for all-negative measurements.
+      const extent = Math.max(...cells.map(([, , value]) => Math.abs(value))) || 1;
+      const labels = names.map(shortLayer);
+      const categories = {type: 'category', data: labels, axisTick: {show: false}, axisLine: {show: false},
+        axisLabel: {interval: 0, fontSize: 11, margin: 10, color: ink}};
+      return {
+        width: names.length * (exact ? 172 : 74) + 82, height: names.length * 43 + 48,
+        option: {
+          grid: {...grid, top: 8, right: 6, bottom: 4},
+          xAxis: {...categories, position: 'top'}, yAxis: {...categories, inverse: true},
+          visualMap: {show: false, min: -extent, max: extent, dimension: 2,
+            inRange: {color: [blue, '#F8FAFC', coral]}},
+          tooltip: {formatter: ({value: [x, y, value]}) => [names[y], names[x], '二阶交互  ' + value].join('\n')},
+          series: [{
+            type: 'heatmap', itemStyle: {borderColor: '#FFFFFF', borderWidth: 2, borderRadius: 4},
+            data: cells.map(value => ({value, label: {color: Math.abs(value[2]) > extent * .63 ? '#FFFFFF' : ink}})),
+            label: {show: true, fontSize: 11, formatter: ({value: [, , v]}) => exact ? String(v) : String(Number(v.toPrecision(4)))},
+            emphasis: {itemStyle: {borderColor: graphite, borderWidth: 1}}
+          }]
+        }
+      };
+    }, '<div class="heat-tools"><span>抵消 <i></i> 放大</span><label><input type="checkbox">显示完整数值</label></div>');
+}
+
+function showDrift(raw) {
+  if (!raw?.fp_drift) return;
+  const comparisons = [];
+  for (const [method, item] of Object.entries(raw.methods || {})) {
+    for (const [scene, quantized] of Object.entries(item.drift || {})) {
+      const fp = raw.fp_drift[scene] || raw.fp_drift[scene.replace(/^.+?_rollout_/, 'fp_rollout_')];
+      if (!fp) continue;
+      const rows = Object.entries(quantized)
+        .map(([name, v]) => ({name, fp: fp[name]?.max_ratio, quant: v.max_ratio}))
+        .filter(r => Number.isFinite(r.fp) && Number.isFinite(r.quant))
+        .sort((a, b) => b.quant - a.quant).slice(0, 10);
+      if (rows.length) comparisons.push({label: method + ' · ' + scene, rows});
+    }
+  }
+  if (!comparisons.length) return;
+  const legend = key(graphite, 'FP16 自然漂移') + key(blue, '量化后漂移');
+  diagnosticPanel('闭环激活量程漂移对照图',
+    '并列展示 FP16 自然 rollout 漂移与量化溢出倍数，避免把环境轨迹漂移误判为量化缺陷。',
+    comparisons, ({rows}) => ({
+      height: Math.max(190, rows.length * 34 + 62), width: 570,
+      option: {
+        grid: {...grid, top: 13, right: 150, bottom: 12},
+        xAxis: {...axis, scale: true, boundaryGap: ['10%', '10%'],
+          axisLabel: {...axis.axisLabel, formatter: '{value}×', hideOverlap: true}},
+        yAxis: {...categoryAxis, data: rows.map(r => shortLayer(r.name))},
+        tooltip: {trigger: 'axis', axisPointer: {axis: 'y', type: 'shadow', shadowStyle: {color: '#EFF6FF'}},
+          formatter: ([{dataIndex: i}]) => {
+            const r = rows[i];
+            return `${r.name}\nFP16 自然漂移  ${r.fp}×\n量化后漂移  ${r.quant}×`;
+          }},
+        series: ['fp', 'quant'].map((field, index) => ({
+          type: 'scatter', name: index ? '量化后漂移' : 'FP16 自然漂移',
+          data: rows.map((r, i) => [r[field], i]),
+          symbolSize: index ? 8 : 12,
+          itemStyle: {color: index ? blue : graphite, opacity: 1, borderWidth: 1, borderColor: '#FFFFFF'},
+          label: {show: true, position: 'right', color: index ? blue : graphite, fontWeight: 550,
+            formatter: p => num(p.value[0], 3) + '×'},
+          labelLayout: {x: index ? '99%' : '87%', align: 'right', verticalAlign: 'middle'},
+          markLine: index ? undefined : {
+            silent: true, symbol: 'none', label: {show: false}, lineStyle: {type: 'solid', color: '#CBD5E1', width: 2},
+            data: rows.map((r, i) => [{coord: [r.fp, i]}, {coord: [r.quant, i]}])
+          }
+        }))
+      }
+    }), `<div class="drift-key">${legend}</div>`);
+}
+
 
 function layerSelector() {
   const raw = report?.raw;
@@ -744,7 +927,12 @@ function layerSelector() {
     else selected.delete(name);
     update();
   };
-  byId('restore').onclick = layerSelector;
+  byId('restore').onclick = () => {
+    budget.value = raw.budget * 100;
+    selected.clear();
+    for (const name of initial.keep_bf16 || []) selected.add(name);
+    update();
+  };
   const payload = () => ({
     schema: 'embodiq/keep_bf16/1', keep_bf16: [...selected], budget: Number(budget.value) / 100,
     kept_params: kept, source, checkpoint: raw.checkpoint
@@ -768,9 +956,11 @@ function layerSelector() {
 }
 
 async function doctor(version) {
-  const data = await api('doctor');
+  const id = report?.report_id;
+  const data = await api('doctor' + (id ? '?report=' + encodeURIComponent(id) : ''));
   if (version !== tabRevision) return;
-  bodyPanel.innerHTML = '<p>以下是工作台的体检原文。体检服务未提供证据中各项比例的样本量和 95% CI。</p>' +
+  const scope = id && data.scope === id ? '当前报告的体检结果' : '工作台全部报告的体检结果';
+  bodyPanel.innerHTML = `<p>${scope} · ${esc(data.overall)}</p>` +
     data.checks.map(c => `<section class="check">
       <h3>${badge(c.status, c.status.toLowerCase())} ${esc(c.title)}</h3>
       ${facts({证据: c.evidence, 'FP16 对照': c.fp16_ref, 建议: c.recommendation})}</section>`).join('');
@@ -878,6 +1068,10 @@ const unavailable = {
 function configureTabs(meta) {
   availableTabs = meta?.available_tabs || (meta?.kind === 'layer_selector'
     ? ['layers', 'overview', 'doctor'] : ['overview', 'doctor', 'compare']);
+  // Some selector exports are catalogued as closed-loop reports despite containing a complete scan.
+  if (!availableTabs.includes('layers') && report?.raw?.params && interactionScenes(report.raw).length) {
+    availableTabs = [...availableTabs, 'layers'];
+  }
   for (const button of tabButtons) {
     const name = button.dataset.tab;
     button.disabled = !availableTabs.includes(name);
@@ -888,6 +1082,7 @@ function configureTabs(meta) {
 
 async function showTab(name) {
   const version = ++tabRevision;
+  clearReportPanel();
   const activeTab = availableTabs.includes(name) ? name : availableTabs[0];
   selectTab('report-tabs', tabButtons.find(b => b.dataset.tab === activeTab));
   const query = new URLSearchParams(location.hash.split('?')[1]);
@@ -898,11 +1093,18 @@ async function showTab(name) {
   try {
     if (activeTab === 'doctor') await doctor(version);
     else if (activeTab === 'compare') await compareForm(version);
-    else if (activeTab === 'layers') layerSelector();
-    else if (run) platformOverview();
-    else if (report?.entries.length) closedLoop(report.entries, report.raw);
-    else if (report) otherReport(report.raw);
-    else bodyPanel.innerHTML = empty('暂无报告。');
+    else if (activeTab === 'layers') {
+      layerSelector();
+      showInteractions(report.raw);
+      showDrift(report.raw);
+    } else if (run) {
+      platformOverview();
+      await loadReplays(run, version);
+    } else if (report) {
+      if (report.entries.length) closedLoop(report.entries, report.raw);
+      else otherReport(report.raw);
+      if (!availableTabs.includes('layers')) showDrift(report.raw);
+    } else bodyPanel.innerHTML = empty('暂无报告。');
   } catch (error) {
     if (version === tabRevision) bodyPanel.innerHTML = empty(error.message);
   }
@@ -1004,6 +1206,7 @@ const views = {leaderboard: loadBoard, create: loadCreate, runs: loadRecords, as
 async function route() {
   const version = ++revision;
   ++tabRevision;
+  if (!$('runs').hidden) clearReportPanel();
   clearTimeout(filterTimer);
   const [key, search] = location.hash.slice(1).split('?');
   const view = Object.hasOwn(views, key) ? key : 'leaderboard';
