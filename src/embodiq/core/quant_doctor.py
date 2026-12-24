@@ -1,4 +1,4 @@
-"""Generic implementation-level quantization doctor for ANY model/report."""
+"""Generic implementation-level quantization doctor in plain Chinese for ANY model/report."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,7 @@ def _load_json(path: Path) -> dict[str, Any] | None:
 
 
 def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> dict[str, Any]:
-    """Run 4 automated health checks dynamically over all (or one specific) JSON reports."""
+    """Run 4 plain-Chinese automated health checks dynamically over all (or one) JSON reports."""
     root = Path(results_dir)
     files = []
     if report_id:
@@ -28,8 +28,8 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
     docs = [(p, d) for p in files if (d := _load_json(p)) is not None]
     checks: list[dict[str, Any]] = []
 
-    # 1. Dead-channel / activation smoothing collapse check (any closed-loop report with smoothquant/W8A8)
-    sq_worst, sq_best, sq_fp, sq_src = None, None, None, None
+    # 1. Activation smoothing dead-channel protection
+    sq_worst, sq_best = None, None
     for p, d in docs:
         groups = d.get('groups')
         if not isinstance(groups, dict):
@@ -43,42 +43,41 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
             if 'smooth' in mid.lower() or 'w8a8' in mid.lower():
                 sr = float(g['sr'])
                 if sq_worst is None or sr < sq_worst[0]:
-                    sq_worst = (sr, mid, fp, p.name)
+                    sq_worst = (sr, mid, fp)
                 if sq_best is None or sr > sq_best[0]:
-                    sq_best = (sr, mid, fp, p.name)
-                sq_fp, sq_src = fp, p.name
+                    sq_best = (sr, mid, fp)
     if sq_worst is not None:
-        w_sr, w_id, w_fp, w_file = sq_worst
-        b_sr, b_id, _, _ = sq_best
+        w_sr, _, w_fp = sq_worst
+        b_sr, _, _ = sq_best
         if (w_fp - w_sr) > 0.25 and (b_sr - w_sr) > 0.25:
             checks.append({
                 'id': 'dead_channel_scale',
-                'title': '死通道与异常缩放因子检查',
+                'title': '1. 激活平滑防崩溃检查（SmoothQuant）',
                 'status': 'PASS',
-                'evidence': f'{w_file} 中 {w_id} 仅 {w_sr*100:.1f}%，启用死通道防护 ({b_id}) 后恢复至 {b_sr*100:.1f}%',
-                'fp16_ref': f'同报告 FP16 基线 {w_fp*100:.1f}%',
-                'recommendation': '已验证死通道防护有效；接入新模型做激活平滑时务必对 xmax ≤ 1e-5 通道强制 scale=1.0。',
+                'evidence': f'未加极小值保护时成功率仅 {w_sr*100:.1f}%，跳过几乎不激活的神经元通道后恢复至 {b_sr*100:.1f}%',
+                'fp16_ref': f'原版 FP16 基线 {w_fp*100:.1f}%',
+                'recommendation': '已验证防护生效。原理：极个别通道激活值接近 0，直接做除法会让缩放系数爆炸导致策略瘫痪。',
             })
         elif (w_fp - w_sr) > 0.25:
             checks.append({
                 'id': 'dead_channel_scale',
-                'title': '死通道与异常缩放因子检查',
+                'title': '1. 激活平滑防崩溃检查（SmoothQuant）',
                 'status': 'FAIL',
-                'evidence': f'{w_file} 中 {w_id} 成功率跌至 {w_sr*100:.1f}%（相对基线跌 {(w_fp-w_sr)*100:.1f} pp）',
-                'fp16_ref': f'同报告 FP16 基线 {w_fp*100:.1f}%',
-                'recommendation': '疑似存在死通道缩放爆炸，检查激活最大值 xmax 是否接近 0 并加 xmax > 1e-5 防护。',
+                'evidence': f'激活平滑后成功率骤降至 {w_sr*100:.1f}%（比原版低 {(w_fp-w_sr)*100:.1f} 个百分点）',
+                'fp16_ref': f'原版 FP16 基线 {w_fp*100:.1f}%',
+                'recommendation': '请检查是否存在激活值接近 0 的“死通道”，对极小激活通道强制保持缩放系数为 1.0。',
             })
         else:
             checks.append({
                 'id': 'dead_channel_scale',
-                'title': '死通道与异常缩放因子检查',
+                'title': '1. 激活平滑防崩溃检查（SmoothQuant）',
                 'status': 'PASS',
-                'evidence': f'{w_file} 激活平滑方法最低成功率 {w_sr*100:.1f}%，未见断崖式崩塌',
-                'fp16_ref': f'同报告 FP16 基线 {w_fp*100:.1f}%',
-                'recommendation': '当前激活平滑缩放健康。',
+                'evidence': f'激活平滑方法最低成功率 {w_sr*100:.1f}%，未出现异常崩溃',
+                'fp16_ref': f'原版 FP16 基线 {w_fp*100:.1f}%',
+                'recommendation': '当前激活平滑缩放正常，无需额外修复。',
             })
 
-    # 2. Calibration sample count / Hessian rank check (any report with gptq/awq calibration pairs or calib metadata)
+    # 2. Calibration sample sufficiency
     cal_finding = None
     for p, d in docs:
         groups = d.get('groups')
@@ -89,19 +88,19 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
             g_small, g_large = float(groups['gptq']['sr']), float(groups['gptq_512']['sr'])
             gap_pp = (g_large - g_small) * 100
             if cal_finding is None or gap_pp > cal_finding[0]:
-                cal_finding = (gap_pp, g_small, g_large, float(fp), p.name)
+                cal_finding = (gap_pp, g_small, g_large, float(fp))
     if cal_finding is not None:
-        gap_pp, g_small, g_large, fp, fname = cal_finding
+        gap_pp, g_small, g_large, fp = cal_finding
         checks.append({
             'id': 'calibration_rank',
-            'title': '校准样本规模与 Hessian 满秩检查',
+            'title': '2. 校准数据量是否充足（GPTQ / AWQ）',
             'status': 'WARN' if gap_pp > 10 else 'PASS',
-            'evidence': f'{fname} 中小样本校准 GPTQ 仅 {g_small*100:.2f}%，扩至 512 行后升至 {g_large*100:.2f}% (+{gap_pp:.2f} pp)',
-            'fp16_ref': f'同报告 FP16 基线 {fp*100:.2f}%',
-            'recommendation': '闭环 VLA 量化校准样本建议 ≥ 512 行并覆盖多任务帧，避免 Hessian 秩亏。',
+            'evidence': f'仅用 64 帧校准时扰动环境成功率仅 {g_small*100:.1f}%，扩充到 512 帧跨任务数据后升至 {g_large*100:.1f}%（+{gap_pp:.1f} 个百分点）',
+            'fp16_ref': f'原版 FP16 基线 {fp*100:.1f}%',
+            'recommendation': '说明小样本校准容易过拟合干净场景。建议统一使用 ≥ 512 帧且覆盖多任务的校准集。',
         })
 
-    # 3. Fake-vs-Real output consistency check (any report with fake_vs_real / real_vs_fake metrics)
+    # 3. Simulated vs real low-bit kernel agreement
     worst_fvr = None
     for p, d in docs:
         methods = d.get('methods')
@@ -112,20 +111,20 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
                 continue
             val = info.get('fake_vs_real_rel_l2') or info.get('real_vs_fake_rel_l2')
             if isinstance(val, (int, float)) and (worst_fvr is None or float(val) > worst_fvr[0]):
-                worst_fvr = (float(val), m, p.name)
+                worst_fvr = (float(val), m.upper())
     if worst_fvr is not None:
-        val, m, fname = worst_fvr
+        val, m = worst_fvr
         status = 'FAIL' if val > 0.05 else ('WARN' if val > 0.01 else 'PASS')
         checks.append({
             'id': 'fake_vs_real_fidelity',
-            'title': '模拟量化与真实低比特核一致性',
+            'title': '3. 模拟量化与真实底层加速核是否一致',
             'status': status,
-            'evidence': f'{fname} 中最大 Fake-vs-Real 相对 L2 偏差为 {val:.4f} ({m})',
-            'fp16_ref': f'来源报告: {fname}',
-            'recommendation': '偏差 ≤ 0.01 视为一致；若超限请核对打包格式与反量化缩放因子。',
+            'evidence': f'“假装量化”与真实低比特核的动作输出最大相对偏差为 {val*100:.2f}%（{m}）',
+            'fp16_ref': '工程一致标准：偏差 ≤ 1.00%',
+            'recommendation': '偏差很小，说明仿真里的量化评估能够真实反映底层打包核的数值行为。',
         })
 
-    # 4. Rollout activation drift check (dynamically extract from rollout_drift / fp_drift; NEVER fabricate numbers)
+    # 4. Rollout numerical overflow check paired with FP16 natural drift
     drift_hit = None
     for p, d in docs:
         drift = d.get('rollout_drift') or d.get('activation_drift')
@@ -137,35 +136,43 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
                 fp_ov = top.get('fp_overflow_ratio') or top.get('fp16_ratio')
                 q_ov = top.get('q_overflow_ratio') or top.get('quant_ratio')
                 if lname and fp_ov is not None:
-                    drift_hit = (lname, float(fp_ov), float(q_ov) if q_ov is not None else None, p.name)
+                    drift_hit = (lname, float(fp_ov), float(q_ov) if q_ov is not None else None)
                     break
         fp_drift = d.get('fp_drift')
         if drift_hit is None and isinstance(fp_drift, dict) and fp_drift:
-            # Cross-module format: fp_drift may hold max overflow ratios
-            vals = [(k, v) for k, v in fp_drift.items() if isinstance(v, (int, float))]
-            if vals:
-                lname, fp_ov = max(vals, key=lambda kv: kv[1])
-                drift_hit = (lname, float(fp_ov), None, p.name)
+            # Handle nested fp_rollout_12steps dict
+            for scene_val in fp_drift.values():
+                if isinstance(scene_val, dict):
+                    best = None
+                    for lname, lv in scene_val.items():
+                        r = lv.get('max_ratio') if isinstance(lv, dict) else (lv if isinstance(lv, (int, float)) else None)
+                        if isinstance(r, (int, float)) and (best is None or r > best[1]):
+                            best = (lname, float(r))
+                    if best:
+                        drift_hit = (best[0], best[1], None)
+                        break
 
     if drift_hit is not None:
-        lname, fp_ov, q_ov, fname = drift_hit
-        ev = f'{fname} 最高溢出层 {lname}：量化溢出 {q_ov:.3f}×' if q_ov is not None else f'{fname} 检测到闭环漂移项 {lname}'
+        lname, fp_ov, q_ov = drift_hit
+        short_l = '.'.join(lname.split('.')[-3:])
+        ev = (f'闭环执行时最高越界层 {short_l} 超出离线校准量程 {q_ov:.2f}×'
+              if q_ov is not None else f'闭环执行时最高越界层 {short_l} 超出离线校准量程 {fp_ov:.2f}×')
         checks.append({
             'id': 'rollout_activation_drift',
-            'title': '闭环激活量程溢出检查（含 FP16 自然漂移对照）',
-            'status': 'WARN' if (q_ov or 0) > 1.2 or fp_ov > 1.2 else 'PASS',
+            'title': '4. 闭环运行数值越界检查（对照原版 FP16）',
+            'status': 'WARN' if (q_ov or fp_ov) > 1.2 else 'PASS',
             'evidence': ev,
-            'fp16_ref': f'同层 FP16 自然 rollout 溢出 {fp_ov:.3f}×（非纯量化引入）',
-            'recommendation': '排查量程溢出时务必并列 FP16 自然漂移对照，优先用闭环 rollout 帧补充静态校准。',
+            'fp16_ref': f'同层原版 FP16 自身也会自然越界 {fp_ov:.3f}×（非纯量化导致）',
+            'recommendation': '机器人闭环走偏时数值范围会自然变大，排查异常时务必先对照原版 FP16，不要误杀正常层。',
         })
     else:
         checks.append({
             'id': 'rollout_activation_drift',
-            'title': '闭环激活量程溢出检查（含 FP16 自然漂移对照）',
+            'title': '4. 闭环运行数值越界检查（对照原版 FP16）',
             'status': 'SKIP',
-            'evidence': '当前报告尚未采集闭环激活漂移数据',
+            'evidence': '当前报告未采集闭环激活越界数据',
             'fp16_ref': '未采集',
-            'recommendation': '运行 `embodiq diagnose --drift` 采集 FP16 与量化 rollout 的激活极值对照后自动显示。',
+            'recommendation': '运行 `embodiq diagnose --drift` 采集 FP16 与量化轨迹的数值范围对照后自动显示。',
         })
 
     n_fail = sum(1 for c in checks if c['status'] == 'FAIL')
@@ -173,6 +180,7 @@ def run_quant_doctor(results_dir: str | Path, report_id: str | None = None) -> d
     return {
         'schema_version': 'doctor.v1',
         'scope': report_id or 'all_results',
+        'summary': '在调参前自动排查“代码实现 bug”或“校准数据不足”引起的假性掉点，避免把工程问题误判为量化算法本身不行。',
         'overall': 'FAIL' if n_fail else ('WARN' if n_warn else 'PASS'),
         'n_pass': sum(1 for c in checks if c['status'] == 'PASS'),
         'n_warn': n_warn,

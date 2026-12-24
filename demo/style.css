@@ -258,6 +258,28 @@ dd { margin: 3px 0 0; font-size: 13px }
 .check dl { grid-template-columns: 1fr; gap: 10px }
 .check dl div { display: grid; grid-template-columns: 80px 1fr; align-items: baseline }
 .check h3 .badge { margin-right: 5px }
+.diagnostic { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 20px }
+.diagnostic h3, .replays h3 { margin: 0 }
+.diagnostic select { width: auto; max-width: 100%; min-height: 30px; padding-block: 4px }
+.diagnostic select:disabled { opacity: 1; background: var(--soft); color: #475569; cursor: default }
+#report-body .diagnostic p { font-size: 13px; margin-block: 10px }
+#report-body .diagnostic .scroll { max-height: none; border: none }
+.diagnostic-chart { width: 100%; height: 320px; font-variant-numeric: tabular-nums }
+.heat-tools, .heat-tools span, .heat-tools label, .drift-key, .drift-key span {
+  display: flex; align-items: center; gap: 6px; font-size: 12px; color: #475569;
+}
+.heat-tools { justify-content: space-between; flex-wrap: wrap; margin: 12px 0 }
+.heat-tools label { cursor: pointer; font-weight: 450 }
+.heat-tools i { width: 100px; height: 8px; border-radius: 3px; background: linear-gradient(90deg, var(--accent), var(--soft), var(--fail)) }
+.drift-key { justify-content: end; gap: 14px; margin: 14px 0 4px }
+.drift-key i { border-radius: 50%; background: var(--key); width: 9px; height: 9px }
+.replays { padding-bottom: 12px; margin-bottom: 18px; border-bottom: 1px solid var(--line) }
+.episode-list { display: grid; gap: 5px; max-height: 184px; overflow: auto; margin-top: 12px }
+.episode-list button { text-align: left; white-space: normal; font-weight: 450 }
+.episode-list button[aria-pressed=true] { color: var(--accent); background: var(--tint); border-color: #BFDBFE }
+.videos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px }
+.videos figure { margin: 0; font-weight: 550 }
+.videos video { display: block; width: 100%; margin-top: 6px; border-radius: 8px; background: var(--graphite) }
 #compare-form fieldset { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px }
 #compare-form legend { padding: 0 6px }
 #compare-form button { margin-top: 18px }
