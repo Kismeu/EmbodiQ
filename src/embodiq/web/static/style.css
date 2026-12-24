@@ -223,10 +223,10 @@ td small { margin-top: 2px; font-size: 11px }
 .workspace { display: grid; grid-template-columns: minmax(280px, 25%) minmax(0, 1fr); align-items: start; gap: 16px }
 #records { padding: 8px; max-height: calc(100vh - 108px); overflow: auto; scrollbar-width: thin; scrollbar-color: #CBD5E1 transparent }
 #records section + section { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px }
-#records h2 { padding: 5px 9px; font-size: 13px; color: #475569 }
-.record { display: block; color: #334155; font-size: 13px; padding: 6px 9px; overflow-wrap: anywhere; border-radius: 8px; line-height: 1.45 }
+#records h2 { padding: 10px 10px 7px; font-size: 14px; color: var(--ink) }
+.record { display: block; color: #334155; font-size: 13px; padding: 10px; overflow-wrap: anywhere; border-radius: 8px; line-height: 1.45 }
 .record .config-count { white-space: nowrap; color: var(--muted); font-size: 12px; font-weight: 400 }
-.record small { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: 11px }
+.record small { display: flex; gap: 6px; align-items: center; margin-top: 6px; font-size: 11px }
 .record .badge { padding: 1px 6px; font-size: 11px; border-radius: 4px }
 .record[aria-current] .badge { background: #DBEAFE; color: #1D4ED8; border-color: #BFDBFE }
 .record[aria-current] { box-shadow: inset 3px 0 var(--accent) }
@@ -235,6 +235,11 @@ td small { margin-top: 2px; font-size: 11px }
 }
 .report { padding: var(--pad); overflow-wrap: anywhere }
 .report h2 { margin-bottom: 8px }
+#report-info { padding: 12px 15px; margin: 12px 0 4px; background: #F5F9FF; border: 1px solid #DBEAFE; border-radius: 10px }
+#report-info h3 { font-size: 14px; margin: 0; color: #1E3A8A }
+#report-info p { margin-top: 5px; color: #475569; font-size: 12px; line-height: 1.65 }
+#report-info b { font-weight: 600; color: #334155 }
+.purpose { background: var(--tint); border-left: 3px solid var(--accent); color: #1E3A8A; padding: 12px 14px; border-radius: 4px 9px 9px 4px; font-size: 13px; line-height: 1.7 }
 #report-body { margin-top: 20px }
 #report-body p, #comparison, #report-body .actions { margin: 14px 0 }
 #report-body .scroll, #plugins .scroll { border: 1px solid var(--line); border-radius: 9px }
@@ -252,6 +257,12 @@ dd { margin: 3px 0 0; font-size: 13px }
 .task-links { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; font-size: 13px }
 .task-links strong { font-weight: 500; margin-right: 8px }
 .task-links button { font-size: 12px; color: var(--accent); min-height: 28px; padding: 3px 7px }
+.task-links button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: var(--surface) }
+#task-detail:not(:empty) { background: var(--soft); border: 1px solid var(--line); padding: 14px; margin-top: 12px; border-radius: 9px }
+#task-detail h3 { color: var(--ink); margin: 0 }
+#report-body #task-detail p { font-size: 13px; margin: 8px 0 }
+#task-detail strong { color: var(--fail) }
+.replay-note { font-size: 12px; line-height: 1.65; color: #475569 }
 #layers .scroll { max-height: 370px }
 .slider { flex: 1; min-width: 170px }
 #budget-value { font-weight: 600; color: var(--accent) }
@@ -278,8 +289,16 @@ dd { margin: 3px 0 0; font-size: 13px }
 .episode-list button { text-align: left; white-space: normal; font-weight: 450 }
 .episode-list button[aria-pressed=true] { color: var(--accent); background: var(--tint); border-color: #BFDBFE }
 .videos { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 14px }
-.videos figure { margin: 0; font-weight: 550 }
-.videos video { display: block; width: 100%; margin-top: 6px; border-radius: 8px; background: var(--graphite) }
+.videos figure { margin: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: 11px; background: var(--surface) }
+.videos figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 12px; font-size: 13px; font-weight: 620; color: var(--ink) }
+.videos video { display: block; width: 100%; background: var(--graphite); max-height: 430px }
+#sample-replays { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 18px }
+#sample-replays h3 { margin: 0 0 14px }
+#sample-replays label { display: flex; align-items: center; gap: 12px; white-space: nowrap }
+#sample-episode { flex: 1; text-overflow: ellipsis }
+#report-body .task-description { margin: 10px 0 14px; font-size: 13px; color: #475569; line-height: 1.6 }
+.kernel-details { margin-top: 22px; padding: 12px 14px; background: var(--soft); border: 1px solid var(--line); border-radius: 9px }
+.kernel-details summary { font-weight: 560; color: #334155 }
 #compare-form fieldset { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 9px }
 #compare-form legend { padding: 0 6px }
 #compare-form button { margin-top: 18px }
@@ -334,6 +353,7 @@ dd { margin: 3px 0 0; font-size: 13px }
   main { padding: 18px 9px 28px }
   #filters, dl { grid-template-columns: repeat(2, minmax(0, 1fr)) }
   .columns, .report dl { grid-template-columns: minmax(0, 1fr) }
+  #sample-replays label { display: grid; gap: 4px }
   .editor { padding: 16px; gap: 18px }
   .tabs { gap: 12px }
   .tabs button { font-size: 13px }

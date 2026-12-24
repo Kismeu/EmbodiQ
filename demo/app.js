@@ -27,6 +27,7 @@ const methodNames = {
 };
 function prettyMethod(id, label) {
   if (!id) return label || '—';
+  if (id.includes(' ')) return id;
   return methodNames[id] || (label && label !== id ? label : id.replaceAll('_', ' ').toUpperCase());
 }
 const methodLabel = r => prettyMethod(r.method_id, r.method_label);
@@ -586,7 +587,6 @@ createForm.onsubmit = async event => {
 };
 
 // Report overview and server-provided task breakdown
-const kinds = {closed_loop: '闭环', layer_selector: '选层', cross_module: '模块', kernel_bench: '核实测', diagnostic: '诊断'};
 const reportName = r => (r.title || [r.model, r.benchmark].join(' · ')).replace(/^\/\S*\//, '');
 const runName = r => r.title || r.name || (r.source === 'archive' && r.created) || r.run_id;
 const phases = {complete: '已完成', running: '评测中', planned: '等待开始', stopped: '已停止',
@@ -619,7 +619,7 @@ async function episodeVideos(path, row) {
   const episode = await api(url);
   const video = (title, file) => `<figure><figcaption>${esc(title)}</figcaption>
     <video controls playsinline preload="metadata" src="/api/${url}/${file}"></video></figure>`;
-  const main = episode.has_video ? video(prettyMethod(row.method) + ' · 量化回合', 'video') : '';
+  const main = episode.has_video ? video(prettyMethod(row.method) + ' · 原始回合', 'video') : '';
   const branch = episode.rescue?.has_branch_video ? video('FP16 接管', 'takeover-video') : '';
   return main || branch ? `<div class="videos">${main}${branch}</div>` : '';
 }
@@ -628,7 +628,18 @@ async function taskReplay(host, entry, task) {
   const runId = task.run_id || entry.run_id || report.run_id || report.raw.run_id ||
     runs.find(r => r.run_id === report.report_id)?.run_id;
   if (readOnly || !runId || task.recorded === false) {
-    host.textContent = noRecording;
+    const sample = report.sample_videos?.findIndex(ep => ep.task_id === task.task_id) ?? -1;
+    if (sample < 0) {
+      host.textContent = noRecording;
+      return;
+    }
+    host.innerHTML = '该退化回合没有接管录像。下方提供同任务的独立对照样例。 <button type="button">查看同任务样例 ↓</button>';
+    host.querySelector('button').onclick = () => {
+      const select = byId('sample-episode');
+      select.value = String(sample);
+      select.onchange();
+      byId('sample-replays').scrollIntoView({block: 'center'});
+    };
     return;
   }
   host.textContent = '正在查找本任务的失败回放…';
@@ -648,7 +659,7 @@ async function taskReplay(host, entry, task) {
         if (!host.isConnected) return;
         episode = data.episodes.find(e => e.task_id === task.task_id && (index == null || e.episode_id === index));
         offset += data.episodes.length;
-        if (episode || !data.episodes.length || offset >= data.n) break;
+        if (episode || !data.episodes.length || !(offset < data.n)) break;
       } while (!episode);
     }
     host.innerHTML = episode ? await episodeVideos(path, episode) || noRecording : noRecording;
@@ -657,7 +668,38 @@ async function taskReplay(host, entry, task) {
   }
 }
 
+function sampleReplays(episodes) {
+  const section = byId('sample-replays');
+  const status = value => value ? '成功' : '失败';
+  const player = (title, success, src) => `<figure>
+    <figcaption>${esc(title)}${badge(status(success), success ? 'pass' : 'fail')}</figcaption>
+    <video controls playsinline preload="metadata" aria-label="${esc(title)}" src="${esc(src)}"></video>
+  </figure>`;
+  section.innerHTML = `<h3></h3>
+    <label>选择回合<select id="sample-episode">${episodes.map((ep, i) =>
+      option(i, `任务 ${ep.task_id} · 第 ${ep.episode_idx + 1} 局（FP16 ${status(ep.fp16_success)} vs ${prettyMethod(ep.quant_method)} ${status(ep.quant_success)}）`)).join('')}</select></label>
+    <p class="task-description" aria-live="polite"></p><div class="videos"></div>`;
+  const select = byId('sample-episode');
+  select.onchange = () => {
+    const ep = episodes[select.value];
+    const method = prettyMethod(ep.quant_method);
+    section.querySelector('h3').textContent = `闭环仿真回放对比（FP16 vs ${method}）`;
+    section.querySelector('p').textContent = ep.task_description;
+    for (const video of section.querySelectorAll('video')) video.pause();
+    section.querySelector('.videos').innerHTML = player('原版 FP16', ep.fp16_success, ep.fp16_video) +
+      player(method, ep.quant_success, ep.quant_video);
+  };
+  select.onchange();
+}
+
+function kernelTable(kernel) {
+  return table(['计算核', 'P50 (ms)', 'P95 (ms)', '峰值显存 (MiB)', '测量次数'],
+    Object.entries(kernel.results).map(([name, k]) => [esc(prettyMethod(name)), num(k.p50_ms), num(k.p95_ms),
+      num(k.peak_alloc_mib ?? k.peak_vram_mib), esc(k.iters)]));
+}
+
 function closedLoop(entries, raw) {
+  const {sample_videos: episodes, attached_kernel: kernel} = report;
   const rows = entries.map(r => [esc(methodLabel(r)), success(r), invalid(r) ? '—' : delta(r.paired),
     invalid(r) ? '—' : regression(r.paired?.gate), risk(r), num(latency(r)), num(memory(r))]);
   const paired = entries.filter(r => !r.is_baseline && r.paired);
@@ -673,6 +715,9 @@ function closedLoop(entries, raw) {
     <h3>失败归因</h3>${attribution(report.rescue_summary || raw.rescue_summary)}
     <h3>与 FP16 逐局配对</h3>${pairs.length ? table(['方法', ...pairHead, '校验状态'], pairs) : empty('未提供逐局配对。')}
     ${buttons ? `<h3>退化任务</h3><div id="tasks">${buttons}</div><div id="task-detail" role="status"></div>` : ''}
+    ${episodes?.length ? '<section id="sample-replays" aria-label="闭环仿真回放对比"></section>' : ''}
+    ${kernel?.results ? `<details class="kernel-details"><summary>真实单步核实测 · batch=${esc(kernel.batch_size)} · ${esc(kernel.device)}</summary>
+      <p>检查点 · ${esc(kernel.checkpoint?.split('/').pop())}</p>${kernelTable(kernel)}</details>` : ''}
     <h3>来源与复现</h3>${provenance(entries[0], raw)}
     ${paired.map(r => {
       const pc = raw.paired_comparisons?.[r.method_id];
@@ -680,6 +725,7 @@ function closedLoop(entries, raw) {
       return `<details><summary>${esc(methodLabel(r))} · 分任务明细</summary>
         ${(pc.validation?.errors || []).map(e => `<p>${esc(e)}</p>`).join('')}${taskTable(pc.by_task)}</details>`;
     }).join('')}`;
+  if (episodes?.length) sampleReplays(episodes);
   if (!buttons) return;
   byId('tasks').onclick = event => {
     const button = event.target.closest('button');
@@ -690,7 +736,8 @@ function closedLoop(entries, raw) {
     const details = raw.paired_comparisons?.[row.method_id]?.by_task || [];
     const records = details.filter(t => t.task_id === id && t.n10 > 0);
     const info = {...records[0], ...(typeof task === 'object' ? task : {}), task_id: id};
-    const description = info.task_description || info.description || raw.task_descriptions?.[id];
+    const description = info.task_description || info.description || raw.task_descriptions?.[id] ||
+      episodes?.find(ep => ep.task_id === id)?.task_description;
     const target = byId('task-detail');
     for (const b of all('#tasks button')) b.setAttribute('aria-pressed', b === button);
     target.innerHTML = `<h3>${esc(methodLabel(row))} · 任务 ID ${esc(id)}</h3>
@@ -715,8 +762,7 @@ function provenance(row, raw) {
 function otherReport(raw) {
   let content = '';
   if (report.kind === 'kernel_bench') {
-    content = table(['计算核', 'P50 (ms)', 'P95 (ms)', '峰值显存 (MiB)', '测量次数'],
-      Object.entries(raw.results).map(([name, k]) => [esc(prettyMethod(name)), num(k.p50_ms), num(k.p95_ms), num(k.peak_alloc_mib ?? k.peak_vram_mib), esc(k.iters)]));
+    content = kernelTable(raw);
   } else if (raw.params) {
     content = facts({候选层: raw.candidate_layers ?? Object.keys(raw.params).length, 预算: percent(raw.budget),
       量化格式: raw.format, 检查点: raw.checkpoint});
@@ -935,14 +981,7 @@ function showDrift(raw) {
 
 
 function layerSelector() {
-  const raw = report?.raw;
-  if (!raw?.params) {
-    const links = reports.filter(r => r.available_tabs?.includes('layers') && r.report_id !== report?.report_id).map(r =>
-      `<a class="record" href="${reportLink(r.report_id)}&tab=layers">${esc(reportName(r))}<small>${esc(r.task_set)}</small></a>`);
-    bodyPanel.innerHTML = links.length ? '<p>当前报告没有逐层数据。请选择选层报告，并确认模型与检查点一致。</p>' + links.join('') :
-      empty('暂无逐层选层报告。');
-    return;
-  }
+  const raw = report.attached_selector || report.raw;
   const source = report.report_id;
   const initial = raw.keep_fine || raw;
   const scores = raw.taylor_density || raw.taylor;
@@ -1141,19 +1180,16 @@ async function compareForm(version) {
 
 const tabButtons = all('#report-tabs button');
 const unavailable = {
-  layers: '当前报告不包含逐层扫描数据，请选择左侧“逐层与模块诊断”报告',
-  compare: '当前报告不包含可配对的回合，请选择左侧“闭环评测报告”或“平台运行记录”',
+  layers: '当前模型暂未运行逐层扫描，请选择左侧标有“含选层”的实验',
+  compare: '当前实验不包含可配对的回合，请选择有配对记录的实验',
   doctor: '当前报告不提供实现体检',
   overview: '当前报告不提供评测总览'
 };
 
 function configureTabs(meta) {
-  availableTabs = meta?.available_tabs || (meta?.kind === 'layer_selector'
-    ? ['layers', 'overview', 'doctor'] : ['overview', 'doctor', 'compare']);
-  // Some selector exports are catalogued as closed-loop reports despite containing a complete scan.
-  if (!availableTabs.includes('layers') && report?.raw?.params && interactionScenes(report.raw).length) {
-    availableTabs = [...availableTabs, 'layers'];
-  }
+  const selector = report?.attached_selector || report?.raw;
+  const tabs = meta?.available_tabs || ['overview', 'doctor', 'compare'];
+  availableTabs = selector?.params ? unique([...tabs, 'layers']) : tabs.filter(tab => tab !== 'layers');
   for (const button of tabButtons) {
     const name = button.dataset.tab;
     button.disabled = !availableTabs.includes(name);
@@ -1176,9 +1212,10 @@ async function showTab(name) {
     if (activeTab === 'doctor') await doctor(version);
     else if (activeTab === 'compare') await compareForm(version);
     else if (activeTab === 'layers') {
+      const sel = report.attached_selector || report.raw;
       layerSelector();
-      showInteractions(report.raw);
-      showDrift(report.raw);
+      showInteractions(sel);
+      showDrift(sel);
     } else if (run) {
       platformOverview();
       await loadReplays(run, version);
@@ -1193,19 +1230,6 @@ async function showTab(name) {
 }
 for (const button of tabButtons) button.onclick = () => showTab(button.dataset.tab);
 
-const groupNotes = {
-  闭环评测报告: '实测机器人闭环抓取成功率与退化任务（不自带逐层扫描）',
-  逐层与模块诊断: '扫描每层敏感度与跨层交互，导出 5% 保护层配方（不跑闭环抓取）',
-  硬件核实测: '在真实 GPU 上测单步推理耗时与峰值显存',
-  平台运行记录: '查看提交的评测进度、任务结果和回放'
-};
-const purposes = {
-  closed_loop: '看机器人能否完成任务，逐局核对哪些任务因量化而失败。逐层扫描另见选层报告。',
-  layer_selector: '在采样帧上定位敏感层，查看层间交互并导出配方。任务成功率需要另做闭环评测。',
-  cross_module: '对比不同模块的输出误差与数值漂移。这里没有逐层配方或任务成败记录。',
-  kernel_bench: '在同一设备上对比计算核的单步耗时与峰值显存，不评估任务成败或逐层敏感度。',
-  platform: '查看评测进度和各任务集合的结果。已录制的回合可在本地回看，逐层选层请打开诊断报告。'
-};
 function scopeText(raw, factors) {
   const names = {llm: 'LLM', vision_dino: '视觉', vision_siglip: '视觉', projector: '投影',
     action_head: '动作头', attention: '注意力层', Vision: '视觉', Expert: '专家模块'};
@@ -1218,77 +1242,73 @@ function scopeText(raw, factors) {
   return [text, count && count + ' 个候选线性层'].filter(Boolean).join(' · ') || '报告未注明';
 }
 
-function relatedReport(meta, raw) {
-  if (!meta) return;
-  const sameSuite = reports.filter(r => r.task_set === meta.task_set && r !== meta);
-  const checkpoint = raw.checkpoint?.split('/').pop();
-  if (meta.kind === 'closed_loop' && meta.n_entries) {
-    return sameSuite.find(r => r.kind === 'layer_selector' &&
-      (r.model === meta.model || r.model === checkpoint || raw.model?.includes('(' + r.model + ')')));
-  }
-  if (meta.kind === 'layer_selector') {
-    return sameSuite.filter(r => r.kind === 'closed_loop' && r.n_entries &&
-      (r.model === meta.model || checkpoint?.startsWith(r.benchmark)))
-      .sort((a, b) => b.n_entries - a.n_entries)[0];
-  }
-}
-
-function renderReportInfo(meta, related, selector) {
+function renderReportInfo(meta) {
   const raw = report?.raw || {};
-  const kind = run ? 'platform' : raw.params ? 'layer_selector' : report.kind;
+  const selector = report?.attached_selector || (raw.params && raw);
+  const kernel = report?.attached_kernel;
   const factors = Object.values(raw.paired_comparisons || {}).map(p => p.validation?.checks?.factors?.variant).filter(Boolean);
-  const ids = run ? run.methods : factors.length ? factors.map(f => f.quantizer) :
-    Object.keys(raw.methods || raw.results || {});
-  const methods = raw.quantizer ? [raw.quantizer] : ids.filter(Boolean);
-  const methodText = unique(methods.map(id => prettyMethod(id))).join(' / ');
-  const mixed = kind === 'layer_selector' || report?.entries?.some(r => r.method_family === 'rtn_mixed' || r.method_id.includes('5pct'));
-  const layerCount = (selector?.keep_fine || selector)?.keep_bf16?.length;
-  const budget = layerCount ? `本次选层保留 ${layerCount} 层。` : '';
-  const source = kind === 'kernel_bench' ? '实测计算核' : run ? '本次评测所选方法' : 'EmbodiQ 内置标准量化器';
-  const link = related && (kind === 'layer_selector' ? '查看该配方的闭环实测结果 →' : '查看对应的逐层选层扫描 →');
+  const methods = run ? run.methods : factors.length ? factors.map(f => f.quantizer) : Object.keys(raw.methods || {});
+  const names = unique(methods.filter(Boolean).map(method => prettyMethod(method))).join(' / ');
   const target = $('report-info');
+  const model = meta?.group || meta?.model || '当前模型';
+  let purpose = '查看评测进度、各任务集合的结果和录制的回合。';
+  let budget = '';
+  if (!run && !selector) {
+    purpose = `${model} 暂未运行逐层扫描，当前仅展示闭环评测结果。可在总览中核对成功率与退化任务。`;
+  } else if (selector) {
+    const kept = (selector.keep_fine || selector).keep_bf16?.length;
+    const percentKept = compactPercent(selector.budget);
+    const driftLayers = Object.keys(Object.values(selector.fp_drift || {})[0] || {}).length;
+    const checkpoint = selector.checkpoint?.split('/').pop();
+    purpose = `在总览核对闭环成功率与失败回合，在「逐层敏感度与配方」查看交互、漂移并导出配方。`;
+    const scan = [checkpoint, driftLayers && `FP16 漂移记录 ${driftLayers} 层`,
+      selector.candidate_layers && `候选层 ${selector.candidate_layers} 个`].filter(Boolean).join(' · ');
+    budget = `<p><b>选层扫描</b> ${esc(scan)}</p>
+      <p><b>${percentKept} 高精度预算</b> 按候选参数量计算，最敏感的层保留 BF16，其余压至低比特。${kept ? '原配方保留 ' + kept + ' 层，' : ''}可在 1%–15% 之间调整。</p>`;
+  }
   target.innerHTML = `<div class="heading"><h3>本报告说明</h3>
-      ${link ? `<a class="related" title="${esc(reportName(related))}" href="${reportLink(related.report_id)}">${link}</a>` : ''}</div>
-    <p>${esc(purposes[kind] || '查看报告来源与已采集的诊断数据。')}</p>
-    <p><b>量化范围</b> ${esc(scopeText(raw, factors))}　<b>方法来源</b> ${methodText ? esc(source + '（' + methodText + '）') : '报告未注明'}${mixed ? '及选层配方' : ''}</p>
-    <p><b>“5%” 指高精度参数预算</b>。以全模型为例，约 95% 参数压至低比特，最多 5% 敏感参数保留为 BF16。实际按候选层的参数量计。${budget}可在选层报告中拖动预算滑块调整（1%–15%）。</p>`;
+    ${kernel ? badge('实测核 · batch=' + kernel.batch_size) : ''}</div>
+    <p>${esc(purpose)}</p>
+    <p><b>量化范围</b> ${esc(scopeText(raw, factors))}　<b>方法来源</b> ${run ? '本次评测选择' : 'EmbodiQ 标准量化器'}${names ? '（' + esc(names) + '）' : ''}${selector ? '及选层配方' : ''}</p>
+    ${budget}`;
   target.hidden = false;
 }
 
-
-function recordLink(href, title, tag, date, current) {
+function recordLink(href, title, tags, date, current) {
   const label = esc(title).replace(/（[^）]+）$/, '<span class="config-count">$&</span>');
   return `<a class="record" href="${href}" ${current ? 'aria-current="true"' : ''}>
-    <span>${label}</span><small>${badge(tag)}${esc(date || '')}</small></a>`;
+    <span>${label}</span><small>${tags.map(tag => badge(tag)).join('')}${esc(date || '')}</small></a>`;
 }
 
 function renderRecords(selected) {
-  const groups = new Map(['闭环评测报告', '逐层与模块诊断', '硬件核实测'].map(name => [name, []]));
+  const groups = new Map();
   for (const r of reports) {
-    const name = r.group || '其他诊断';
+    const name = r.group || r.model;
     if (!groups.has(name)) groups.set(name, []);
-    groups.get(name).push(recordLink(reportLink(r.report_id), reportName(r), kinds[r.kind] || '诊断',
-      r.date, r.report_id === selected));
+    const tags = ['闭环'];
+    if (r.has_selector) tags.push('含选层');
+    groups.get(name).push(recordLink(reportLink(r.report_id), reportName(r), tags, r.date, r.report_id === selected));
   }
-  groups.set('平台运行记录', runs.map(r => recordLink('#runs?run=' + encodeURIComponent(r.run_id),
-    runName(r), phases[r.phase] || r.phase, r.date || r.created?.match(/^\d{4}-\d\d-\d\d/)?.[0], run === r)));
-  $('records').innerHTML = [...groups].filter(([, links]) => links.length).map(([name, links]) =>
-    `<section><h2>${esc(name)}</h2>${groupNotes[name] ? `<p>${groupNotes[name]}</p>` : ''}${links.join('')}</section>`).join('');
+  if (runs.length) groups.set('平台运行记录', runs.map(r => recordLink('#runs?run=' + encodeURIComponent(r.run_id),
+    runName(r), [phases[r.phase] || r.phase], r.date || r.created?.match(/^\d{4}-\d\d-\d\d/)?.[0], run === r)));
+  $('records').innerHTML = [...groups].map(([name, links]) =>
+    `<section><h2>${esc(name)}</h2>${links.join('')}</section>`).join('');
 }
+
 
 async function loadRecords(query, version) {
   $('report-info').hidden = true;
   for (const button of tabButtons) button.disabled = true;
   const [catalog, history] = await Promise.all([api('reports'), api('runs')]);
   if (version !== revision) return;
-  reports = catalog.reports.filter(r => !r.file?.startsWith('.') && r.kind !== 'recipe');
+  reports = [...catalog.reports].sort((a, b) => Number(!!b.has_selector) - Number(!!a.has_selector));
   runs = history.runs;
   const id = query.get('report') || (!query.has('run') && reports.find(r => r.n_entries)?.report_id);
   run = id ? null : runs.find(r => r.run_id === query.get('run')) || runs[0];
   const selected = id || (!run && reports[0]?.report_id);
   renderRecords(selected);
   const meta = reports.find(r => r.report_id === selected);
-  $('report-title').textContent = run ? runName(run) : meta ? reportName(meta) : '实验报告';
+  $('report-title').textContent = run ? runName(run) : meta ? [meta.group || meta.model, reportName(meta)].join(' · ') : '实验报告';
   let data = null;
   if (selected) data = await api('reports/' + encodeURIComponent(selected));
   if (run?.phase === 'complete') {
@@ -1298,13 +1318,7 @@ async function loadRecords(query, version) {
   }
   if (version !== revision) return;
   report = data;
-  const related = relatedReport(meta, report?.raw || {});
-  let selector = report?.raw?.params ? report.raw : null;
-  if (related?.kind === 'layer_selector') {
-    selector = (await api('reports/' + encodeURIComponent(related.report_id))).raw;
-    if (version !== revision) return;
-  }
-  if (report || run) renderReportInfo(meta, related, selector);
+  if (report || run) renderReportInfo(meta);
   configureTabs(meta || run);
   const current = $('records').querySelector('[aria-current]');
   if (current) current.scrollIntoView({block: 'nearest'});

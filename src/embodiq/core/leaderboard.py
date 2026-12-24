@@ -306,27 +306,35 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             entries.extend(row_list)
             raw_model = data.get('model') or data.get('checkpoint') or path.stem
             bench, ts = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
-            if kind == 'recipe':
+            if kind != 'closed_loop' or not row_list:
                 continue
             model_name = _clean_model(raw_model)
-            bench_name = bench if kind == 'closed_loop' else kind
-            title, group_label, tabs = _report_title(kind, model_name, bench_name, len(row_list), path.stem)
+            fam = _model_family(raw_model + ' ' + path.stem)
+            bench_name = bench
+            max_n = max(r['n'] for r in row_list)
+            has_sel = (root / f'{fam}_long_selector_v1.json').exists()
+            tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
             reports.append({
                 'report_id': path.stem,
                 'file': path.name,
                 'kind': kind,
-                'title': title,
-                'group': group_label,
+                'title': f'{bench_name}（n={max_n} · {len(row_list)} 配置）',
+                'group': model_name,
                 'available_tabs': tabs,
                 'model': model_name,
+                'model_family': fam,
                 'benchmark': bench_name,
                 'task_set': ts,
                 'n_entries': len(row_list),
+                'max_n': max_n,
+                'has_selector': has_sel,
                 'date': mtime,
             })
 
     # Sort entries: benchmark, model, baseline first or SR descending.
     entries.sort(key=lambda r: (r['benchmark'], r['model'], -r['n'], -r['sr']))
+
+    reports.sort(key=lambda r: (r['group'], -r.get('max_n', 0), r['benchmark']))
 
     filters = {
         'models': sorted({e['model'] for e in entries}),
@@ -385,10 +393,23 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
     kernel_lookup, _ = _load_kernels(root)
     kind = _report_kind(path, data)
     entries = _extract_closed_loop(path, data, kernel_lookup) if kind == 'closed_loop' else []
+    raw_model = data.get('model') or data.get('checkpoint') or report_id
+    fam = _model_family(raw_model + ' ' + report_id)
+    sel_path = root / f'{fam}_long_selector_v1.json'
+    attached_selector = json.loads(sel_path.read_text(encoding='utf-8')) if (kind == 'closed_loop' and sel_path.exists()) else None
+    k_path = root / f'kernel_bench_{fam}_v1.json'
+    attached_kernel = json.loads(k_path.read_text(encoding='utf-8')) if (kind == 'closed_loop' and k_path.exists()) else None
+    vid_path = root / 'sample_videos_manifest.json'
+    sample_videos = []
+    if kind == 'closed_loop' and fam == 'vla_adapter' and 'long' in report_id and vid_path.exists():
+        sample_videos = json.loads(vid_path.read_text(encoding='utf-8')).get('videos') or []
     return {
         'schema_version': 'report.v1',
         'report_id': report_id,
         'kind': kind,
         'entries': entries,
         'raw': data,
+        'attached_selector': attached_selector,
+        'attached_kernel': attached_kernel,
+        'sample_videos': sample_videos,
     }
