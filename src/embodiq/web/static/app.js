@@ -49,7 +49,7 @@ function rate(value, n, ci, unit = '%', upper = null) {
   const interval = ci ? ci.map(v => num(v * 100, 2)).join(' ~ ') :
     Number.isFinite(upper) ? '单侧 ≤ ' + percent(upper) : '未提供';
   const sign = unit !== '%' && value > 0 ? '+' : '';
-  return `<div class="rate">${sign}${num(value * 100, 2)}${unit} <span>n=${esc(n)}</span>
+  return `<div class="rate"><span class="estimate">${sign}${num(value * 100, 2)}${unit} <span class="sample">n=${esc(n)}</span></span>
     <small>95% CI <span>${interval}${ci && unit === '%' ? '%' : ''}</span></small></div>`;
 }
 
@@ -77,6 +77,37 @@ let board, referenceRows, sortKey = -1, direction = 1, budgeted = false, filterT
 const filters = $('filters');
 const filterKeys = {benchmark: 'benchmarks', model: 'models', hardware: 'hardware', method: 'methods'};
 
+const palette = getComputedStyle($('leaderboard'));
+const indigo = palette.getPropertyValue('--indigo').trim();
+const slate = palette.getPropertyValue('--slate').trim();
+const rose = palette.getPropertyValue('--rose').trim();
+const barColor = r => r.is_baseline ? slate : r.paired?.gate?.status === 'fail' ? rose : indigo;
+const shortName = r => [r.model, r.benchmark, r.method_label].join(' · ');
+const compactRate = r => percent(r.sr).replace(/\.?0+%$/, '%');
+const ciText = r => r.ci95 ? r.ci95.map(percent).join('–') : '未提供';
+const rateText = r => `${compactRate(r)} (n=${r.n})   95% CI ${ciText(r)}`;
+
+// Pick records by their reported values. Ties keep API order, independent of table sorting.
+function summaryValue(rows, get, format, order = 1) {
+  const [first] = rows.filter(r => Number.isFinite(get(r))).sort((a, b) => order * (get(a) - get(b)));
+  if (!first) return '<strong>—</strong><small>暂无数据</small>';
+  const tied = rows.filter(r => get(r) === get(first));
+  const title = tied.map(r => shortName(r) + ' · ' + rateText(r)).join('\n');
+  const note = tied.length > 1 ? `<span class="tie">等 ${tied.length} 条</span>` : '';
+  return `<div title="${esc(title)}">${format(first)}<small>${note}${esc(first.method_label)}</small></div>`;
+}
+
+function renderSummary(rows) {
+  const models = unique(rows.map(r => r.model)).length;
+  const benchmarks = unique(rows.map(r => r.benchmark)).length;
+  $('summary-count').innerHTML = `<strong>${rows.length}</strong> 条<small>${models} 模型 / ${benchmarks} 数据集</small>`;
+  $('summary-success').innerHTML = summaryValue(rows, r => r.sr,
+    r => `<strong>${compactRate(r)}</strong> (n=${esc(r.n)})`, -1);
+  $('summary-latency').innerHTML = summaryValue(rows, latency,
+    r => `<strong>${num(latency(r))}</strong> ms · ${r.kernel?.p95_ms != null ? '核 P95' : '查询 P50'}`);
+  $('summary-memory').innerHTML = summaryValue(rows, memory, r => `<strong>${num(memory(r))}</strong> MiB`);
+}
+
 function renderRows() {
   const rows = [...board.entries];
   if (sortKey >= 0) {
@@ -96,7 +127,8 @@ function renderRows() {
   }).join('') + '<th>详情</th></tr>';
   $('scores').tBodies[0].innerHTML = rows.map(r => `<tr>
     <td title="${esc(r.hardware)}">${esc(r.model)}</td><td>${esc(r.benchmark)}</td>
-    <td>${esc(r.method_label)}</td><td>${esc(r.precision)}</td><td>${success(r)}</td>
+    <td>${esc(r.method_label)}</td><td>${esc(r.precision)}</td>
+    <td class="meter" style="--fill:${percent(r.sr)};--bar:${barColor(r)}">${success(r)}</td>
     <td>${invalid(r) ? '—' : delta(r.paired)}</td><td>${invalid(r) ? '—' : regression(r.paired?.gate)}</td>
     <td>${num(latency(r))}<small>${r.kernel?.p95_ms != null ? '核 P95' : r.query_p50_ms != null ? '查询 P50' : ''}</small></td>
     <td title="${r.kernel ? esc(r.kernel.kernel_id) : '未测峰值显存'}">${num(memory(r))}${memory(r) == null && r.weights_mib != null ? `<small>权重 ${num(r.weights_mib)}</small>` : ''}</td>
@@ -140,6 +172,8 @@ async function loadBoard(query, version) {
     if (input.name) input.value = query.get(input.name) || '';
   }
   $('generated').textContent = board.generated_at ? '数据生成于 ' + board.generated_at.slice(0, 10) : '';
+  renderSummary(board.entries);
+  setChartGroups();
   renderRows();
   $('scores').parentElement.scrollTop = 0;
   drawChart();
@@ -165,72 +199,162 @@ filters.onreset = event => {
   applyFilters();
 };
 
-// A single SVG surface serves all three views. Series colours are independent of status.
-const blue = '#426bd8', slate = '#8293ac', ink = '#344667', gridLine = '#e9edf4';
-const grid = {left: 14, right: 30, top: 16, bottom: 12, containLabel: true};
-const axis = {type: 'value', splitLine: {lineStyle: {color: gridLine}}};
-const percentAxis = {...axis, min: 0, max: 1, axisLabel: {formatter: v => num(v * 100, 0) + '%'}};
-const shortName = row => [row.model, row.benchmark, row.method_label].join(' · ');
-const rateText = r => `${percent(r.sr)}   n=${r.n}   95% CI ${r.ci95 ? r.ci95.map(percent).join('–') : '未提供'}`;
+// One SVG surface. The group picker affects only the success chart.
+const groupPicker = $('chart-group');
 let chart, chartType = 'success';
 const observer = new ResizeObserver(() => {
   if (chart && $('chart').clientWidth) chart.resize();
 });
 
-function successChart() {
-  const rows = board.entries.filter(r => r.sr != null);
-  const baselines = new Map(referenceRows.filter(r => r.is_baseline).map(r => [r.report_id, r]));
-  const baseline = row => baselines.get(row.report_id);
-  const single = unique(rows.map(r => r.report_id)).length === 1 && baseline(rows[0]);
+function setChartGroups() {
+  const groups = new Map();
+  for (const row of board.entries) {
+    if (!groups.has(row.report_id)) groups.set(row.report_id, []);
+    groups.get(row.report_id).push(row);
+  }
+  const ordered = [...groups.values()].sort((a, b) => b.length - a.length);
+  groupPicker.innerHTML = ordered.map(rows => {
+    const r = rows[0];
+    const duplicate = ordered.some(([x]) => x !== r && x.model === r.model && x.benchmark === r.benchmark);
+    const name = [r.model, r.benchmark, duplicate && r.report_id, rows.length + ' 条'].filter(Boolean);
+    return option(r.report_id, name.join(' · '));
+  }).join('');
+  if (ordered.length > 1) groupPicker.add(new Option('全部分组 · ' + board.entries.length + ' 条', ''));
+  groupPicker.disabled = ordered.length < 2;
+}
+groupPicker.onchange = drawChart;
+
+const ink = '#293a57', muted = '#64738a', teal = '#238e9f';
+const grid = {left: 8, right: 26, top: 10, bottom: 6, containLabel: true};
+const axis = {
+  type: 'value', axisLabel: {color: muted, fontSize: 11}, axisTick: {show: false},
+  axisLine: {show: false}, splitLine: {lineStyle: {color: '#e7ecf4', type: 'dashed'}}
+};
+const percentAxis = {...axis, min: 0, max: 1, interval: 0.2,
+  axisLabel: {...axis.axisLabel, formatter: v => num(v * 100, 0) + '%'}};
+const categoryAxis = {
+  type: 'category', inverse: true, axisLine: {show: false}, axisTick: {show: false},
+  axisLabel: {interval: 0, margin: 16, fontSize: 12, color: ink, overflow: 'truncate'}
+};
+const reference = (value, color = ink) => Number.isFinite(value) ? {
+  symbol: 'none', silent: true, label: {show: false}, lineStyle: {color, type: 'dashed', width: 1.5},
+  data: [{xAxis: value}]
+} : undefined;
+const key = (color, label, line = false) =>
+  `<span><i style="--key:${color}" class="${line ? 'reference' : ''}"></i>${esc(label)}</span>`;
+const rounded = {borderRadius: [0, 5, 5, 0]};
+
+// The API supplies both ends of each whisker. Draw them in the bar's own coordinate system.
+function intervalMarks(rows, baselines, grouped) {
   return {
-    caption: '横条表示各方法的成功率，竖线标出同一报告的 FP16 基线，请在相同样本范围内比较。',
-    height: rows.length && Math.max(240, rows.length * 44 + 56),
+    type: 'custom', silent: true, z: 6, data: rows.map((r, i) => [r.sr, i]),
+    renderItem({dataIndex: i}, api) {
+      const r = rows[i], base = baselines.get(r.report_id);
+      const [x, y] = api.coord([r.sr, i]);
+      const children = [];
+      if (grouped && base) {
+        const [ref] = api.coord([base.sr, i]);
+        const half = api.size([0, 1])[1] / 2;
+        children.push({type: 'line', shape: {x1: ref, y1: y - half, x2: ref, y2: y + half},
+          style: {stroke: ink, lineWidth: 1.5, lineDash: [4, 3]}});
+      }
+      if (r.ci95) {
+        const [lo, hi] = r.ci95.map(v => api.coord([v, i])[0]);
+        const points = [[lo, y-4], [lo, y+4], [lo, y], [hi, y], [hi, y-4], [hi, y+4]];
+        children.push({type: 'polyline', shape: {points}, style: {stroke: '#ffffffac', lineWidth: 3}},
+          {type: 'polyline', shape: {points}, style: {stroke: ink, lineWidth: 1.2}},
+          {type: 'circle', shape: {cx: x, cy: y, r: 3}, style: {fill: 'white', stroke: ink, lineWidth: 1.3}});
+      }
+      return {type: 'group', children};
+    }
+  };
+}
+
+function successChart() {
+  const id = groupPicker.value;
+  const rows = board.entries.filter(r => (!id || r.report_id === id) && Number.isFinite(r.sr));
+  const baselines = new Map(referenceRows.filter(r => r.is_baseline).map(r => [r.report_id, r]));
+  const base = baselines.get(id);
+  const grouped = !id && groupPicker.options.length > 1;
+  const heading = (text, position) => ({type: 'text', top: 5, ...position,
+    style: {text, font: '12px system-ui', fill: muted}});
+  const legend = [key(indigo, '量化方法')];
+  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(rose, '超限'));
+  if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线' + (base ? ' ' + compactRate(base) : ''), true));
+  return {
+    caption: '横条越长，成功率越高，细线标出 95% 置信区间。',
+    legend: legend.join(''),
+    height: rows.length && Math.max(196, rows.length * 27 + 36),
     option: {
-      grid: {...grid, right: 264}, xAxis: percentAxis,
-      yAxis: {type: 'category', inverse: true, data: rows.map(r => r.method_label + '\n' + r.model + ' · ' + r.benchmark),
-        axisLabel: {interval: 0, lineHeight: 16, width: 216, overflow: 'truncate'}, axisTick: {show: false}},
-      tooltip: {formatter: ({dataIndex: i}) => {
-        const ref = baseline(rows[i]);
-        return [shortName(rows[i]), rateText(rows[i]), ref && 'FP16  ' + rateText(ref)].filter(Boolean).join('\n');
-      }},
+      grid: {...grid, top: 6, right: 254, bottom: 3},
+      xAxis: {...percentAxis, position: 'top', axisLabel: {...percentAxis.axisLabel, margin: 12}},
+      yAxis: {...categoryAxis, data: rows.map(r => grouped ? shortName(r) : r.method_label),
+        axisLabel: {...categoryAxis.axisLabel, width: grouped ? 310 : 186}},
+      graphic: [heading(grouped ? '模型 · 数据集 · 方法' : '量化方法', {left: 8}),
+        heading('成功率 (n)', {right: 156}), heading('95% CI', {right: 12})],
+      tooltip: {trigger: 'axis', axisPointer: {type: 'shadow', shadowStyle: {color: '#5265d309'}},
+        formatter: ([{dataIndex: i}]) => {
+          const r = rows[i], ref = baselines.get(r.report_id);
+          return [shortName(r), rateText(r), ref && !r.is_baseline && 'FP16  ' + rateText(ref),
+            invalid(r) ? '配对校验未通过' : risks[r.paired?.gate?.status]?.[0]].filter(Boolean).join('\n');
+        }},
       series: [{
-        type: 'bar', barMaxWidth: 15,
-        data: rows.map(r => ({value: r.sr, itemStyle: {color: r.is_baseline ? slate : blue}})),
-        label: {show: true, position: 'right', fontSize: 11, color: ink, formatter: p => rateText(rows[p.dataIndex])},
-        labelLayout: () => ({x: $('chart').clientWidth - 250, align: 'left'}),
-        markLine: single ? {symbol: 'none', silent: true, label: {show: false},
-          lineStyle: {color: ink}, data: [{xAxis: single.sr}]} : undefined
-      }, {
-        type: 'pictorialBar', silent: true, symbol: 'rect', symbolSize: [2, 22], symbolPosition: 'end',
-        itemStyle: {color: ink}, z: 5, data: single ? [] : rows.map(r => baseline(r)?.sr ?? '-')
-      }]
+        type: 'bar', barMaxWidth: 14, showBackground: true, backgroundStyle: {...rounded, color: '#f2f5fa'},
+        data: rows.map(r => ({value: r.sr, itemStyle: {color: barColor(r)}})), itemStyle: rounded,
+        label: {
+          show: true, position: 'right', formatter: ({dataIndex: i}) => {
+            const r = rows[i];
+            return `{sr|${compactRate(r)}} {n|(n=${r.n})}{ci|${ciText(r)}}`;
+          },
+          rich: {
+            sr: {width: 55, align: 'right', color: ink, fontWeight: 650, fontSize: 13},
+            n: {width: 55, color: muted, fontSize: 11},
+            ci: {width: 112, align: 'right', color: muted, fontSize: 12}
+          }
+        },
+        labelLayout: () => ({x: $('chart').clientWidth - 238, align: 'left'}),
+        markLine: reference(base?.sr)
+      }, intervalMarks(rows, baselines, grouped)]
     }
   };
 }
 
 function scatterChart() {
-  const method = filters.elements.method.value;
-  const rows = referenceRows.filter(r => (!method || r.method_id === method) && latency(r) != null && r.sr != null);
+  const {method, max_latency_ms, max_vram_mib} = filters.elements;
+  const rows = referenceRows.filter(r => (!method.value || r.method_id === method.value) && latency(r) != null && r.sr != null);
   const matches = new Set(board.entries.map(r => r.id));
-  const points = rows.map(r => ({
-    value: [latency(r), r.sr, memory(r)], name: shortName(r),
-    symbolSize: memory(r) == null ? 11 : Math.min(48, Math.sqrt(memory(r)) / 2.5),
-    itemStyle: {
-      color: memory(r) == null ? 'white' : blue, borderColor: blue, borderWidth: 1.5,
-      opacity: budgeted && !matches.has(r.id) ? 0.14 : 0.76
-    }
-  }));
+  const points = rows.map(r => {
+    const fits = matches.has(r.id);
+    const color = r.is_baseline ? slate : indigo;
+    return {
+      value: [latency(r), r.sr, memory(r)], name: r.method_label,
+      symbolSize: memory(r) == null ? 11 : Math.min(42, Math.sqrt(memory(r)) / 3),
+      itemStyle: {color: memory(r) == null ? 'white' : color, borderColor: color, borderWidth: 1.5,
+        opacity: fits ? 0.8 : 0.14},
+      label: {show: fits}
+    };
+  });
+  const limit = max_latency_ms.valueAsNumber;
+  const budget = [max_latency_ms.value && '≤ ' + max_latency_ms.value + ' ms',
+    max_vram_mib.value && '≤ ' + max_vram_mib.value + ' MiB'].filter(Boolean).join(' · ');
   return {
-    caption: '越靠左上表示耗时越低、成功率越高，气泡越大表示峰值显存越高，空心点表示缺少峰值实测' +
-      (budgeted ? '，深色点符合当前预算。' : '。'),
-    height: rows.length && 370,
+    caption: '越靠左上，耗时越低、成功率越高，气泡越大表示峰值显存越高，空心点缺少峰值实测。',
+    legend: budgeted ? key(indigo, '预算内 ' + budget) + key('#dce0f4', '预算外') :
+      key(slate, 'FP16 基线') + key(indigo, '量化方法'),
+    height: rows.length && 338,
     option: {
-      grid: {...grid, top: 45, right: 48, bottom: 42},
-      xAxis: {...axis, name: '单步耗时 (ms)', nameLocation: 'middle', nameGap: 30},
+      grid: {...grid, top: 36, right: 44, bottom: 38},
+      xAxis: {...axis, name: '单步耗时 (ms)', nameLocation: 'middle', nameGap: 28},
       yAxis: {...percentAxis, name: '成功率'},
       tooltip: {formatter: ({value: [x, y]}) => rows.filter(r => latency(r) === x && r.sr === y)
-        .map(r => `${shortName(r)}\n${rateText(r)}\n${num(x)} ms · 峰值 ${num(memory(r))} MiB`).join('\n\n')},
-      series: [{type: 'scatter', data: points, emphasis: {scale: 1.2}}]
+        .map(r => `${shortName(r)}\n${rateText(r)}\n${r.kernel?.p95_ms != null ? '核 P95' : '查询 P50'} ${num(x)} ms · 峰值 ${num(memory(r))} MiB`).join('\n\n')},
+      series: [{
+        type: 'scatter', data: points, emphasis: {scale: 1.2, label: {show: true}},
+        label: {position: 'right', distance: 6, color: ink, formatter: '{b}', fontSize: 11},
+        labelLayout: {hideOverlap: true}, markLine: reference(limit, indigo),
+        markArea: Number.isFinite(limit) ? {silent: true, itemStyle: {color: '#5563dc09'},
+          data: [[{xAxis: 0}, {xAxis: limit}]]} : undefined
+      }]
     }
   };
 }
@@ -240,26 +364,29 @@ function kernelChart() {
   const families = new Set(referenceRows.map(r => r.model_family));
   const rows = board.kernels.filter(k => (!hardware.value || k.device === hardware.value) &&
     (!model.value || k.model === model.value || families.has(k.model_family)));
-  const label = k => /^(bf16|fp16)$/i.test(k.kernel_id) ? `BF16 基线 (${k.kernel_id})` : k.label;
-  const metrics = [['P50 (ms)', 'p50_ms', blue], ['P95 (ms)', 'p95_ms', slate], ['峰值显存 (MiB)', 'peak_vram_mib', ink]];
+  const isBase = k => /^(bf16|fp16)$/i.test(k.kernel_id);
+  const base = rows.find(isBase);
+  const label = k => isBase(k) ? `BF16 基线 (${k.kernel_id})` : k.label;
+  const metrics = [['P50 (ms)', 'p50_ms', indigo], ['P95 (ms)', 'p95_ms', '#a5aff1'], ['峰值显存 (MiB)', 'peak_vram_mib', teal]];
   return {
-    caption: '以 BF16 为基线，左侧比较真实核的中位耗时与第 95 百分位耗时，右侧比较峰值显存。',
-    height: rows.length && Math.max(275, rows.length * 55 + 85),
+    caption: '左侧比较单步耗时，右侧比较峰值显存，虚线分别标出 BF16 的中位耗时和峰值显存。',
+    legend: metrics.map(([name, , color]) => key(color, name)).join('') + (base ? key(ink, 'BF16 基线', true) : ''),
+    height: rows.length && Math.max(220, rows.length * 58 + 44),
     option: {
-      grid: [{...grid, top: 52, right: '43%'}, {...grid, top: 52, left: '61%', right: 56}],
-      legend: {top: 4, selectedMode: false, icon: 'roundRect', itemWidth: 14, itemHeight: 8},
+      grid: [{...grid, right: '46%'}, {...grid, left: '61%', right: 58}],
       xAxis: [axis, {...axis, gridIndex: 1}],
-      yAxis: [0, 1].map(index => ({type: 'category', gridIndex: index, inverse: true, show: !index,
-        data: rows.map(label), axisTick: {show: false}, axisLabel: {interval: 0}})),
+      yAxis: [0, 1].map(index => ({...categoryAxis, gridIndex: index, show: !index, data: rows.map(label)})),
       tooltip: {formatter: ({dataIndex: i}) => {
         const k = rows[i];
-        return [label(k), k.device, ...metrics.map(([name, key]) => name + '  ' + num(k[key])),
+        return [label(k), k.device, ...metrics.map(([name, field]) => name + '  ' + num(k[field])),
           k.speedup_vs_fp16 != null && '相对基线加速  ' + num(k.speedup_vs_fp16, 2) + '×'].filter(Boolean).join('\n');
       }},
-      series: metrics.map(([name, key, color], i) => ({
+      series: metrics.map(([name, field, color], i) => ({
         name, type: 'bar', xAxisIndex: i === 2 ? 1 : 0, yAxisIndex: i === 2 ? 1 : 0,
-        data: rows.map(k => k[key]), barMaxWidth: 15, itemStyle: {color},
-        label: {show: true, position: 'right', color: ink, formatter: p => num(p.value)}
+        data: rows.map(k => k[field]), barMaxWidth: 14, itemStyle: {...rounded, color},
+        label: {show: true, position: 'right', color: ink, formatter: p => num(p.value)},
+        labelLayout: () => ({x: $('chart').clientWidth * (i === 2 ? 1 : .54) + (i === 2 ? -51 : 7), align: 'left'}),
+        markLine: i !== 1 ? reference(base?.[field]) : undefined
       }))
     }
   };
@@ -269,8 +396,11 @@ function drawChart() {
   const host = $('chart');
   const spec = ({success: successChart, scatter: scatterChart, kernels: kernelChart})[chartType]();
   $('chart-caption').textContent = spec.caption;
-  host.setAttribute('aria-label', $('chart-tabs').querySelector('[aria-selected=true]').textContent);
+  $('chart-key').innerHTML = spec.height ? spec.legend : '';
+  groupPicker.hidden = chartType !== 'success' || !spec.height;
+  host.setAttribute('aria-label', $('chart-tabs').querySelector('[aria-selected=true]').textContent.trim());
   host.parentElement.scrollTop = 0;
+  host.parentElement.scrollLeft = 0;
   host.style.height = (spec.height || 120) + 'px';
   if (!spec.height) {
     chart?.dispose();
@@ -286,12 +416,13 @@ function drawChart() {
   chart.resize();
   chart.setOption({
     animation: false, textStyle: {fontFamily: 'system-ui, sans-serif', color: ink},
-    ...spec.option, tooltip: {renderMode: 'richText', confine: true, ...spec.option.tooltip}
+    ...spec.option, tooltip: {renderMode: 'richText', confine: true, backgroundColor: '#17253d',
+      borderWidth: 0, padding: 12, textStyle: {fontSize: 12, color: '#fff', lineHeight: 20}, ...spec.option.tooltip}
   }, true);
 }
 
 function selectTab(id, active) {
-  for (const tab of $(id).children) tab.setAttribute('aria-selected', tab === active);
+  for (const tab of byId(id).children) tab.setAttribute('aria-selected', tab === active);
 }
 for (const tab of $('chart-tabs').children) {
   tab.onclick = () => {
