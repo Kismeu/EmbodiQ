@@ -16,6 +16,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from embodiq import pipeline as p
+from embodiq.core.leaderboard import build_leaderboard, build_report, filter_leaderboard
+from embodiq.core.quant_doctor import run_quant_doctor
 from embodiq.config import build_plan
 from embodiq.pipeline_report import rollout_records, rollout_root
 from embodiq.web.resources import GPUMemoryMonitor
@@ -234,7 +236,7 @@ class Workbench:
             return str(path)
 
     def leaderboard(self, query=None):
-        board = build_leaderboard(self.results_root())
+        board = build_leaderboard(self.results_root)
         if not query:
             return board
         def _g(k):
@@ -255,11 +257,11 @@ class Workbench:
         )
 
     def doctor_report(self, report_id=None):
-        return run_quant_doctor(self.results_root(), report_id=report_id)
+        return run_quant_doctor(self.results_root, report_id=report_id)
 
     def list_recipes(self):
         out = []
-        roots = [self.results_root(), self.uploads_root() / 'recipes']
+        roots = [self.results_root, self.uploads_root / 'recipes']
         for root in roots:
             if not root.exists():
                 continue
@@ -285,7 +287,7 @@ class Workbench:
         if not name.endswith('.json'):
             name += '.json'
         layers = body.get('keep_bf16') or []
-        dest = self.uploads_root() / 'recipes' / name
+        dest = self.uploads_root / 'recipes' / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             'schema': 'keep_bf16_v1',
@@ -298,7 +300,7 @@ class Workbench:
         return {'id': dest.stem, 'name': dest.name, 'path': str(dest), 'n_layers': len(layers)}
 
     def report_detail(self, report_id):
-        rep = build_report(report_id, self.results_root())
+        rep = build_report(report_id, self.results_root)
         if rep is None:
             raise APIError(404, f'未找到报告: {report_id}')
         return rep
@@ -1194,6 +1196,11 @@ class Handler(BaseHTTPRequestHandler):
                     raise APIError(400, f'请求体需为 1–{limit} 字节')
                 self.connection.settimeout(10)
                 body = json.loads(self.rfile.read(length))
+            if not post and url.path.startswith('/videos/') and url.path.endswith('.mp4'):
+                vp = p.ROOT / 'demo' / 'videos' / Path(url.path).name
+                if not vp.exists():
+                    raise APIError(404, '视频不存在')
+                return self.stream_file(vp, 'video/mp4')
             if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js'}:
                 name = 'index.html' if url.path == '/' else url.path[1:]
                 mime = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
