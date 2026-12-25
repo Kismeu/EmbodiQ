@@ -19,10 +19,10 @@ DIAGNOSTIC_REPORTS = (
     'pi05_fine_grained_selector_v1.json',
     'vla_adapter_long_selector_v1.json',
     'closed_loop_vla_adapter_spatial_v1.json',
-    'closed_loop_vla_adapter_long_v1.json',
+    'closed_loop_vla_adapter_long_n100_v1.json',
     'closed_loop_vla_adapter_liberoplus_v1.json',
     'kernel_bench_vla_adapter_v1.json',
-    'closed_loop_openvla7b_long_v1.json',
+    'closed_loop_openvla7b_long_n40_v1.json',
 )
 
 
