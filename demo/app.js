@@ -513,11 +513,39 @@ let savedRecipe, previewVersion = 0, submitting = false;
 function selection() {
   const fields = new FormData(createForm);
   const name = fields.get('name').trim();
+  const gpus = fields.getAll('gpus').map(Number).filter(Number.isFinite);
   return {
     ...Object.fromEntries(groups.map(key => [key, fields.getAll(key)])),
-    profile: 'formal', gpu: Number(fields.get('gpu')), wait_seconds: 0,
+    profile: 'formal', gpus, wait_seconds: 0,
     ...(name && {name}), record: fields.get('record'), recipe: fields.get('recipe')
   };
+}
+
+let gpuPollTimer = null;
+
+async function refreshGpuCards(gpuList) {
+  const host = $('gpus');
+  if (!host || !gpuList.length) return;
+  const mems = await Promise.all(gpuList.map(id => api(`gpu-memory?gpu=${id}`).catch(() => ({status: 'error', memory: null}))));
+  gpuList.forEach((id, idx) => {
+    const card = host.querySelector(`[data-gpu="${id}"]`);
+    if (!card) return;
+    const m = mems[idx]?.memory;
+    const freeEl = card.querySelector('.gpu-free');
+    const fillEl = card.querySelector('.gpu-bar-fill');
+    const metaEl = card.querySelector('.gpu-meta');
+    if (m && Number.isFinite(m.total_gib) && m.total_gib > 0) {
+      const pct = Math.min(100, Math.max(0, (m.used_gib / m.total_gib) * 100));
+      freeEl.textContent = `空闲 ${num(m.free_gib, 1)} GiB`;
+      fillEl.style.width = `${pct.toFixed(1)}%`;
+      fillEl.dataset.level = pct > 90 ? 'high' : pct > 70 ? 'mid' : 'ok';
+      metaEl.textContent = `已用 ${num(m.used_gib, 1)} / ${num(m.total_gib, 1)} GiB (${num(pct, 0)}%)`;
+    } else {
+      freeEl.textContent = readOnly ? '只读快照' : '显存未读取';
+      fillEl.style.width = '0%';
+      metaEl.textContent = mems[idx]?.message || '实时显存暂不可用';
+    }
+  });
 }
 
 function useRecipe() {
@@ -528,6 +556,7 @@ function useRecipe() {
 
 async function loadCreate(_query, version) {
   submit.disabled = true;
+  if (gpuPollTimer) { clearInterval(gpuPollTimer); gpuPollTimer = null; }
   const [{recipes}, devices] = await Promise.all([api('recipes'), api('gpus')]);
   if (version !== revision) return;
   const picked = new FormData(createForm);
@@ -542,18 +571,32 @@ async function loadCreate(_query, version) {
         ${pending ? 'disabled' : checked ? 'checked' : ''}>${esc(key === 'methods' ? prettyMethod(value) : value)}${pending ? '（未就绪）' : ''}</label>`;
     }).join('');
   }
-  $('gpu').innerHTML = devices.gpus.map(id => option(id, 'GPU ' + id)).join('') || option('', '未检测到显卡');
-  const gpu = picked.get('gpu') ?? String(caps.default_gpu);
-  if (devices.gpus.map(String).includes(gpu)) $('gpu').value = gpu;
+  const prevGpus = picked.getAll('gpus');
+  const gpuList = devices.gpus || [];
+  $('gpus').innerHTML = gpuList.length ? gpuList.map(id => {
+    const checked = prevGpus.length ? prevGpus.includes(String(id)) : true;
+    return `<label class="gpu-card" data-gpu="${id}">
+      <div class="gpu-top"><span><input type="checkbox" name="gpus" value="${id}" ${checked ? 'checked' : ''}> <strong>GPU ${id}</strong></span><span class="gpu-free">读取中…</span></div>
+      <div class="gpu-bar"><div class="gpu-bar-fill"></div></div>
+      <small class="gpu-meta">正在读取显存…</small>
+    </label>`;
+  }).join('') : empty('未检测到可用显卡');
   $('recipe').innerHTML = option('', '不指定配方') + recipes.map(r =>
     option(r.path, `${r.name} · 保留 ${r.n_layers} 层${r.budget == null ? '' : ' · 预算 ' + percent(r.budget)}`)).join('');
   const path = savedRecipe || picked.get('recipe');
   if (recipes.some(r => r.path === path)) $('recipe').value = path;
   savedRecipe = null;
   useRecipe();
+  await refreshGpuCards(gpuList);
   if (readOnly) {
     for (const field of createForm.elements) field.disabled = true;
     return;
+  }
+  if (gpuList.length) {
+    gpuPollTimer = setInterval(() => {
+      if ($('create').hidden) { clearInterval(gpuPollTimer); gpuPollTimer = null; return; }
+      refreshGpuCards(gpuList);
+    }, 5000);
   }
   preview();
 }
@@ -564,8 +607,8 @@ async function preview() {
   if (readOnly || submitting) return;
   const body = selection();
   const output = $('estimate');
-  if (groups.some(key => !body[key].length) || !$('gpu').value) {
-    output.textContent = '请选择模型、量化方法、任务集合与显卡。';
+  if (groups.some(key => !body[key].length) || !body.gpus.length) {
+    output.textContent = '请选择模型、量化方法、任务集合与至少一张显卡。';
     return;
   }
   if (body.recipe && !body.methods.some(method => method.includes('mixed')) &&
@@ -577,7 +620,7 @@ async function preview() {
   try {
     const data = await api('preview', body);
     if (version !== previewVersion) return;
-    output.textContent = `${num(data.episodes, 0)} 回合 · ${num(data.total_stages, 0)} 个执行阶段`;
+    output.textContent = `${num(data.episodes, 0)} 回合 · ${num(data.total_stages, 0)} 个阶段 · ${body.gpus.length} 卡并行`;
     submit.disabled = false;
   } catch (error) {
     if (version === previewVersion) output.textContent = error.message;

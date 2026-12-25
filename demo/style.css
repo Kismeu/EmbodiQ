@@ -383,3 +383,15 @@ dd { margin: 3px 0 0; font-size: 13px }
   .chart-info { gap: 6px }
   #records { max-height: 168px }
 }
+
+/* Multi-GPU live VRAM cards */
+.gpu-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; margin-top: 8px; }
+.gpu-card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); cursor: pointer; transition: border-color .15s, background .15s; }
+.gpu-card:has(input:checked) { border-color: var(--accent); background: #EFF6FF66; }
+.gpu-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 13px; }
+.gpu-free { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.gpu-bar { height: 7px; border-radius: 99px; background: #E2E8F0; overflow: hidden; }
+.gpu-bar-fill { height: 100%; width: 0; border-radius: 99px; background: var(--accent); transition: width .25s ease; }
+.gpu-bar-fill[data-level="mid"] { background: #D97706; }
+.gpu-bar-fill[data-level="high"] { background: #E11D48; }
+.gpu-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

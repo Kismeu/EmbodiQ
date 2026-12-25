@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EmbodiQ · 评测榜单</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=11">
+  <link rel="stylesheet" href="./style.css?v=12">
   <script defer src="./echarts.min.js"></script>
-  <script defer src="./demo-data.js?v=11"></script><script defer src="./demo.js?v=11"></script>
-  <script defer src="./app.js?v=11"></script>
+  <script defer src="./demo-data.js?v=12"></script><script defer src="./demo.js?v=12"></script>
+  <script defer src="./app.js?v=12"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -117,8 +117,8 @@
         <fieldset><legend>量化方法</legend><div id="methods" class="choices"></div></fieldset>
         <label>混合精度配方 (keep_bf16.json)<select id="recipe" name="recipe"></select></label>
         <fieldset><legend>任务集合</legend><div id="suites" class="choices"></div></fieldset>
+        <fieldset><legend>计算显卡（支持多卡并行）</legend><div id="gpus" class="gpu-grid"></div></fieldset>
         <div class="columns">
-          <label>显卡 (GPU)<select id="gpu" name="gpu" required></select></label>
           <label>录制模式<select name="record"><option value="off">不录制</option><option value="failures">仅失败回合</option><option value="all">全部回合</option></select></label>
         </div>
         <div class="actions">

@@ -38,6 +38,7 @@
       case '/api/runs': return json({runs: data.runs, errors: []});
       case '/api/plugins': return json({plugins: data.plugins || []});
       case '/api/gpus': return json({gpus: [data.capabilities.default_gpu]});
+      case '/api/gpu-memory': return json({status: 'demo', memory: null, message: '只读快照不读取实时显存'});
     }
     const report = pathname.match(/^\/api\/reports\/([^/]+)$/);
     const run = pathname.match(/^\/api\/runs\/([^/]+)(\/report)?$/);
