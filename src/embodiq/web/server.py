@@ -254,6 +254,7 @@ class Workbench:
             max_vram_mib=_f('max_vram_mib'),
             max_latency_ms=_f('max_latency_ms'),
             include_superseded=_g('include_superseded') in {'1', 'true', 'yes'},
+            risk_limit=_f('risk_limit'),
         )
 
     def doctor_report(self, report_id=None):
@@ -378,12 +379,127 @@ class Workbench:
         return {'name': path, 'kind': suffix[1:], 'path': self._display_path(saved),
                 'capabilities': self.capabilities()}
 
+    def _is_internal_sidecar(self, name: str) -> bool:
+        return (
+            name.startswith('.')
+            or name == 'sample_videos_manifest.json'
+            or name.startswith('kernel_bench_')
+            or '_keep_' in name
+            or name.endswith('_selector_v1.json')
+        )
+
+    def _local_models_file(self) -> Path:
+        return self.uploads_root / 'local_models.json'
+
+    def _read_local_models(self) -> list[dict]:
+        f = self._local_models_file()
+        if not f.is_file():
+            return []
+        try:
+            data = json.loads(f.read_text(encoding='utf-8'))
+            return data if isinstance(data, list) else []
+        except Exception:
+            return []
+
+    def _inspect_model_dir(self, folder: Path, registered_paths: set[str]) -> dict | None:
+        if not folder.is_dir() or folder.name.startswith('.'):
+            return None
+        files = {f.name for f in folder.iterdir() if f.is_file()}
+        safetensors = [n for n in files if n.endswith('.safetensors')]
+        pts = [n for n in files if Path(n).suffix in {'.pt', '.pth', '.ckpt'}]
+        stats = [n for n in files if n.endswith(('dataset_statistics.json', 'dataset_stats.json', '_dataset_stats.json'))]
+        if not (files & {'config.json'} or safetensors or pts):
+            return None
+        size_bytes = sum(f.stat().st_size for f in folder.iterdir() if f.is_file())
+        family, ready, detail = 'custom', False, ''
+        if 'config.json' in files:
+            req = {'config.json', 'preprocessor_config.json', 'tokenizer_config.json', 'dataset_statistics.json'}
+            missing = sorted(req - files)
+            has_tok = bool(files & {'tokenizer.json', 'tokenizer.model', 'vocab.json'})
+            is_adapter = any('action_head' in n or 'proprio' in n for n in files) or 'pro' in folder.name.lower() or 'adapter' in folder.name.lower()
+            family = 'vla_adapter' if is_adapter else 'openvla'
+            if not missing and has_tok and (safetensors or pts):
+                ready = True
+                detail = f'结构完整（{len(safetensors) or len(pts)} 个权重分片，含归一化与分词器）'
+            else:
+                lacks = missing + ([] if has_tok else ['tokenizer']) + ([] if (safetensors or pts) else ['权重分片'])
+                detail = '缺少：' + '、'.join(lacks)
+        elif pts and stats:
+            family, ready = 'fastwam', True
+            detail = f'FastWAM 权重与归一化文件齐全（{pts[0]}）'
+        else:
+            detail = '检测到权重文件，但未匹配内置 config.json / dataset_statistics.json 标准结构'
+        resolved = str(folder.resolve())
+        return {
+            'name': folder.name,
+            'path': resolved,
+            'family': family,
+            'size_gib': round(size_bytes / (2 ** 30), 2),
+            'ready': ready,
+            'registered': resolved in registered_paths,
+            'detail': detail,
+        }
+
+    def scan_local_models(self, body):
+        raw = str((body or {}).get('path') or '/workspace/emb_env/checkpoints').strip()
+        target = Path(raw).expanduser()
+        if not target.exists() or not target.is_dir():
+            raise APIError(404, f'服务器目录不存在：{raw}')
+        reg_paths = {row.get('path') for row in self._read_local_models()}
+        items = []
+        direct = self._inspect_model_dir(target, reg_paths)
+        if direct and direct['ready']:
+            items.append(direct)
+        for sub in sorted(target.iterdir()):
+            if sub.is_dir():
+                info = self._inspect_model_dir(sub, reg_paths)
+                if info:
+                    items.append(info)
+        return {'scanned_root': str(target.resolve()), 'items': items}
+
+    def register_local_model(self, body):
+        if not isinstance(body, dict) or not body.get('path'):
+            raise APIError(400, '请提供服务器权重目录路径')
+        folder = Path(str(body['path'])).expanduser()
+        reg = self._read_local_models()
+        reg_paths = {r.get('path') for r in reg}
+        info = self._inspect_model_dir(folder, reg_paths)
+        if not info or not info['ready']:
+            raise APIError(400, f"目录未通过结构校验：{info['detail'] if info else '目录无效'}")
+        if info['path'] not in reg_paths:
+            reg.append({
+                'name': str(body.get('name') or info['name']).strip()[:80],
+                'path': info['path'],
+                'family': info['family'],
+                'size_gib': info['size_gib'],
+            })
+            f = self._local_models_file()
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(reg, ensure_ascii=False, indent=2), encoding='utf-8')
+        return {'registered': True, 'item': info}
+
     def plugin_listing(self):
+        kind_map = {'.py': 'Python 插件 (.py)', '.json': '闭环结果报告 (.json)', '.jsonl': '回合轨迹 (.jsonl)'}
+        items = []
+        for row in self._read_local_models():
+            items.append({
+                'name': row['name'],
+                'kind': f"本地模型权重 ({row.get('family', 'model')} · {row.get('size_gib', 0)} GiB)",
+                'path': row['path'],
+            })
         roots = ((p.ROOT / 'plugins', 'plugins'), (self.results_root, 'results'),
                  (self.uploads_root / 'episodes', 'uploads/episodes'))
-        return {'plugins': [{'name': path.name, 'path': f'{label}/{path.name}'}
-                            for root, label in roots for path in sorted(root.glob('*'))
-                            if path.suffix.lower() in {'.py', '.json', '.jsonl'}]}
+        for root, label in roots:
+            if not root.exists():
+                continue
+            for path in sorted(root.glob('*')):
+                suf = path.suffix.lower()
+                if suf not in kind_map:
+                    continue
+                if label == 'results' and self._is_internal_sidecar(path.name):
+                    continue
+                items.append({'name': path.name, 'kind': kind_map[suf], 'path': f'{label}/{path.name}'})
+        return {'plugins': items}
 
     def selection(self, body):
         if not isinstance(body, dict) or set(body) - {'models', 'methods', 'suites', 'profile', 'gpu', 'gpus', 'wait_seconds', 'weights', 'record', 'name', 'recipe'}:
@@ -1255,6 +1371,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(201, app.plugins(body))
             if route == ['api', 'assets']:
                 return self.reply(201 if post else 200, app.assets.create(body) if post else app.assets.listing())
+            if route == ['api', 'assets', 'scan'] and post:
+                return self.reply(200, app.scan_local_models(body))
+            if route == ['api', 'assets', 'register-local'] and post:
+                return self.reply(201, app.register_local_model(body))
             if len(route) == 3 and route[:2] == ['api', 'assets'] and not post:
                 return self.reply(200, app.assets.describe(app.assets.read(route[2]), details=True))
             if len(route) == 4 and route[:2] == ['api', 'assets'] and post:

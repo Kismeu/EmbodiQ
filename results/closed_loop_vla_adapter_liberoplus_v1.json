@@ -45,7 +45,8 @@
           "n": 12,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 3636.8
     },
     "rtn_fine_5pct": {
       "label": "RTN + Fine+Interaction (21层)",
@@ -86,7 +87,8 @@
           "n": 12,
           "sr": 0.4166666666666667
         }
-      }
+      },
+      "peak_vram_mib": 1918.6
     },
     "smoothquant_guarded_512": {
       "label": "SmoothQuant W8A8 (死通道保护+512行)",
@@ -127,7 +129,8 @@
           "n": 6,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 2421.8
     },
     "rtn_uniform": {
       "label": "Uniform RTN W4",
@@ -168,7 +171,8 @@
           "n": 12,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 1899.5
     },
     "rtn_isolated_5pct": {
       "label": "RTN + Isolated Top-5% (24层)",
@@ -209,7 +213,8 @@
           "n": 12,
           "sr": 0.25
         }
-      }
+      },
+      "peak_vram_mib": 1918.8
     },
     "gptq_512": {
       "label": "GPTQ W4G128 (512行)",
@@ -250,7 +255,8 @@
           "n": 6,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 1905.2
     },
     "fp8": {
       "label": "FP8 (E4M3FN)",
@@ -291,7 +297,8 @@
           "n": 6,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 2413.3
     },
     "awq_512": {
       "label": "AWQ W4G128 (512行验证)",
@@ -332,7 +339,8 @@
           "n": 6,
           "sr": 0.3333333333333333
         }
-      }
+      },
+      "peak_vram_mib": 1894.7
     }
   },
   "paired_comparisons": {

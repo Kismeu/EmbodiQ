@@ -1,0 +1,19 @@
+{
+  "schema": "embodiq/keep_bf16/1",
+  "keep_bf16": [
+    "model.language_model.model.layers.1.mlp.down_proj",
+    "model.language_model.model.layers.14.self_attn.v_proj",
+    "model.language_model.model.layers.11.self_attn.o_proj",
+    "model.language_model.model.layers.14.mlp.down_proj",
+    "model.language_model.model.layers.11.mlp.down_proj",
+    "model.language_model.model.layers.15.mlp.down_proj",
+    "model.language_model.model.layers.13.mlp.down_proj",
+    "model.language_model.model.layers.17.mlp.down_proj",
+    "model.language_model.model.layers.14.self_attn.o_proj"
+  ],
+  "budget": 0.05,
+  "budget_params": 323800268,
+  "kept_params": 320864256,
+  "source": "bidirectional replay + cross-layer interaction on openvla_long_fp",
+  "checkpoint": "/workspace/emb_env/checkpoints/openvla-7b-finetuned-libero-10"
+}

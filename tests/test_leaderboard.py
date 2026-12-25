@@ -79,7 +79,7 @@ def test_real_workspace_results_aggregate():
     if not results_dir.exists():
         return
     board = build_leaderboard(results_dir)
-    assert len(board['entries']) >= 20
+    assert len(board['entries']) == 19
     assert 'VLA-Adapter' in board['filters']['models']
     assert 'OpenVLA-7B' in board['filters']['models']
     assert 'LIBERO-Long' in board['filters']['benchmarks']
@@ -93,4 +93,36 @@ def test_real_workspace_results_aggregate():
     assert rep100 and len(rep100['sample_videos']) == 5
     assert all(v['fp16_success'] and not v['quant_success'] for v in rep100['sample_videos'])
     rep_plus = build_report('closed_loop_vla_adapter_liberoplus_v1', results_dir)
-    assert rep_plus and rep_plus['attached_selector'] is None
+    assert rep_plus and rep_plus['attached_selector'] is not None
+
+
+def test_completed_platform_run_auto_enters_leaderboard(tmp_path: Path):
+    run_dir = tmp_path / 'platform' / 'user_run_001'
+    (run_dir / 'report').mkdir(parents=True)
+    for method, eps in (('fp16', [True, True, False, True]), ('my_user_w4', [True, False, False, True])):
+        sdir = run_dir / 'results' / method / 'vla_adapter' / 'libero_10'
+        sdir.mkdir(parents=True)
+        (sdir / 'gpu0_task0_results.json').write_text(json.dumps({
+            'task_suite': 'libero_10', 'task_id': 0,
+            'total_episodes': 4, 'successes': sum(eps),
+            'episodes': [
+                {'episode_idx': i, 'seed': 42 + i, 'status': 'success' if ok else 'timeout', 'success': ok,
+                 'aux': {'initial_state_sha256': f'sha_{i}'}}
+                for i, ok in enumerate(eps)
+            ],
+        }))
+    (run_dir / 'report' / 'report.json').write_text(json.dumps({
+        'schema': 'embodiq/pipeline-report/1',
+        'run_id': 'user_run_001',
+        'complete': True,
+        'cells': [
+            {'model': 'vla_adapter', 'method': 'fp16', 'suite': 'libero_10', 'n_episodes': 4, 'n_success': 3, 'success_rate': 0.75, 'query_ms': 85.0, 'steady_nvml_gib': 3.5},
+            {'model': 'vla_adapter', 'method': 'my_user_w4', 'suite': 'libero_10', 'n_episodes': 4, 'n_success': 2, 'success_rate': 0.50, 'query_ms': 110.0, 'steady_nvml_gib': 1.9},
+        ],
+    }))
+    board = build_leaderboard(tmp_path)
+    assert len(board['entries']) == 2
+    var = next(e for e in board['entries'] if e['method_id'] == 'my_user_w4')
+    assert var['paired']['n10'] == 1 and var['paired']['n11'] == 2
+    rep = build_report('run_user_run_001', tmp_path)
+    assert rep is not None and len(rep['entries']) == 2

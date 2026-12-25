@@ -1,0 +1,27 @@
+{
+  "schema": "embodiq/keep_bf16/1",
+  "keep_bf16": [
+    "model.language_model.model.layers.8.self_attn.v_proj",
+    "model.language_model.model.layers.14.self_attn.v_proj",
+    "model.language_model.model.layers.12.self_attn.v_proj",
+    "model.language_model.model.layers.0.self_attn.v_proj",
+    "model.language_model.model.layers.16.self_attn.v_proj",
+    "model.language_model.model.layers.5.self_attn.v_proj",
+    "model.language_model.model.layers.23.mlp.down_proj",
+    "model.language_model.model.layers.3.mlp.down_proj",
+    "model.language_model.model.layers.15.mlp.down_proj",
+    "model.language_model.model.layers.4.self_attn.v_proj",
+    "model.language_model.model.layers.13.self_attn.k_proj",
+    "model.language_model.model.layers.6.self_attn.v_proj",
+    "model.language_model.model.layers.12.self_attn.k_proj",
+    "model.language_model.model.layers.22.self_attn.v_proj",
+    "model.language_model.model.layers.10.self_attn.k_proj",
+    "model.language_model.model.layers.19.self_attn.v_proj",
+    "model.language_model.model.layers.13.self_attn.v_proj"
+  ],
+  "budget": 0.05,
+  "budget_params": 17891328,
+  "kept_params": 14680064,
+  "source": "bidirectional replay + cross-layer interaction on liberoplus_fp",
+  "checkpoint": "/workspace/emb_env/checkpoints/LIBERO-Long-Pro"
+}

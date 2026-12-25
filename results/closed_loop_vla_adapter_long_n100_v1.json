@@ -26,8 +26,9 @@
       "success": 95,
       "sr": 0.95,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 99.74,
+      "weights_mib": 3036.9,
+      "peak_vram_mib": 3635.0
     },
     "rtn_uniform": {
       "label": "Uniform RTN W4",
@@ -35,8 +36,9 @@
       "success": 92,
       "sr": 0.92,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 134.21,
+      "weights_mib": 1299.9,
+      "peak_vram_mib": 1897.8
     },
     "rtn_fine_5pct": {
       "label": "RTN + 交互选层 (5%)",
@@ -44,8 +46,9 @@
       "success": 93,
       "sr": 0.93,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 133.58,
+      "weights_mib": 1316.7,
+      "peak_vram_mib": 1916.8
     },
     "rtn_isolated_5pct": {
       "label": "RTN + 单层选层 (5%)",
@@ -53,8 +56,9 @@
       "success": 91,
       "sr": 0.91,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 279.96,
+      "weights_mib": 1316.9,
+      "peak_vram_mib": 1917.0
     },
     "smoothquant_guarded_512": {
       "label": "SmoothQuant INT8 (512行防护)",
@@ -62,8 +66,9 @@
       "success": 98,
       "sr": 0.98,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 239.76,
+      "weights_mib": 1816.8,
+      "peak_vram_mib": 2420.0
     },
     "gptq_512": {
       "label": "GPTQ W4 (512行校准)",
@@ -71,8 +76,9 @@
       "success": 90,
       "sr": 0.9,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 277.63,
+      "weights_mib": 1305.8,
+      "peak_vram_mib": 1903.5
     },
     "awq_512": {
       "label": "AWQ W4 (512行校准)",
@@ -80,8 +86,9 @@
       "success": 93,
       "sr": 0.93,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 292.14,
+      "weights_mib": 1285.2,
+      "peak_vram_mib": 1893.0
     },
     "fp8": {
       "label": "FP8 E4M3",
@@ -89,8 +96,9 @@
       "success": 97,
       "sr": 0.97,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 334.46,
+      "weights_mib": 1807.5,
+      "peak_vram_mib": 2411.6
     }
   },
   "paired_comparisons": {

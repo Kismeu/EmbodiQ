@@ -26,8 +26,9 @@
       "success": 30,
       "sr": 0.75,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 423.41,
+      "weights_mib": 14428.7,
+      "peak_vram_mib": 14770.5
     },
     "rtn_uniform": {
       "label": "Uniform RTN W4",
@@ -35,8 +36,9 @@
       "success": 25,
       "sr": 0.625,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 619.43,
+      "weights_mib": 5359.3,
+      "peak_vram_mib": 5701.6
     },
     "fp8": {
       "label": "FP8 E4M3",
@@ -44,8 +46,9 @@
       "success": 26,
       "sr": 0.65,
       "mean_env_steps": null,
-      "query_p50_ms": null,
-      "weights_mib": null
+      "query_p50_ms": 942.04,
+      "weights_mib": 8257.9,
+      "peak_vram_mib": 8966.7
     }
   },
   "paired_comparisons": {

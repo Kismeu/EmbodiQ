@@ -399,3 +399,34 @@ dd { margin: 3px 0 0; font-size: 13px }
 button.danger { color: #BE123C; border-color: #FECDD3; background: #FFF1F2 }
 button.danger:hover { background: #FFE4E6 }
 .report-head h2 { margin-bottom: 0 }
+
+/* Semantic insights, physical layer recipe meter, and 3-way extension hub */
+.insights-panel { padding: 14px var(--pad); display: grid; gap: 10px; background: linear-gradient(180deg, #F8FAFC 0%, #FFFFFF 100%) }
+.insights-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap }
+.insights-head h2 { font-size: 14px; margin: 0; color: #0F172A }
+.insights-head small { color: var(--muted); font-size: 12px }
+.insights-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 10px }
+.insight-card { padding: 11px 13px; border: 1px solid #E2E8F0; border-radius: 10px; background: #FFFFFF; font-size: 12.5px; line-height: 1.55; color: #334155 }
+.insight-card strong { display: block; font-size: 13px; color: #0F172A; margin-bottom: 4px }
+.insight-card em { font-style: normal; font-weight: 600; color: var(--accent) }
+.insight-card b.bad { color: var(--fail) }
+.proto-note { display: block; font-size: 11px; color: var(--muted); font-weight: 400; margin-top: 2px }
+.field-hint { display: block; font-size: 12.5px; line-height: 1.55; color: #475569; margin-top: 6px }
+button.ghost-sm { padding: 3px 9px; font-size: 12px; font-weight: 500; margin-left: 8px; border-radius: 6px }
+.gpu-fit { font-size: 11.5px; font-weight: 600 }
+.gpu-fit.ok { color: #059669 }
+.gpu-fit.short { color: #D97706 }
+.recipe-callout { padding: 12px 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 10px; margin: 8px 0 14px; font-size: 13px; line-height: 1.6 }
+.recipe-callout p { margin: 4px 0 }
+.preset-bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; margin: 6px 0 }
+.preset-bar button { padding: 4px 10px; font-size: 12px }
+.recipe-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px; margin: 10px 0 14px }
+.recipe-metrics > div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #FAFAFA }
+.recipe-metrics span { display: block; font-size: 11.5px; color: var(--muted) }
+.recipe-metrics strong { font-size: 15px; color: var(--graphite); font-variant-numeric: tabular-nums }
+.scan-bar { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: end }
+.contract-box { border: 1px solid #E2E8F0; border-radius: 9px; padding: 10px 14px; background: #F8FAFC }
+.contract-box summary { cursor: pointer; font-size: 13px; font-weight: 600; color: #1E293B }
+.code-spec { margin: 10px 0 2px; padding: 11px 13px; background: #0F172A; color: #E2E8F0; border-radius: 8px; font-size: 12px; line-height: 1.5; overflow-x: auto }
+.template-bar button { font-size: 12.5px }
+@media (max-width: 680px) { .scan-bar { grid-template-columns: minmax(0, 1fr) } }

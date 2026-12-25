@@ -4,11 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EmbodiQ · 评测榜单</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=13">
+  <link rel="stylesheet" href="./style.css?v=15">
   <script defer src="./echarts.min.js"></script>
 
-<script defer src="./app.js?v=13"></script>
+<script defer src="./app.js?v=15"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -53,7 +52,8 @@
           <label>量化方法<select name="method"></select></label>
           <label>显存上限 (MiB)<input type="number" min="0" step="any" placeholder="不限" name="max_vram_mib"></label>
           <label>延迟上限 (ms)<input type="number" min="0" step="any" placeholder="不限" name="max_latency_ms"></label>
-          <label class="inline-check"><input type="checkbox" name="include_superseded" value="1">显示旧版本</label>
+          <label title="原版 FP16 能成功的局里，允许量化后失败的最大比例">退化容忍上限<select name="risk_limit"><option value="0.02">≤ 2%（严苛）</option><option value="0.05" selected>≤ 5%（标准默认）</option><option value="0.10">≤ 10%（宽松）</option></select></label>
+          <label id="superseded-toggle" class="inline-check" hidden><input type="checkbox" name="include_superseded" value="1">显示旧版本</label>
           <button type="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>重置</button>
         </form>
         <dl id="summary-strip" aria-label="当前筛选结果" aria-live="polite">
@@ -117,7 +117,11 @@
         <fieldset><legend>量化方法</legend><div id="methods" class="choices"></div></fieldset>
         <label>混合精度配方 (keep_bf16.json)<select id="recipe" name="recipe"></select></label>
         <fieldset><legend>任务集合</legend><div id="suites" class="choices"></div></fieldset>
-        <fieldset><legend>计算显卡（支持多卡并行）</legend><div id="gpus" class="gpu-grid"></div></fieldset>
+        <fieldset>
+          <legend>计算显卡（支持多卡并行） <button type="button" id="select-fit-gpus" class="ghost-sm">自动勾选显存充足显卡</button></legend>
+          <div id="gpus" class="gpu-grid"></div>
+          <small class="field-hint">调度原则：每张选中显卡独占运行 1 个评测进程（跑完后自动接管剩余任务分片），既跑满多卡吞吐，又防止同卡多进程争抢算力导致单步耗时与峰值显存失真。</small>
+        </fieldset>
         <div class="columns">
           <label>录制模式<select name="record"><option value="off">不录制</option><option value="failures">仅失败回合</option><option value="all">全部回合</option></select></label>
         </div>
@@ -145,17 +149,58 @@
       </div>
     </section>
     <section id="assets" class="view" hidden>
-      <header><h1>模型与方法扩展</h1><p>注册模型与量化方法，或导入评测结果。</p></header>
-      <p class="readonly" hidden>只读数据快照：本地启动 <code>embodiq web</code> 后可上传扩展</p>
+      <header><h1>模型与方法扩展</h1><p>按标准接口接入新模型权重目录、新量化算法插件，或导入外部闭环评测结果。</p></header>
+      <p class="readonly" hidden>只读数据快照：可下载标准接口模板；本地启动 <code>embodiq web</code> 后可扫描目录与上传扩展</p>
+      <section class="panel editor">
+        <div>
+          <h2>一、接入模型权重目录（自动扫描校验 · 零拷贝注册）</h2>
+          <p class="field-hint">机器人模型权重通常体积较大（3–15 GiB）且包含配置文件、分词器与动作归一化统计文件。推荐直接扫描服务器本地目录一键校验注册，或从本机选择完整权重文件夹分片上传。</p>
+        </div>
+        <div class="scan-bar">
+          <label>服务器权重目录路径<input id="scan-path" value="/workspace/emb_env/checkpoints" placeholder="/workspace/emb_env/checkpoints"></label>
+          <button type="button" id="scan-btn" class="primary">扫描目录并校验结构</button>
+        </div>
+        <div id="scan-results"></div>
+        <details class="contract-box">
+          <summary>或从本机浏览器上传完整权重文件夹 / 查看权重目录标准结构</summary>
+          <p class="field-hint"><b>OpenVLA / VLA-Adapter 目录必备文件：</b><code>config.json</code>、<code>preprocessor_config.json</code>、<code>tokenizer_config.json</code>、<code>dataset_statistics.json</code>、分词器（<code>tokenizer.json</code> 或 <code>tokenizer.model</code>）及权重分片（<code>*.safetensors</code>）。<b>FastWAM 目录必备：</b><code>*.pt / *.ckpt</code> 与 <code>dataset_stats.json</code>。</p>
+          <div class="columns">
+            <label>模型架构<select id="folder-family"><option value="vla_adapter">VLA-Adapter (Prismatic)</option><option value="openvla">OpenVLA (Prismatic)</option><option value="fastwam">FastWAM</option></select></label>
+            <label>选择本地权重文件夹<input id="folder-input" type="file" webkitdirectory directory multiple></label>
+          </div>
+          <div class="actions"><button type="button" id="folder-upload-btn" disabled>分片上传整个文件夹</button><span id="folder-status" role="status"></span></div>
+        </details>
+      </section>
       <form id="upload" class="panel editor">
-        <h2>上传并注册</h2>
+        <div>
+          <h2>二、接入新量化算法 / 模型插件 (.py) 或导入外部结果 (.json)</h2>
+          <p class="field-hint">所有扩展遵循统一 Python 注册契约，下载下方脚手架模板填入核心逻辑即可直接上传生效。</p>
+        </div>
+        <div class="actions template-bar">
+          <button type="button" id="tpl-quant">下载量化方法模板 (.py)</button>
+          <button type="button" id="tpl-model">下载自定义模型适配模板 (.py)</button>
+          <button type="button" id="tpl-report">下载闭环结果报告模板 (.json)</button>
+        </div>
+        <details class="contract-box">
+          <summary>查看 Python 量化器与模型适配器标准接口规范</summary>
+          <pre class="code-spec"># 1. 量化算法插件接口（上传后自动出现在「新建评测 → 量化方法」）
+from embodiq.quant.registry import register_method
+
+@register_method("my_w4_method", w_bit=4, format="int4")
+def build_quant_layer(linear, spec, calib_inputs=None):
+    # linear: 待替换的 torch.nn.Linear；spec: QuantSpec(group_size, keep_bf16, options)
+    # calib_inputs: 离线校准激活张量（免校准方法为 None）；返回量化后的 nn.Module
+    return MyQuantLinear.from_linear(linear, group_size=spec.group_size, calib=calib_inputs)
+
+# 2. 跨环境异构模型接入（如 π0 / GR00T 独立 Conda 环境）：无需改依赖，启动 WebSocket 策略服务即可通过 --model remote 评测。</pre>
+        </details>
         <div class="columns">
-          <label>类型<select id="kind"><option value="model">模型插件 (.py)</option><option value="method">量化方法 (.py)</option><option value="report">结果报告 (.json / .jsonl)</option></select></label>
+          <label>上传类型<select id="kind"><option value="method">量化算法插件 (.py)</option><option value="model">模型适配插件 (.py)</option><option value="report">闭环结果报告 (.json / .jsonl)</option></select></label>
           <label>选择文件<input id="file" type="file" accept=".py" required></label>
         </div>
         <div class="actions"><button class="primary" type="submit" disabled>上传并注册</button><span id="upload-status" role="status"></span></div>
       </form>
-      <section class="panel editor"><h2>已安装扩展</h2><div id="plugins"></div></section>
+      <section class="panel editor"><h2>三、已注册的模型目录、插件与外部报告</h2><div id="plugins"></div></section>
     </section>
   </main>
 </body>

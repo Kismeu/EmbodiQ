@@ -10,21 +10,21 @@ from typing import Any
 DATACENTER_PATTERNS = ('a100', 'a800', 'h100', 'h200', 'h800', 'b200', 'l40', 'v100')
 
 METHOD_REGISTRY: dict[str, dict[str, Any]] = {
-    'fp16': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True},
-    'fp_fp': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True},
-    'rtn_uniform': {'label': 'Uniform RTN W4', 'family': 'rtn', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm'},
-    'rtn_isolated_5pct': {'label': 'RTN + 单层选层 (5%)', 'family': 'rtn_mixed', 'precision': 'W4/BF16 (5%)', 'kernel_id': 'rtn_tinygemm'},
-    'rtn_fine_5pct': {'label': 'RTN + 交互选层 (5%)', 'family': 'rtn_mixed', 'precision': 'W4/BF16 (5%)', 'kernel_id': 'rtn_tinygemm'},
-    'gptq': {'label': 'GPTQ W4 (64行校准)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm'},
-    'gptq_512': {'label': 'GPTQ W4 (512行校准)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm'},
-    'awq_512': {'label': 'AWQ W4 (512行校准)', 'family': 'awq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm'},
-    'fp8': {'label': 'FP8 E4M3', 'family': 'fp8', 'precision': 'FP8', 'kernel_id': 'fp8_e4m3fn'},
-    'smoothquant': {'label': 'SmoothQuant INT8 (未修复)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8'},
-    'smoothquant_guarded_512': {'label': 'SmoothQuant INT8 (512行防护)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8'},
-    'smoothquant_fine_5pct': {'label': 'SmoothQuant (未修复) + 选层', 'family': 'smoothquant', 'precision': 'W8/BF16 (5%)', 'kernel_id': 'smoothquant_int8'},
-    'q_fp': {'label': '视觉量化 + FP16 语言', 'family': 'ablation', 'precision': 'W4/FP16', 'kernel_id': None},
-    'fp_q': {'label': 'FP16 视觉 + 语言量化', 'family': 'ablation', 'precision': 'FP16/W4', 'kernel_id': None},
-    'q_q': {'label': '全模块量化 (W4)', 'family': 'ablation', 'precision': 'W4', 'kernel_id': 'rtn_tinygemm'},
+    'fp16': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True, 'protocol_note': '原版全精度对照基线'},
+    'fp_fp': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True, 'protocol_note': '原版全精度对照基线'},
+    'rtn_uniform': {'label': 'Uniform RTN (W4G128)', 'family': 'rtn', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '全候选层均匀 4-bit 舍入量化（免校准）'},
+    'rtn_isolated_5pct': {'label': 'RTN W4 + 单层敏感度选层 (5% BF16)', 'family': 'rtn_mixed', 'precision': 'W4 + 5% BF16', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '按单层孤立量化误差保留 5% 参数为 BF16'},
+    'rtn_fine_5pct': {'label': 'RTN W4 + 跨层交互选层 (5% BF16)', 'family': 'rtn_mixed', 'precision': 'W4 + 5% BF16', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '按全量化边际恢复收益与二阶跨层交互修正保留 5% 参数为 BF16'},
+    'gptq': {'label': 'GPTQ (W4G128 · 64帧校准)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '早期小样本 64 帧离线校准'},
+    'gptq_512': {'label': 'GPTQ (W4G128)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '统一 512 帧跨任务二阶误差补偿离线校准'},
+    'awq_512': {'label': 'AWQ (W4G128)', 'family': 'awq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '统一 512 帧显著激活通道缩放离线校准'},
+    'fp8': {'label': 'FP8 (E4M3)', 'family': 'fp8', 'precision': 'FP8 E4M3', 'kernel_id': 'fp8_e4m3fn', 'protocol_note': '权重与激活 E4M3 浮点量化（免校准）'},
+    'smoothquant': {'label': 'SmoothQuant (W8A8 · 无死通道保护)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8', 'protocol_note': '未加极小激活通道截断保护'},
+    'smoothquant_guarded_512': {'label': 'SmoothQuant (W8A8)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8', 'protocol_note': '统一 512 帧校准 · 含极小激活通道截断保护'},
+    'smoothquant_fine_5pct': {'label': 'SmoothQuant + 跨层交互选层 (5% BF16)', 'family': 'smoothquant', 'precision': 'W8 + 5% BF16', 'kernel_id': 'smoothquant_int8', 'protocol_note': '保留 5% 参数为 BF16'},
+    'q_fp': {'label': '视觉量化 + FP16 语言', 'family': 'ablation', 'precision': 'W4/FP16', 'kernel_id': None, 'protocol_note': '模块级消融'},
+    'fp_q': {'label': 'FP16 视觉 + 语言量化', 'family': 'ablation', 'precision': 'FP16/W4', 'kernel_id': None, 'protocol_note': '模块级消融'},
+    'q_q': {'label': '全模块量化 (W4)', 'family': 'ablation', 'precision': 'W4', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '模块级消融'},
 }
 
 
@@ -199,7 +199,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
     # Do NOT silently fabricate A800 when device is missing; only inherit matched kernel device if same workspace A800 bench.
     raw_device = data.get('device') or data.get('hardware')
     paired_map = data.get('paired_comparisons') if isinstance(data.get('paired_comparisons'), dict) else {}
-    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
+    mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d') if path.exists() else datetime.now(timezone.utc).strftime('%Y-%m-%d')
 
     fp_key = next((k for k in ('fp16', 'fp_fp', 'bf16', 'baseline') if k in groups), None)
     fp_sr = groups[fp_key].get('sr') if fp_key and isinstance(groups[fp_key], dict) else None
@@ -258,6 +258,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'method_label': meta['label'],
             'method_family': meta['family'],
             'precision': meta['precision'],
+            'protocol_note': meta.get('protocol_note', ''),
             'is_baseline': bool(meta.get('is_baseline')),
             'is_primary': True,
             'superseded_by': None,
@@ -269,6 +270,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'mean_env_steps': g.get('mean_env_steps'),
             'query_p50_ms': g.get('query_p50_ms'),
             'weights_mib': g.get('weights_mib'),
+            'peak_vram_mib': g.get('peak_vram_mib'),
             'by_category': g.get('by_category'),
             'paired': paired,
             'kernel': kinfo,
@@ -298,10 +300,75 @@ def _report_kind(path: Path, data: dict[str, Any]) -> str:
 
 
 def _selector_for(root: Path, fam: str, report_id: str) -> Path | None:
-    if 'long' not in report_id.lower():
-        return None
-    p = root / f'{fam}_long_selector_v1.json'
-    return p if p.exists() else None
+    rid = report_id.lower()
+    candidates: list[str] = []
+    if 'liberoplus' in rid or 'plus' in rid:
+        candidates.append(f'{fam}_liberoplus_selector_v1.json')
+    elif 'long' in rid:
+        if fam == 'openvla':
+            candidates.extend(['openvla7b_long_selector_v1.json', 'openvla_long_selector_v1.json'])
+        candidates.append(f'{fam}_long_selector_v1.json')
+    elif 'spatial' in rid:
+        candidates.append(f'{fam}_spatial_selector_v1.json')
+    candidates.append(f'{report_id}_selector_v1.json')
+    for name in candidates:
+        p = root / name
+        if p.exists():
+            return p
+    return None
+
+
+
+def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[tuple[str, Path, dict[str, Any]]]:
+    """Convert a completed `embodiq/pipeline-report/1` run into standard `closed_loop_v1` virtual documents."""
+    if doc.get('schema') != 'embodiq/pipeline-report/1' or not doc.get('complete'):
+        return []
+    cells = doc.get('cells')
+    if not isinstance(cells, list) or not cells:
+        return []
+    from embodiq.core.compare import compare_runs
+    by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for c in cells:
+        if isinstance(c, dict) and c.get('model') and c.get('suite') and c.get('n_episodes'):
+            by_pair.setdefault((str(c['model']), str(c['suite'])), []).append(c)
+    out: list[tuple[str, Path, dict[str, Any]]] = []
+    run_id = str(doc.get('run_id') or run_dir.name)
+    for (model_id, suite), rows in sorted(by_pair.items()):
+        groups: dict[str, Any] = {}
+        paired: dict[str, Any] = {}
+        fp_dir = run_dir / 'results' / 'fp16' / model_id
+        for c in rows:
+            mid = str(c['method'])
+            n = int(c['n_episodes'])
+            succ = int(c.get('n_success') or 0)
+            sr = float(c['success_rate']) if c.get('success_rate') is not None else (succ / n if n else 0.0)
+            nvml_gib = c.get('steady_nvml_gib') or c.get('steady_alloc_gib')
+            groups[mid] = {
+                'n': n,
+                'success': succ,
+                'sr': sr,
+                'query_p50_ms': round(float(c['query_ms']), 2) if c.get('query_ms') is not None else None,
+                'peak_vram_mib': round(float(nvml_gib) * 1024.0, 1) if nvml_gib is not None else None,
+            }
+            var_dir = run_dir / 'results' / mid / model_id
+            if mid != 'fp16' and (fp_dir / suite).is_dir() and (var_dir / suite).is_dir():
+                try:
+                    paired[mid] = compare_runs(fp_dir, var_dir)
+                except Exception:
+                    pass
+        rid = f'run_{run_id}_{model_id}_{suite}' if len(by_pair) > 1 else f'run_{run_id}'
+        virtual = {
+            'schema': 'closed_loop_v1',
+            'status': 'completed',
+            'run_id': run_id,
+            'model': model_id,
+            'benchmark': 'libero',
+            'task_suite': suite,
+            'groups': groups,
+            'paired_comparisons': paired,
+        }
+        out.append((rid, run_dir / 'report' / 'report.json', virtual))
+    return out
 
 
 def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
@@ -335,7 +402,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             n_label = f'n={max_n}' if min_n == max_n else f'n={min_n}–{max_n}'
             has_sel = _selector_for(root, fam, path.stem) is not None
             tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
-            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
+            mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d') if path.exists() else datetime.now(timezone.utc).strftime('%Y-%m-%d')
             reports.append({
                 'report_id': path.stem,
                 'file': path.name,
@@ -355,6 +422,52 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                 'superseded_by': None,
                 'date': mtime,
             })
+
+        plat_root = root / 'platform'
+        if plat_root.is_dir():
+            for rep_file in sorted(plat_root.glob('*/report/report.json')):
+                pdata = _safe_load(rep_file)
+                if not pdata:
+                    continue
+                for rid, src_path, vdoc in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
+                    vpath = root / f'{rid}.json'
+                    row_list = _extract_closed_loop(vpath if vpath.exists() else Path(f'{rid}.json'), vdoc, kernel_lookup)
+                    if not row_list:
+                        continue
+                    mtime = datetime.fromtimestamp(src_path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d')
+                    for e in row_list:
+                        e['provenance']['date'] = mtime
+                        e['provenance']['file'] = f'platform/{rep_file.parents[1].name}/report/report.json'
+                    entries.extend(row_list)
+                    raw_model = vdoc.get('model') or rid
+                    model_name = _clean_model(raw_model)
+                    fam = _model_family(raw_model + ' ' + rid)
+                    bench_name, ts = _clean_benchmark(vdoc.get('benchmark'), vdoc.get('task_suite'))
+                    ns = [r['n'] for r in row_list]
+                    min_n, max_n = min(ns), max(ns)
+                    n_label = f'n={max_n}' if min_n == max_n else f'n={min_n}–{max_n}'
+                    has_sel = _selector_for(root, fam, rid) is not None
+                    tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
+                    reports.append({
+                        'report_id': rid,
+                        'run_id': vdoc['run_id'],
+                        'file': f'platform/{rep_file.parents[1].name}/report/report.json',
+                        'kind': 'closed_loop',
+                        'title': f'{bench_name}（{n_label} · {len(row_list)} 配置）',
+                        'group': model_name,
+                        'available_tabs': tabs,
+                        'model': model_name,
+                        'model_family': fam,
+                        'benchmark': bench_name,
+                        'task_set': ts,
+                        'n_entries': len(row_list),
+                        'min_n': min_n,
+                        'max_n': max_n,
+                        'has_selector': has_sel,
+                        'is_primary': True,
+                        'superseded_by': None,
+                        'date': mtime,
+                    })
 
     # Mark older smaller-n reports for the same (model, benchmark) as superseded
     best_by_pair: dict[tuple[str, str], dict[str, Any]] = {}
@@ -410,7 +523,9 @@ def filter_leaderboard(
     max_vram_mib: float | None = None,
     max_latency_ms: float | None = None,
     include_superseded: bool = False,
+    risk_limit: float | None = None,
 ) -> dict[str, Any]:
+    lim = risk_limit if (risk_limit is not None and 0.0 < risk_limit < 1.0) else None
     out = []
     for e in board['entries']:
         if not include_superseded and not e.get('is_primary', True):
@@ -424,23 +539,38 @@ def filter_leaderboard(
         if method and e['method_id'] != method:
             continue
         if max_vram_mib is not None:
-            vram = (e.get('kernel') or {}).get('peak_vram_mib') or e.get('weights_mib')
+            vram = (e.get('kernel') or {}).get('peak_vram_mib') or e.get('peak_vram_mib') or e.get('weights_mib')
             if vram is None or vram > max_vram_mib:
                 continue
         if max_latency_ms is not None:
             lat = (e.get('kernel') or {}).get('p95_ms') or e.get('query_p50_ms')
             if lat is None or lat > max_latency_ms:
                 continue
+        if lim is not None and e.get('paired') and not e.get('is_baseline'):
+            p = dict(e['paired'])
+            valid = p.get('gate', {}).get('status') != 'invalid'
+            p['gate'] = risk_gate(p.get('n10'), int(p.get('n11', 0)) + int(p.get('n10', 0)), limit=lim, valid=valid)
+            e = {**e, 'paired': p}
         out.append(e)
-    return {**board, 'entries': out}
+    return {**board, 'entries': out, 'risk_limit': lim or 0.05}
 
 
 def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | None:
     root = Path(results_dir)
     path = root / f'{report_id}.json'
-    if not path.exists():
-        return None
-    data = _safe_load(path)
+    data = _safe_load(path) if path.exists() else None
+    if data is None and report_id.startswith('run_') and (root / 'platform').is_dir():
+        for rep_file in sorted((root / 'platform').glob('*/report/report.json')):
+            pdata = _safe_load(rep_file)
+            if not pdata:
+                continue
+            for rid, _, vdoc in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
+                if rid == report_id:
+                    path = Path(f'{report_id}.json')
+                    data = vdoc
+                    break
+            if data is not None:
+                break
     if data is None:
         return None
     kernel_lookup, _ = _load_kernels(root)

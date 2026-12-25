@@ -1,0 +1,40 @@
+{
+  "schema": "kernel_bench_v1",
+  "status": "measured",
+  "device": "NVIDIA A800-SXM4-80GB",
+  "torch_version": "2.2.0+cu121",
+  "triton_version": "2.2.0",
+  "checkpoint": "/workspace/emb_env/checkpoints/openvla-7b-finetuned-libero-10",
+  "batch_size": 1,
+  "warmup": 5,
+  "iters": 20,
+  "results": {
+    "fp16": {
+      "p50_ms": 212.8656543791294,
+      "p95_ms": 215.76501429080963,
+      "mean_ms": 212.9197096452117,
+      "min_ms": 211.31645888090134,
+      "weights_mib": 14428.66796875,
+      "peak_alloc_mib": 14760.66552734375,
+      "iters": 20
+    },
+    "rtn_tinygemm": {
+      "p50_ms": 406.6658541560173,
+      "p95_ms": 415.5941270291805,
+      "mean_ms": 407.24427457898855,
+      "min_ms": 404.73897010087967,
+      "weights_mib": 5359.26171875,
+      "peak_alloc_mib": 5691.6572265625,
+      "iters": 20
+    },
+    "fp8_e4m3fn": {
+      "p50_ms": 946.9294510781765,
+      "p95_ms": 953.905962407589,
+      "mean_ms": 947.7256136015058,
+      "min_ms": 945.7407593727112,
+      "weights_mib": 8257.85546875,
+      "peak_alloc_mib": 8964.86767578125,
+      "iters": 20
+    }
+  }
+}

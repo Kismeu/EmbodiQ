@@ -17,14 +17,32 @@ let caps, revision = 0;
 
 // Display names only. Keep the original IDs in API requests, links and downloads.
 const methodNames = {
-  fp16: 'FP16', bf16: 'BF16', fp_fp: 'FP16', rtn: 'RTN W4', rtn_uniform: 'Uniform RTN W4',
-  rtn_mixed: 'RTN W4 混合精度', rtn_fine_5pct: 'RTN + 交互选层 (5%)', rtn_isolated_5pct: 'RTN + 单层选层 (5%)',
-  gptq: 'GPTQ W4', gptq_512: 'GPTQ W4 (512行)', awq: 'AWQ W4', awq_512: 'AWQ W4',
-  fp8: 'FP8 E4M3', smoothquant: 'SmoothQuant INT8', smoothquant_dynamic: 'SmoothQuant 动态',
-  smoothquant_static: 'SmoothQuant 静态', smoothquant_guarded_512: 'SmoothQuant INT8 (512行)',
-  smoothquant_fine_5pct: 'SmoothQuant + 交互选层 (5%)', rtn_tinygemm: 'RTN · TinyGEMM',
-  rtn_triton: 'RTN · Triton', smoothquant_int8: 'SmoothQuant INT8', fp8_e4m3fn: 'FP8 E4M3FN'
+  fp16: 'FP16 基线', bf16: 'BF16 基线', fp_fp: 'FP16 基线',
+  rtn: 'Uniform RTN (W4G128)', rtn_uniform: 'Uniform RTN (W4G128)',
+  rtn_mixed: 'RTN W4 + 混合精度配方',
+  rtn_fine_5pct: 'RTN W4 + 跨层交互选层 (5% BF16)',
+  rtn_isolated_5pct: 'RTN W4 + 单层敏感度选层 (5% BF16)',
+  gptq: 'GPTQ (W4G128)', gptq_512: 'GPTQ (W4G128)',
+  awq: 'AWQ (W4G128)', awq_512: 'AWQ (W4G128)',
+  fp8: 'FP8 (E4M3)', smoothquant: 'SmoothQuant (W8A8)',
+  smoothquant_dynamic: 'SmoothQuant 动态 (W8A8)', smoothquant_static: 'SmoothQuant 静态 (W8A8)',
+  smoothquant_guarded_5pct: 'SmoothQuant (W8A8)', smoothquant_guarded_512: 'SmoothQuant (W8A8)',
+  smoothquant_fine_5pct: 'SmoothQuant + 跨层交互选层 (5% BF16)',
+  rtn_tinygemm: 'RTN W4 · TinyGEMM 打包核', rtn_triton: 'RTN W4 · Triton 融合核',
+  smoothquant_int8: 'SmoothQuant · INT8 算子', fp8_e4m3fn: 'FP8 · E4M3FN 算子'
 };
+const tierLabels = {
+  datacenter_ref: '数据中心参考显卡（非端侧边缘芯片）',
+  edge: '端侧边缘计算设备',
+  unknown: '未标注硬件级别'
+};
+const validationLabels = {
+  VALID: '同初态逐局校验通过',
+  INVALID: '初态或样本数不匹配',
+  UNPAIRED: '无同初态逐局对照'
+};
+const prettyTier = v => tierLabels[v] || v || '—';
+const prettyValidation = v => validationLabels[v] || v || '—';
 function prettyMethod(id, label) {
   if (label?.trim() && label !== id) return label;
   if (!id) return '—';
@@ -35,7 +53,9 @@ const methodLabel = r => prettyMethod(r.method_id, r.method_label);
 function prettyScene(id) {
   const steps = id.match(/rollout_(\d+)steps/);
   if (steps) return `闭环 ${steps[1]} 步采样`;
-  const names = {calibration: '校准集', heldout: '验证集', wrist: '腕部相机', long_fp: 'LIBERO-Long 专家帧',
+  const names = {calibration: '校准集', heldout: '验证集', wrist: '腕部相机',
+    long_fp: 'LIBERO-Long 闭环采样帧', liberoplus_fp: 'LIBERO-Plus 扰动闭环采样帧',
+    openvla_long_fp: 'OpenVLA-7B LIBERO-Long 闭环采样帧',
     bread_global: '面包任务 · 全局相机', bread_wrist: '面包任务 · 腕部相机'};
   return names[id] || id.replaceAll('_', ' ').toUpperCase();
 }
@@ -79,7 +99,8 @@ function rate(value, n, ci, unit = '%', upper = null) {
 }
 
 const latency = row => row.kernel?.p95_ms ?? row.query_p50_ms;
-const memory = row => row.kernel?.peak_vram_mib;
+const memory = row => row.kernel?.peak_vram_mib ?? row.peak_vram_mib ?? row.weights_mib;
+const memoryTag = row => row.kernel?.peak_vram_mib != null ? '核实测峰值' : row.peak_vram_mib != null ? '闭环峰值' : row.weights_mib != null ? '权重体积' : '';
 const success = row => rate(row.sr, row.n, row.ci95);
 const invalid = row => row.paired?.gate?.status === 'invalid' || row.provenance?.validation_status === 'INVALID';
 const delta = pair => rate(pair?.delta_sr, pair?.n, pair?.delta_ci95, ' 点');
@@ -88,17 +109,23 @@ function regression(row) {
   const gate = row.paired?.gate;
   return invalid(row) ? '—' : rate(gate?.crr, gate?.n_fp_ok, gate?.ci95, '%', gate?.ucb95);
 }
-const riskHeader = '退化风险 (≤5%)';
+const activeRiskLimit = () => Number(filters?.elements?.risk_limit?.value || board?.risk_limit || 0.05);
+const riskHeader = '退化门控判定';
+function minZeroEpisodes(limit) {
+  return Math.ceil(Math.log(0.05) / Math.log(1 - limit));
+}
 function riskInfo(row) {
   const gate = row.paired?.gate;
+  const limPct = Math.round((gate?.limit || activeRiskLimit()) * 100);
   const n = gate?.n_fp_ok;
   const lost = `${row.paired?.n10}/${n}`;
+  const ucbTxt = Number.isFinite(gate?.ucb95) ? `，95% 单侧上界 ${percent(gate.ucb95)}` : '';
   switch (invalid(row) ? 'invalid' : gate?.status) {
     case 'baseline': return ['FP16 基线', '', '原版全精度对照基线'];
-    case 'pass': return ['低风险', 'pass', `原任务退化率与 95% 单侧置信上界均 ≤ 5%（退化 ${lost}）`];
-    case 'fail': return ['退化超 5%', 'fail', `原版 FP16 能做成的任务里，量化后弄坏超过 5%（当前 ${lost}）`];
-    case 'insufficient': return ['样本不够判', 'warn', `当前仅 ${n} 个 FP16 成功局，不足以在 95% 置信度下证明退化 ≤ 5%（零退化至少需 59 局）`];
-    default: return ['未配对', '', '缺少同任务同初态的 FP16 配对校验，无法判定退化风险'];
+    case 'pass': return [`低风险 (≤${limPct}%)`, 'pass', `原任务退化 ${lost} 局${ucbTxt}，点估计与 95% 置信上界均 ≤ ${limPct}%`];
+    case 'fail': return [`退化超 ${limPct}%`, 'fail', `原版 FP16 能成功的任务里，量化后弄坏了 ${lost} 局（超 ${limPct}% 容忍线）`];
+    case 'insufficient': return ['局数不足判定', 'warn', `退化 ${lost} 局${ucbTxt}：点估计虽未超 ${limPct}%，但总成功局数尚不足以给出 95% 统计把握（零退化至少需 ${minZeroEpisodes(limPct / 100)} 个 FP16 成功局）`];
+    default: return ['无逐局对照', '', '缺少同任务同初态的 FP16 逐局对照记录，无法计算原任务退化率'];
   }
 }
 const risk = row => badge(...riskInfo(row));
@@ -170,11 +197,11 @@ function renderRows() {
     <td title="${esc(r.hardware)}">${esc(r.model)}</td><td>${esc(r.benchmark)}</td>
     <td class="experiment" title="${esc(r.provenance?.date)}">n=${esc(r.n)} · ${esc(r.provenance?.date?.slice(5, 10))}
       ${r.is_primary === false ? '<small class="old-version">[旧版]</small>' : ''}</td>
-    <td>${esc(methodLabel(r))}</td><td>${esc(r.precision)}</td>
+    <td>${esc(methodLabel(r))}${r.protocol_note ? `<small class="proto-note">${esc(r.protocol_note)}</small>` : ''}</td><td>${esc(r.precision)}</td>
     <td class="meter" style="--fill:${percent(r.sr)};--bar:${barColor(r)}">${success(r)}</td>
     <td>${invalid(r) ? '—' : delta(r.paired)}</td><td>${regression(r)}</td>
     <td>${num(latency(r))}<small>${r.kernel?.p95_ms != null ? '核 P95' : r.query_p50_ms != null ? '查询 P50' : ''}</small></td>
-    <td title="${r.kernel ? esc(r.kernel.kernel_id) : '未测峰值显存'}">${num(memory(r))}${memory(r) == null && r.weights_mib != null ? `<small>权重 ${num(r.weights_mib)}</small>` : ''}</td>
+    <td title="${r.kernel ? esc(r.kernel.kernel_id) : '闭环实测显存'}">${num(memory(r))}${memoryTag(r) ? `<small>${memoryTag(r)}</small>` : ''}</td>
     <td>${risk(r)}</td>
     <td><a class="detail" href="#runs?report=${encodeURIComponent(r.report_id)}">详情</a></td>
   </tr>`).join('') || `<tr><td colspan="${columns.length + 1}">${empty('没有符合条件的记录，请调整筛选或预算。')}</td></tr>`;
@@ -192,22 +219,39 @@ $('scores').tHead.onclick = event => {
   $('scores').tHead.querySelector(`[data-sort="${key}"]`).focus({preventScroll: true});
 };
 
+function applyClientRiskGate(rows, lim) {
+  return rows.map(r => {
+    if (!r.paired?.gate || r.is_baseline || r.paired.gate.status === 'invalid') return r;
+    const g = {...r.paired.gate, limit: lim};
+    if (Number.isFinite(g.crr)) {
+      g.status = g.crr > lim ? 'fail' : (Number.isFinite(g.ucb95) && g.ucb95 <= lim ? 'pass' : 'insufficient');
+    }
+    return {...r, paired: {...r.paired, gate: g}};
+  });
+}
+
 async function loadBoard(query, version) {
-  // Restore numeric inputs before awaiting the response so a second edit cannot be overwritten.
   for (const input of filters.querySelectorAll('input[type=number]')) input.value = query.get(input.name) || '';
   filters.elements.include_superseded.checked = query.get('include_superseded') === '1';
+  const limStr = query.get('risk_limit') || '0.05';
+  filters.elements.risk_limit.value = ['0.02', '0.05', '0.10'].includes(limStr) ? limStr : '0.05';
+  const lim = Number(filters.elements.risk_limit.value);
   const scope = new URLSearchParams(query);
   scope.delete('max_vram_mib');
   scope.delete('max_latency_ms');
-  const hasBudget = query.size !== scope.size;
+  const hasBudget = (query.has('max_vram_mib') || query.has('max_latency_ms'));
   scope.delete('method');
   const getBoard = params => api('leaderboard' + (params.size ? '?' + params : ''));
-  // Retain the corresponding FP16 references even when a method or budget hides them.
-  const [filtered, context] = await Promise.all([getBoard(query), scope.size === query.size ? null : getBoard(scope)]);
+  const [filtered, context] = await Promise.all([getBoard(query), scope.toString() === query.toString() ? null : getBoard(scope)]);
   if (version !== revision) return;
+  filtered.entries = applyClientRiskGate(filtered.entries, lim);
+  const ctxEntries = applyClientRiskGate((context || filtered).entries, lim);
   board = filtered;
-  referenceRows = (context || board).entries;
+  referenceRows = ctxEntries;
   budgeted = hasBudget;
+  $('superseded-toggle').hidden = !board.reports.some(r => r.is_primary === false) && !filters.elements.include_superseded.checked;
+  const limPct = Math.round(lim * 100);
+  $('risk-guide').textContent = `为什么要看原任务退化率？平均成功率差（ΔSR）会把“原版成功→量化失败（n10）”与“原版失败→量化碰巧成功（n01）”相互抵消。当前门控标准：原任务退化率及 95% 单侧置信上界均须 ≤ ${limPct}%（零退化下至少需 ${minZeroEpisodes(lim)} 个 FP16 成功局才能给出 95% 统计把握，避免小样本盲目判安全）。`;
   const labels = new Map(referenceRows.map(r => [r.method_id, r.method_label]));
   for (const [name, key] of Object.entries(filterKeys)) {
     const select = filters.elements[name];
@@ -241,6 +285,7 @@ filters.onreset = event => {
   event.preventDefault();
   for (const field of filters.elements) {
     if (field.type === 'checkbox') field.checked = false;
+    else if (field.name === 'risk_limit') field.value = '0.05';
     else if (field.name) field.value = '';
   }
   applyFilters();
@@ -333,7 +378,7 @@ function successChart() {
   const heading = (text, position) => ({type: 'text', top: 5, ...position,
     style: {text, font: '12px system-ui', fill: muted}});
   const legend = [key(blue, '量化方法')];
-  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(coral, '退化超 5%'));
+  if (rows.some(r => r.paired?.gate?.status === 'fail')) legend.push(key(coral, `退化超 ${Math.round(activeRiskLimit() * 100)}%`));
   if (base || grouped && baselines.size) legend.push(key(ink, 'FP16 基线', true));
   return {
     caption: '横条越长，成功率越高，细线表示 95% 置信区间。',
@@ -410,7 +455,7 @@ function scatterChart() {
   return {
     caption: '越靠左上，耗时越低、成功率越高，气泡越大表示峰值显存越高，空心点缺少峰值实测。',
     legend: budgeted ? key(blue, '预算内 ' + budget) + key('#DBEAFE', '预算外') :
-      key(graphite, 'FP16 基线') + key(blue, '量化方法') + key(coral, '退化超 5%'),
+      key(graphite, 'FP16 基线') + key(blue, '量化方法') + key(coral, `退化超 ${Math.round(activeRiskLimit() * 100)}%`),
     height: rows.length && 338,
     option: {
       grid: {...grid, top: 36, right: 44, bottom: 38},
@@ -434,9 +479,13 @@ function kernelChart() {
   const families = new Set(referenceRows.map(r => r.model_family));
   const rows = board.kernels.filter(k => (!hardware.value || k.device === hardware.value) &&
     (!model.value || k.model === model.value || families.has(k.model_family)));
+  const multiModel = new Set(rows.map(k => k.model)).size > 1;
   const isBase = k => /^(bf16|fp16)$/i.test(k.kernel_id);
-  const base = rows.find(isBase);
-  const label = k => isBase(k) ? 'FP16 / BF16 基线' : prettyMethod(k.kernel_id, k.label);
+  const base = multiModel ? null : rows.find(isBase);
+  const label = k => {
+    const m = isBase(k) ? 'FP16 / BF16 基线' : prettyMethod(k.kernel_id, k.label);
+    return multiModel ? `${k.model} · ${m}` : m;
+  };
   const metrics = [['P50 (ms)', 'p50_ms', blue], ['P95 (ms)', 'p95_ms', '#93C5FD'], ['峰值显存 (MiB)', 'peak_vram_mib', teal]];
   return {
     caption: '左侧比较单步耗时，右侧比较峰值显存，虚线标出基线的中位耗时和峰值显存。',
@@ -521,22 +570,30 @@ function selection() {
   };
 }
 
-let gpuPollTimer = null;
+let gpuPollTimer = null, latestGpuMems = new Map();
+const modelRequiredGib = m => m === 'openvla' ? 18 : 10;
+function currentRequiredGib() {
+  const picked = all('#models input:checked').map(i => i.value);
+  return picked.length ? Math.max(...picked.map(modelRequiredGib)) : 10;
+}
 
 async function refreshGpuCards(gpuList) {
   const host = $('gpus');
   if (!host || !gpuList.length) return;
+  const reqGib = currentRequiredGib();
   const mems = await Promise.all(gpuList.map(id => api(`gpu-memory?gpu=${id}`).catch(() => ({status: 'error', memory: null}))));
   gpuList.forEach((id, idx) => {
     const card = host.querySelector(`[data-gpu="${id}"]`);
     if (!card) return;
     const m = mems[idx]?.memory;
+    latestGpuMems.set(id, m || null);
     const freeEl = card.querySelector('.gpu-free');
     const fillEl = card.querySelector('.gpu-bar-fill');
     const metaEl = card.querySelector('.gpu-meta');
     if (m && Number.isFinite(m.total_gib) && m.total_gib > 0) {
       const pct = Math.min(100, Math.max(0, (m.used_gib / m.total_gib) * 100));
-      freeEl.textContent = `空闲 ${num(m.free_gib, 1)} GiB`;
+      const fit = m.free_gib >= reqGib;
+      freeEl.innerHTML = `空闲 ${num(m.free_gib, 1)} GiB · <span class="gpu-fit ${fit ? 'ok' : 'short'}">${fit ? '可运行' : `需 ≥${reqGib}G`}</span>`;
       fillEl.style.width = `${pct.toFixed(1)}%`;
       fillEl.dataset.level = pct > 90 ? 'high' : pct > 70 ? 'mid' : 'ok';
       metaEl.textContent = `已用 ${num(m.used_gib, 1)} / ${num(m.total_gib, 1)} GiB (${num(pct, 0)}%)`;
@@ -547,6 +604,19 @@ async function refreshGpuCards(gpuList) {
     }
   });
 }
+$('select-fit-gpus').onclick = () => {
+  const reqGib = currentRequiredGib();
+  let matched = 0;
+  for (const box of all('#gpus input[name="gpus"]')) {
+    const m = latestGpuMems.get(Number(box.value));
+    const ok = !m || m.free_gib >= reqGib;
+    box.checked = ok;
+    if (ok) matched++;
+  }
+  if (!matched) notice(`当前无空闲显存 ≥ ${reqGib} GiB 的显卡，请先释放显存或更换轻量模型。`);
+  else notice();
+  preview();
+};
 
 function useRecipe() {
   if (!$('recipe').value) return;
@@ -629,6 +699,10 @@ async function preview() {
 createForm.onchange = event => {
   if (event.target.name === 'name') return;
   if (event.target === $('recipe')) useRecipe();
+  if (event.target.name === 'models') {
+    const ids = all('#gpus [data-gpu]').map(el => Number(el.dataset.gpu));
+    if (ids.length) refreshGpuCards(ids);
+  }
   preview();
 };
 createForm.onsubmit = async event => {
@@ -772,7 +846,7 @@ function closedLoop(entries, raw) {
   const rows = entries.map(r => [esc(methodLabel(r)), success(r), invalid(r) ? '—' : delta(r.paired),
     regression(r), risk(r), num(latency(r)), num(memory(r))]);
   const paired = entries.filter(r => !r.is_baseline && r.paired);
-  const pairs = paired.map(r => [esc(methodLabel(r)), ...pairCounts(r.paired), esc(r.provenance.validation_status)]);
+  const pairs = paired.map(r => [esc(methodLabel(r)), ...pairCounts(r.paired), esc(prettyValidation(r.provenance.validation_status))]);
   const buttons = paired.map((r, i) => {
     const tasks = r.paired.n10_tasks || [];
     return tasks.length ? `<div class="task-links"><strong>${esc(methodLabel(r))}</strong>
@@ -823,8 +897,8 @@ function provenance(row, raw) {
   const source = row?.provenance || raw.provenance || {};
   return facts({
     文件: source.file || meta?.file, 日期: source.date || meta?.date, '随机种子 (seed)': source.seed ?? raw.seed,
-    设备: row?.hardware || raw.device, 硬件级别: source.hardware_tier,
-    校验状态: row ? unique(report.entries.map(r => r.provenance.validation_status)).join(' · ') : source.validation_status || raw.status
+    设备: row?.hardware || raw.device, 硬件级别: prettyTier(source.hardware_tier),
+    校验状态: row ? unique(report.entries.map(r => prettyValidation(r.provenance.validation_status))).join(' · ') : prettyValidation(source.validation_status || raw.status)
   });
 }
 
@@ -1052,43 +1126,96 @@ function showDrift(raw) {
 function layerSelector() {
   const raw = report.attached_selector || report.raw;
   const source = report.report_id;
-  const initial = raw.keep_fine || raw;
-  const scores = raw.taylor_density || raw.taylor;
-  const layers = Object.keys(raw.params).sort((a, b) => scores[b] - scores[a]);
-  const selected = new Set(initial.keep_bf16);
-  const total = raw.candidate_params ?? raw.budget_params / raw.budget;
-  bodyPanel.innerHTML = `
-    <p title="${esc(raw.checkpoint)}">${esc(raw.checkpoint?.split('/').pop())} · ${esc(raw.format)}</p>
-    <p>初始选择来自报告。调整预算会按${raw.taylor_density ? '单位参数敏感度' : '敏感度'}从高到低重新选层，也可手动勾选。</p>
-    <div class="actions">
-      <label class="slider">高精度参数预算 <input id="budget" type="range" min="1" max="15" step="0.1" value="${raw.budget * 100}"></label>
-      <output id="budget-value" for="budget"></output><button id="restore">恢复报告选层</button>
-    </div>
-    <p id="layer-summary" role="status"></p>
-    <div id="layers">${table(['保留 BF16', '层名称', '参数量', '敏感度'], layers.map((name, i) => [
-      `<input type="checkbox" value="${i}" aria-label="${esc(name)}">`, esc(name), num(raw.params[name], 0), num(scores[name], 6)
-    ]))}</div>
-    <div class="actions"><button id="download">下载 keep_bf16.json</button>
-      <button class="primary" id="save-recipe">保存为评测配方</button></div>
-    <p id="recipe-result" role="status">${readOnly ? '只读数据快照，可下载配方。本地启动 embodiq web 后可保存。' : ''}</p>`;
-  const budget = byId('budget'), boxes = all('#layers input'), save = byId('save-recipe'), result = byId('recipe-result');
-  const limit = () => total * Number(budget.value) / 100;
-  let kept, saving = false;
-  function update() {
-    kept = 0;
-    for (const name of selected) kept += raw.params[name];
-    byId('budget-value').textContent = budget.value + '%';
-    byId('layer-summary').textContent = `已选 ${selected.size} 层 · ${num(kept, 0)} / ${num(limit(), 0)} 个预算参数`;
-    boxes.forEach((box, i) => {
-      box.checked = selected.has(layers[i]);
-      box.disabled = !box.checked && kept + raw.params[layers[i]] > limit();
-    });
-    byId('download').disabled = !selected.size;
-    save.disabled = readOnly || !selected.size || saving;
-    if (!readOnly) result.textContent = '';
+  const fineSet = new Set((raw.keep_fine || raw).keep_bf16 || []);
+  const isoSet = new Set(raw.keep_isolated?.keep_bf16 || []);
+  const density = raw.taylor_density || raw.taylor || {};
+  const sceneObj = Object.values(raw.diagnostics?.scenes || {})[0] || {};
+  const isoMap = sceneObj.isolated || {};
+  const resMap = sceneObj.restore_gain || {};
+
+  // Build isolated rank (#1..M) & full-quantized restore rank (#1..M) on bidirectional-verified shortlist
+  const isoSorted = Object.keys(isoMap).sort((a, b) => (isoMap[b] / raw.params[b]) - (isoMap[a] / raw.params[a]));
+  const resSorted = Object.keys(resMap).sort((a, b) => (resMap[b] / raw.params[b]) - (resMap[a] / raw.params[a]));
+  const isoRank = new Map(isoSorted.map((n, i) => [n, i + 1]));
+  const resRank = new Map(resSorted.map((n, i) => [n, i + 1]));
+
+  // Interaction-aware unified priority order across ALL 100% candidate layers:
+  // 1) interaction-selected keep_fine layers, 2) remaining verified positive-restore layers, 3) remaining layers by density
+  const priorityScore = name => {
+    const p = raw.params[name] || 1;
+    if (fineSet.has(name)) return 1e9 + ((resMap[name] ?? density[name] ?? 0) / p);
+    if (name in resMap) return 1e6 + (resMap[name] / p);
+    return density[name] ?? 0;
+  };
+  const layers = Object.keys(raw.params).sort((a, b) => priorityScore(b) - priorityScore(a));
+  const selected = new Set(fineSet);
+  const total = raw.candidate_params ?? Object.values(raw.params).reduce((a, b) => a + b, 0);
+  const baseBits = /8/.test(raw.format || '') ? 8 : 4;
+
+  const droppedIso = [...isoSet].filter(n => !fineSet.has(n));
+  const promotedFine = [...fineSet].filter(n => isoSet.size && !isoSet.has(n));
+  const diffNotes = [];
+  if (droppedIso.length) diffNotes.push(`<b>剔除假敏感层（${droppedIso.length} 层）：</b><code>${esc(droppedIso.map(shortLayer).join(', '))}</code> — 单层孤立测试看似误差大，但在全模型量化背景下被跨层误差抵消，省出高精度名额。`);
+  if (promotedFine.length) diffNotes.push(`<b>提拔真瓶颈层（${promotedFine.length} 层）：</b><code>${esc(promotedFine.map(shortLayer).join(', '))}</code> — 单层孤立排名靠后，但多层同时量化时误差累积放大，必须保留 BF16。`);
+
+  function diagnoseLayer(name, rankIdx) {
+    const ir = isoRank.get(name), rr = resRank.get(name);
+    if (droppedIso.includes(name)) {
+      const shift = (ir && rr) ? `（孤立 #${ir} → 全量化 #${rr}）` : '';
+      return badge('假敏感 · 跨层抵消', 'warn', '单层孤立误差虚高，全量化下与其他层误差抵消') + ` <small>${esc(shift)}</small>`;
+    }
+    if (promotedFine.includes(name)) {
+      const shift = (ir && rr) ? `（孤立 #${ir} → 全量化 #${rr}）` : '';
+      return badge('交互放大 · 优先保护', 'fail', '全量化背景下跨层误差叠加，恢复为 BF16 收益显著') + ` <small>${esc(shift)}</small>`;
+    }
+    if (fineSet.has(name)) return badge('核心高敏层 · 保留 BF16', 'pass', '单层与全量化验证均确认为关键高精度层');
+    if (rr != null) return badge(`验证候选层 (#${rr})`, '', '进入双向重放短名单，预算充裕时可优先纳入');
+    return rankIdx < layers.length * 0.4 ? '<small>中敏层（大预算时按序纳入）</small>' : '<small>低敏层（可安全压至低比特）</small>';
   }
-  budget.oninput = () => {
-    let remaining = limit();
+
+  const defPct = Math.round((raw.budget || 0.05) * 1000) / 10;
+  bodyPanel.innerHTML = `
+    <div class="recipe-callout">
+      <p><b>自动化选层原理（确定性前向计算，耗时 ${num(raw.selection_seconds, 1)} 秒扫描 ${layers.length} 个线性层）：</b> 先对全部候选层做一阶敏感度快筛，再在「其余层均已量化」的真实背景下逐层测量恢复为 BF16 的误差下降量与层间二阶交互，自动区分被跨层误差抵消的虚高层与误差叠加放大的瓶颈层。</p>
+      ${diffNotes.map(line => `<p>${line}</p>`).join('')}
+    </div>
+    <div class="actions">
+      <label class="slider">保留 BF16 参数预算（0%–100%，按目标设备显存自由调节）
+        <input id="budget" type="range" min="0" max="100" step="0.5" value="${defPct}">
+      </label>
+      <output id="budget-value" for="budget"></output>
+    </div>
+    <div class="preset-bar">
+      <small>快捷预算档位：</small>
+      <button type="button" data-preset="0">0%（纯 ${baseBits}-bit）</button>
+      <button type="button" data-preset="5">5%（默认）</button>
+      <button type="button" data-preset="10">10%</button>
+      <button type="button" data-preset="25">25%（约 ${num(baseBits + (16 - baseBits) * 0.25, 1)}-bit）</button>
+      <button type="button" data-preset="50">50%（半数高精度）</button>
+      <button type="button" id="restore">恢复报告交互选层配方</button>
+    </div>
+    <div class="recipe-metrics" id="layer-summary" role="status"></div>
+    <div id="layers">${table(
+      ['保留 BF16', '具体层位置（悬浮看完整路径）', '参数量', '单层孤立排名', '全量化恢复排名', '跨层交互诊断结论'],
+      layers.map((name, i) => [
+        `<input type="checkbox" value="${i}" aria-label="${esc(name)}">`,
+        `<code title="${esc(name)}">${esc(shortLayer(name))}</code>`,
+        `${num(raw.params[name] / 1e6, 2)}M`,
+        isoRank.has(name) ? `#${isoRank.get(name)}` : '<small>未进前24</small>',
+        resRank.has(name) ? `<b>#${resRank.get(name)}</b>` : `<small>综合 #${i + 1}</small>`,
+        diagnoseLayer(name, i)
+      ])
+    )}</div>
+    <div class="actions"><button id="download">下载 keep_bf16.json</button>
+      <button class="primary" id="save-recipe">保存至工作台并用于新建评测</button></div>
+    <p id="recipe-result" role="status">${readOnly ? '只读数据快照，可直接下载配方 JSON；本地启动 embodiq web 后可一键保存进新建评测。' : ''}</p>`;
+
+  const budget = byId('budget'), boxes = all('#layers input'), save = byId('save-recipe'), result = byId('recipe-result');
+  let kept = 0, saving = false;
+
+  function applyBudget(pct) {
+    budget.value = pct;
+    let remaining = total * (Number(pct) / 100);
     selected.clear();
     for (const name of layers) {
       if (raw.params[name] <= remaining) {
@@ -1097,17 +1224,42 @@ function layerSelector() {
       }
     }
     update();
-  };
+  }
+
+  function update() {
+    kept = 0;
+    for (const name of selected) kept += raw.params[name];
+    const ratio = total > 0 ? kept / total : 0;
+    const effBits = baseBits + (16 - baseBits) * ratio;
+    const bf16Mib = (total * 2) / (1024 * 1024);
+    const estMib = (kept * 2 + (total - kept) * (baseBits / 8) * 1.06) / (1024 * 1024);
+    const savedPct = bf16Mib > 0 ? (1 - estMib / bf16Mib) * 100 : 0;
+    byId('budget-value').textContent = num(Number(budget.value), 1) + '%';
+    byId('layer-summary').innerHTML = `
+      <div><span>已选保留 BF16 层数</span><strong>${selected.size} / ${layers.length} 层</strong></div>
+      <div><span>实际保留参数占比</span><strong>${num(ratio * 100, 2)}%（${num(kept / 1e6, 1)}M / ${num(total / 1e6, 1)}M）</strong></div>
+      <div><span>候选层等效平均位宽</span><strong>${num(effBits, 2)} bit</strong></div>
+      <div><span>候选线性层预计权重体积</span><strong>${num(estMib, 0)} MiB（省 ${num(savedPct, 1)}%）</strong></div>`;
+    boxes.forEach((box, i) => { box.checked = selected.has(layers[i]); });
+    byId('download').disabled = false;
+    save.disabled = readOnly || saving;
+    if (!readOnly) result.textContent = '';
+  }
+
+  budget.oninput = () => applyBudget(budget.value);
+  for (const btn of all('[data-preset]')) btn.onclick = () => applyBudget(btn.dataset.preset);
   byId('layers').onchange = ({target}) => {
     const name = layers[target.value];
     if (target.checked) selected.add(name);
     else selected.delete(name);
+    const actualPct = total > 0 ? Math.min(100, Math.round((([...selected].reduce((s, n) => s + raw.params[n], 0)) / total) * 200) / 2) : 0;
+    budget.value = actualPct;
     update();
   };
   byId('restore').onclick = () => {
-    budget.value = raw.budget * 100;
+    budget.value = defPct;
     selected.clear();
-    for (const name of initial.keep_bf16 || []) selected.add(name);
+    for (const name of fineSet) selected.add(name);
     update();
   };
   const payload = () => ({
@@ -1119,14 +1271,14 @@ function layerSelector() {
     if (readOnly || saving) return;
     saving = save.disabled = true;
     try {
-      const saved = await api('recipes', {...payload(), name: `${source}_${Date.now()}.json`});
+      const saved = await api('recipes', {...payload(), name: `${source}_${Math.round(Number(budget.value))}pct_${Date.now()}.json`});
       savedRecipe = saved.path;
-      result.innerHTML = `已保存 ${esc(saved.name)} · <a href="#create">用此配方新建评测</a>`;
+      result.innerHTML = `已保存配方 <code>${esc(saved.name)}</code>（保留 ${selected.size} 层） · <a href="#create">立即用此配方新建评测 →</a>`;
     } catch (error) {
       result.textContent = error.message;
     } finally {
       saving = false;
-      save.disabled = !selected.size;
+      save.disabled = false;
     }
   };
   update();
@@ -1273,7 +1425,7 @@ function renderReportInfo(meta) {
     const scan = [checkpoint, driftLayers && `FP16 漂移记录 ${driftLayers} 层`,
       selector.candidate_layers && `候选层 ${selector.candidate_layers} 个`].filter(Boolean).join(' · ');
     budget = `<p><b>选层扫描</b> ${esc(scan)}</p>
-      <p><b>${percentKept} 高精度预算</b> 按候选参数量计算，最敏感的层保留 BF16，其余压至低比特。${kept ? '原配方保留 ' + kept + ' 层，' : ''}可在 1%–15% 之间调整。</p>`;
+      <p><b>${percentKept} 高精度预算</b> 按候选参数量计算，最敏感的层保留 BF16，其余压至低比特。${kept ? '原配方保留 ' + kept + ' 层，' : ''}可在「逐层敏感度与配方」中按目标显存 0%–100% 自由调节并实时换算等效位宽与权重体积。</p>`;
   }
   target.innerHTML = `<div class="heading"><h3>本报告说明</h3>
     ${kernel ? badge('实测核 · batch=' + kernel.batch_size) : ''}</div>
@@ -1353,12 +1505,239 @@ async function loadRecords(query, version) {
 }
 $('refresh').onclick = () => route();
 
-// Extension registration uses the same file contract for Python plugins and result files.
+const TEMPLATES = {
+  quant: [
+    'quant_plugin_template.py',
+    `"""EmbodiQ 自定义量化算法插件模板（上传后自动注册进「新建评测 → 量化方法」）。"""
+import torch
+from torch import nn
+from embodiq.quant.registry import register_method
+
+
+class MyCustomQuantLinear(nn.Module):
+    def __init__(self, weight_q: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor | None):
+        super().__init__()
+        self.register_buffer("weight_q", weight_q)
+        self.register_buffer("scale", scale)
+        if bias is not None:
+            self.register_buffer("bias", bias)
+        else:
+            self.bias = None
+
+    @classmethod
+    def from_linear(cls, linear: nn.Linear, group_size: int = 128, calib_inputs=None):
+        w = linear.weight.detach().float()
+        scale = w.abs().amax(dim=1, keepdim=True).clamp(min=1e-6) / 7.0
+        wq = torch.clamp(torch.round(w / scale), -8, 7).to(torch.int8)
+        bias = linear.bias.detach().clone() if linear.bias is not None else None
+        return cls(wq, scale.to(linear.weight.dtype), bias)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        w = self.weight_q.to(x.dtype) * self.scale.to(x.dtype)
+        return nn.functional.linear(x, w, self.bias)
+
+
+@register_method("my_custom_w4", w_bit=4, format="int4")
+def build_quant_layer(linear: nn.Linear, spec, calib_inputs=None) -> nn.Module:
+    return MyCustomQuantLinear.from_linear(linear, group_size=spec.group_size, calib_inputs=calib_inputs)
+`
+  ],
+  model: [
+    'model_adapter_template.py',
+    `"""EmbodiQ 自定义具身模型适配器模板（实现统一 Policy 闭环动作接口与量化根模块暴露）。"""
+import numpy as np
+from embodiq.core.types import ActionChunk, GripperConvention, MemoryReport, Policy, PolicySpec
+
+
+class MyCustomVLAPolicy(Policy):
+    def __init__(self, checkpoint, suite: str, *, device_index: int = 0, quant_apply=None):
+        self.checkpoint = str(checkpoint)
+        self.suite = suite
+        self.quant_apply = quant_apply
+        self.model = None
+        self.spec = PolicySpec(
+            model_id="my-custom-vla",
+            family="custom",
+            checkpoint=self.checkpoint,
+            cameras=("agentview",),
+            env_resolution=256,
+            uses_proprio=True,
+            chunk_size=8,
+            default_replan_steps=8,
+            gripper=GripperConvention.ENV_NATIVE_BINARIZED,
+            torch_dtype="bfloat16",
+        )
+
+    def quantization_roots(self) -> dict[str, object]:
+        """返回允许统一量化器遍历替换 nn.Linear 的根模块字典。"""
+        return {"model": self.model}
+
+    def load(self) -> None:
+        # TODO: 加载你的模型权重到 cuda:0，并在存在 quant_apply 时应用统一量化
+        # self.model = load_my_checkpoint(self.checkpoint).cuda().eval()
+        if self.quant_apply is not None and self.model is not None:
+            self.quant_report = self.quant_apply(self.quantization_roots(), "custom")
+
+    def reset(self, *, task_id: int, episode_idx: int, task_description: str, seed: int) -> None:
+        pass
+
+    def act(self, obs) -> ActionChunk:
+        # obs.raw 包含相机图像与关节状态，obs.task_description 为语言指令；返回 [chunk, 7] 动作
+        actions = np.zeros((1, 7), dtype=np.float32)
+        return ActionChunk(actions=actions, num_valid=1)
+
+    def memory_footprint(self) -> MemoryReport:
+        return MemoryReport()
+
+    def unload(self) -> None:
+        self.model = None
+`
+  ],
+  report: [
+    'closed_loop_report_template.json',
+    JSON.stringify({
+      schema: 'closed_loop_v1',
+      status: 'completed',
+      model: 'MyVLA-7B',
+      benchmark: 'libero',
+      task_suite: 'libero_10',
+      device: 'NVIDIA Jetson AGX Orin 64GB',
+      seed: 42,
+      groups: {
+        fp16: {label: 'FP16 基线', n: 100, success: 90, sr: 0.90, query_p50_ms: 120.0, peak_vram_mib: 14200.0},
+        my_custom_w4: {label: 'MyCustom (W4G128)', n: 100, success: 88, sr: 0.88, query_p50_ms: 78.5, peak_vram_mib: 4600.0}
+      },
+      paired_comparisons: {
+        my_custom_w4: {n: 100, n11: 87, n10: 3, n01: 1, n00: 9, delta_sr: -0.02, p_value: 0.625,
+          validation: {status: 'VALID'}}
+      }
+    }, null, 2) + '\n'
+  ]
+};
+
+function downloadTextFile(filename, text) {
+  const type = filename.endsWith('.json') ? 'application/json' : 'text/x-python';
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(new Blob([text], {type}));
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+$('tpl-quant').onclick = () => downloadTextFile(...TEMPLATES.quant);
+$('tpl-model').onclick = () => downloadTextFile(...TEMPLATES.model);
+$('tpl-report').onclick = () => downloadTextFile(...TEMPLATES.report);
+
+async function scanLocalModels() {
+  const host = $('scan-results');
+  if (readOnly) {
+    host.innerHTML = empty('只读数据快照无法访问服务器磁盘；在服务器运行 embodiq web 后可一键扫描目录。');
+    return;
+  }
+  const path = $('scan-path').value.trim();
+  host.innerHTML = empty('正在扫描目录并校验权重文件结构…');
+  try {
+    const {scanned_root, items} = await api('assets/scan', {path});
+    if (!items.length) {
+      host.innerHTML = empty(`在 ${scanned_root} 下未检测到模型权重子目录。`);
+      return;
+    }
+    host.innerHTML = table(['权重目录名', '自动识别架构', '体积', '结构完整性校验', '操作'], items.map((it, idx) => [
+      `<code>${esc(it.name)}</code>`,
+      esc(it.family),
+      `${num(it.size_gib, 2)} GiB`,
+      `${badge(it.ready ? '校验通过' : '文件缺失', it.ready ? 'pass' : 'warn')} <small>${esc(it.detail)}</small>`,
+      it.registered ? badge('已注册', 'pass') : it.ready
+        ? `<button type="button" data-reg-idx="${idx}" class="primary">一键注册</button>`
+        : '<small>补齐文件后可注册</small>'
+    ]));
+    for (const btn of host.querySelectorAll('[data-reg-idx]')) {
+      btn.onclick = async () => {
+        const it = items[Number(btn.dataset.regIdx)];
+        btn.disabled = true;
+        try {
+          await api('assets/register-local', {path: it.path, name: it.name});
+          await scanLocalModels();
+          await refreshAssetsList();
+        } catch (err) {
+          alert(err.message || '注册失败');
+          btn.disabled = false;
+        }
+      };
+    }
+  } catch (err) {
+    host.innerHTML = empty(err.message);
+  }
+}
+$('scan-btn').onclick = scanLocalModels;
+
+const folderInput = $('folder-input'), folderBtn = $('folder-upload-btn'), folderStatus = $('folder-status');
+folderInput.onchange = () => {
+  const files = [...(folderInput.files || [])];
+  folderBtn.disabled = readOnly || !files.length;
+  folderStatus.textContent = files.length ? `已选文件夹共 ${files.length} 个文件` : '';
+};
+folderBtn.onclick = async () => {
+  const files = [...(folderInput.files || [])];
+  if (readOnly || !files.length) return;
+  folderBtn.disabled = true;
+  try {
+    const stripRoot = p => p.includes('/') ? p.slice(p.indexOf('/') + 1) : p;
+    const folderName = (files[0].webkitRelativePath || files[0].name).split('/')[0] || 'uploaded_checkpoint';
+    const manifest = files.map(f => ({path: stripRoot(f.webkitRelativePath || f.name), size: f.size}));
+    folderStatus.textContent = '正在创建分片上传任务…';
+    const created = await api('assets', {
+      name: folderName, kind: 'checkpoint', family: $('folder-family').value,
+      suites: ['libero_10'], files: manifest
+    });
+    const chunkSize = 4 * 1024 * 1024;
+    for (let i = 0; i < files.length; i++) {
+      const f = files[i];
+      for (let off = 0; off < f.size || (f.size === 0 && off === 0); off += chunkSize) {
+        const slice = f.slice(off, off + chunkSize);
+        const res = await fetch(`/api/assets/${created.id}/files/${i}?offset=${off}`, {
+          method: 'PUT',
+          headers: {'Content-Type': 'application/octet-stream', 'X-Embodiq-Token': caps.csrf_token},
+          body: slice
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `上传失败 (${res.status})`);
+        }
+        folderStatus.textContent = `正在上传 (${i + 1}/${files.length})：${f.name}…`;
+        if (f.size === 0) break;
+      }
+    }
+    const done = await api(`assets/${created.id}/complete`, {});
+    folderStatus.textContent = done.status === 'ready'
+      ? `文件夹「${folderName}」上传并通过完整性校验！`
+      : `已上传，校验提示：${(done.messages || []).join('；')}`;
+    folderInput.value = '';
+    await refreshAssetsList();
+  } catch (err) {
+    folderStatus.textContent = err.message || '文件夹上传失败';
+    folderBtn.disabled = false;
+  }
+};
+
+async function refreshAssetsList() {
+  const [{plugins: list}, assetRes] = await Promise.all([
+    api('plugins'),
+    readOnly ? Promise.resolve({assets: []}) : api('assets').catch(() => ({assets: []}))
+  ]);
+  const rows = [
+    ...(assetRes.assets || []).map(a => [esc(a.name), `上传权重目录 (${esc(a.family)} · ${esc(a.status)})`, `assets/${esc(a.id.slice(0, 8))}`]),
+    ...list.map(p => [esc(p.name || p.path.split('/').pop()), esc(p.kind || p.type || p.path.split('.').pop()), esc(p.path)])
+  ];
+  $('plugins').innerHTML = rows.length ? table(['名称', '类型与架构', '存储位置'], rows) :
+    empty('暂无额外注册的模型目录或扩展插件。可点击上方「扫描目录并校验结构」一键注册服务器现有模型。');
+}
+
 async function plugins() {
-  const {plugins} = await api('plugins');
-  $('plugins').innerHTML = plugins.length ? table(['名称', '类型', '路径'], plugins.map(p =>
-    [esc(p.name || p.path.split('/').pop()), esc(p.kind || p.type || p.path.split('.').pop()), esc(p.path)])) :
-    empty('暂无已安装的扩展。');
+  $('scan-btn').disabled = readOnly;
+  $('scan-path').disabled = readOnly;
+  folderInput.disabled = readOnly;
+  await refreshAssetsList();
+  if (!readOnly && !$('scan-results').innerHTML.trim()) await scanLocalModels();
 }
 
 const upload = $('upload'), fileInput = $('file'), uploadButton = upload.querySelector('button');
@@ -1389,7 +1768,7 @@ upload.onsubmit = async event => {
     fileInput.value = '';
     status.textContent = '已注册 ' + (saved.path || file.name);
     caps = await api('capabilities');
-    await plugins();
+    await refreshAssetsList();
   } catch (error) {
     status.textContent = error instanceof SyntaxError ? '文件格式错误，请检查 JSON 内容。' : error.message;
     uploadButton.disabled = !fileInput.files.length;
