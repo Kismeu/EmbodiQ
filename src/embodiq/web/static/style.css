@@ -395,3 +395,7 @@ dd { margin: 3px 0 0; font-size: 13px }
 .gpu-bar-fill[data-level="mid"] { background: #D97706; }
 .gpu-bar-fill[data-level="high"] { background: #E11D48; }
 .gpu-meta { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+button.danger { color: #BE123C; border-color: #FECDD3; background: #FFF1F2 }
+button.danger:hover { background: #FFE4E6 }
+.report-head h2 { margin-bottom: 0 }

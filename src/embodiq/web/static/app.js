@@ -699,7 +699,7 @@ async function taskReplay(host, entry, task) {
   if (readOnly || !runId || task.recorded === false) {
     const sample = report.sample_videos?.findIndex(ep => ep.task_id === task.task_id) ?? -1;
     if (sample < 0) {
-      host.textContent = noRecording;
+      host.textContent = report.sample_videos?.length ? '该任务未单独录制录像，可滚动至下方回看本报告已录制的 5 组典型退化视频。' : noRecording;
       return;
     }
     host.innerHTML = '该退化回合没有接管录像。下方提供同任务的独立对照样例。 <button type="button">查看同任务样例 ↓</button>';
@@ -1317,7 +1317,25 @@ async function loadRecords(query, version) {
   const selected = id || (!run && reports[0]?.report_id);
   renderRecords(selected);
   const meta = reports.find(r => r.report_id === selected);
-  $('report-title').textContent = run ? runName(run) : meta ? [meta.group || meta.model, reportName(meta)].join(' · ') : '实验报告';
+  const title = run ? runName(run) : meta ? [meta.group || meta.model, reportName(meta)].join(' · ') : '实验报告';
+  $('report-title').textContent = title;
+  const delBtn = $('delete-record');
+  const delId = run ? run.run_id : selected;
+  delBtn.hidden = readOnly || !delId;
+  delBtn.onclick = async () => {
+    if (!confirm(`确定删除实验记录「${title}」吗？\n删除后文件将移入 .trash 目录，不会出现在列表中。`)) return;
+    delBtn.disabled = true;
+    try {
+      const endpoint = run ? `runs/${encodeURIComponent(run.run_id)}/delete` : `reports/${encodeURIComponent(selected)}/delete`;
+      await api(endpoint, {confirm: delId});
+      location.hash = '#runs';
+      route();
+    } catch (err) {
+      alert(err.message || '删除失败');
+    } finally {
+      delBtn.disabled = false;
+    }
+  };
   let data = null;
   if (selected) data = await api('reports/' + encodeURIComponent(selected));
   if (run?.phase === 'complete') {

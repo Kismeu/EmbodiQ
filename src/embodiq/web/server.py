@@ -305,6 +305,29 @@ class Workbench:
             raise APIError(404, f'未找到报告: {report_id}')
         return rep
 
+    def delete_report(self, report_id, body):
+        import shutil
+        import time
+        if not isinstance(body, dict) or body.get('confirm') != report_id:
+            raise APIError(400, '请确认要删除的报告编号')
+        if '/' in report_id or '\\' in report_id or report_id.startswith('.'):
+            raise APIError(400, '非法报告编号')
+        res = self.results_root
+        json_path = res / f'{report_id}.json'
+        if not json_path.exists():
+            raise APIError(404, f'未找到报告: {report_id}')
+        with self.mutex:
+            trash = res / '.trash'
+            trash.mkdir(exist_ok=True)
+            stamp = time.strftime('%Y%m%d%H%M%S')
+            for candidate in (json_path, res / f'{report_id}.md', res / report_id):
+                if candidate.exists():
+                    target = trash / candidate.name
+                    if target.exists():
+                        target = trash / f'{candidate.name}.{stamp}'
+                    shutil.move(str(candidate), str(target))
+        return {'report_id': report_id, 'deleted': True}
+
     def diagnostics(self):
         root = self.results_root
         return {'reports': [{'name': path.name, 'path': self._display_path(path),
@@ -1220,6 +1243,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {'reports': app.leaderboard()['reports']})
             if len(route) == 3 and route[:2] == ['api', 'reports'] and not post:
                 return self.reply(200, app.report_detail(route[2]))
+            if len(route) == 4 and route[:2] == ['api', 'reports'] and route[3] == 'delete' and post:
+                return self.reply(200, app.delete_report(route[2], body))
             if route == ['api', 'diagnostics'] and not post:
                 return self.reply(200, app.diagnostics())
             if route == ['api', 'compare'] and post:

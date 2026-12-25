@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>EmbodiQ · 评测榜单</title>
   <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="./style.css?v=12">
+  <link rel="stylesheet" href="./style.css?v=13">
   <script defer src="./echarts.min.js"></script>
-  <script defer src="./demo-data.js?v=12"></script><script defer src="./demo.js?v=12"></script>
-  <script defer src="./app.js?v=12"></script>
+  <script defer src="./demo-data.js?v=13"></script><script defer src="./demo.js?v=13"></script>
+  <script defer src="./app.js?v=13"></script>
 </head>
 <body>
   <aside class="sidebar">
@@ -132,7 +132,7 @@
       <div class="workspace">
         <aside id="records" class="panel" aria-label="按模型选择实验"></aside>
         <section class="panel report">
-          <h2 id="report-title"></h2>
+          <div class="heading report-head"><h2 id="report-title"></h2><button id="delete-record" type="button" class="danger" hidden>删除记录</button></div>
           <section id="report-info" aria-label="本报告说明" hidden></section>
           <div class="tabs" id="report-tabs" role="tablist" aria-label="报告内容">
             <button role="tab" data-tab="overview">总览与失败归因</button>
