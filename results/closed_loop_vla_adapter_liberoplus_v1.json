@@ -7,7 +7,7 @@
   "seed": 42,
   "groups": {
     "fp16": {
-      "label": "FP16 \u57fa\u7ebf",
+      "label": "FP16 基线",
       "n": 72,
       "success": 42,
       "sr": 0.5833333333333334,
@@ -48,7 +48,7 @@
       }
     },
     "rtn_fine_5pct": {
-      "label": "RTN + Fine+Interaction (21\u5c42)",
+      "label": "RTN + Fine+Interaction (21层)",
       "n": 72,
       "success": 43,
       "sr": 0.5972222222222222,
@@ -89,10 +89,10 @@
       }
     },
     "smoothquant_guarded_512": {
-      "label": "SmoothQuant W8A8 (\u6b7b\u901a\u9053\u4fdd\u62a4+512\u884c)",
-      "n": 36,
-      "success": 23,
-      "sr": 0.6388888888888888,
+      "label": "SmoothQuant W8A8 (死通道保护+512行)",
+      "n": 72,
+      "success": 42,
+      "sr": 0.5833333333333334,
       "mean_env_steps": 410.97222222222223,
       "weights_mib": 1816.810546875,
       "query_p50_ms": 239.2068634637528,
@@ -171,7 +171,7 @@
       }
     },
     "rtn_isolated_5pct": {
-      "label": "RTN + Isolated Top-5% (24\u5c42)",
+      "label": "RTN + Isolated Top-5% (24层)",
       "n": 72,
       "success": 40,
       "sr": 0.5555555555555556,
@@ -212,10 +212,10 @@
       }
     },
     "gptq_512": {
-      "label": "GPTQ W4G128 (512\u884c)",
-      "n": 36,
-      "success": 21,
-      "sr": 0.5833333333333334,
+      "label": "GPTQ W4G128 (512行)",
+      "n": 72,
+      "success": 39,
+      "sr": 0.5416666666666666,
       "mean_env_steps": 453.5833333333333,
       "weights_mib": 1305.79443359375,
       "query_p50_ms": 128.33607807341548,
@@ -254,9 +254,9 @@
     },
     "fp8": {
       "label": "FP8 (E4M3FN)",
-      "n": 36,
-      "success": 20,
-      "sr": 0.5555555555555556,
+      "n": 72,
+      "success": 39,
+      "sr": 0.5416666666666666,
       "mean_env_steps": 450.44444444444446,
       "weights_mib": 1807.80712890625,
       "query_p50_ms": 238.76258575667939,
@@ -294,10 +294,10 @@
       }
     },
     "awq_512": {
-      "label": "AWQ W4G128 (512\u884c\u9a8c\u8bc1)",
-      "n": 36,
-      "success": 17,
-      "sr": 0.4722222222222222,
+      "label": "AWQ W4G128 (512行验证)",
+      "n": 72,
+      "success": 31,
+      "sr": 0.4305555555555556,
       "mean_env_steps": 488.47222222222223,
       "weights_mib": 1285.15380859375,
       "query_p50_ms": 136.8117230013013,
@@ -335,7 +335,7 @@
       }
     },
     "gptq": {
-      "label": "GPTQ W4G128 (64\u884c)",
+      "label": "GPTQ W4G128 (64行)",
       "n": 36,
       "success": 13,
       "sr": 0.3611111111111111,
@@ -1238,20 +1238,20 @@
       }
     },
     "smoothquant_guarded_512": {
-      "n": 36,
-      "n11": 21,
-      "n10": 2,
-      "n01": 2,
-      "n00": 11,
+      "n": 72,
+      "n11": 39,
+      "n10": 3,
+      "n01": 3,
+      "n00": 27,
       "delta_sr": 0.0,
       "delta_ci95": [
-        -0.10888688803000299,
-        0.10888688803000299
+        -0.06667932883826819,
+        0.06667932883826819
       ],
-      "n10_rate": 0.05555555555555555,
+      "n10_rate": 0.041666666666666664,
       "p_value": 1.0,
-      "se": 0.05555555555555555,
-      "n_dropped_unpaired": 36,
+      "se": 0.034020690871988585,
+      "n_dropped_unpaired": 0,
       "by_task": [
         {
           "suite": "libero_10",
@@ -1311,6 +1311,72 @@
         {
           "suite": "libero_10",
           "task_id": 63,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 65,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 97,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 121,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 138,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 139,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 140,
           "n": 1,
           "n11": 1,
           "n10": 0,
@@ -1387,6 +1453,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 367,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 401,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 423,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 683,
           "n": 1,
           "n11": 0,
@@ -1443,6 +1575,72 @@
         {
           "suite": "libero_10",
           "task_id": 726,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 743,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 747,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 751,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 789,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 800,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 827,
           "n": 1,
           "n11": 0,
           "n10": 0,
@@ -1519,6 +1717,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 1160,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1165,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1170,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1206,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1242,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1244,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 1940,
           "n": 1,
           "n11": 1,
@@ -1575,6 +1839,72 @@
         {
           "suite": "libero_10",
           "task_id": 2010,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2013,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2021,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2039,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 1,
+          "n00": 0,
+          "delta_sr": 1.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2051,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2054,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2062,
           "n": 1,
           "n11": 1,
           "n10": 0,
@@ -1648,16 +1978,80 @@
           "n00": 0,
           "delta_sr": -1.0,
           "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2333,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2355,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2381,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
         }
       ],
       "max_n10_rate": 1.0,
-      "gate": "INVALID",
+      "gate": "FAIL",
       "gate_limit": 0.05,
       "validation": {
-        "status": "INVALID",
-        "errors": [
-          "episode keys: unpaired_count=36, paired=36"
-        ],
+        "status": "VALID",
+        "errors": [],
         "warnings": [
           "baseline: unknown factors calibration_source, format, group_size, kernel",
           "variant: unknown factors group_size",
@@ -1690,13 +2084,13 @@
           },
           "coverage": {
             "baseline": 0,
-            "variant": 36
+            "variant": 72
           },
-          "unpaired_count": 36,
+          "unpaired_count": 0,
           "checkpoint_sha256": "unknown",
           "split_overlap": 0
         },
-        "unpaired_count": 36
+        "unpaired_count": 0
       },
       "sources": {
         "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_liberoplus_v1/fp16",
@@ -3424,20 +3818,20 @@
       }
     },
     "gptq_512": {
-      "n": 36,
-      "n11": 19,
-      "n10": 4,
-      "n01": 2,
-      "n00": 11,
-      "delta_sr": -0.05555555555555555,
+      "n": 72,
+      "n11": 35,
+      "n10": 7,
+      "n01": 4,
+      "n00": 26,
+      "delta_sr": -0.041666666666666664,
       "delta_ci95": [
-        -0.18891421323209193,
-        0.07780310212098082
+        -0.1319509047129068,
+        0.048617571379573475
       ],
-      "n10_rate": 0.1111111111111111,
-      "p_value": 0.6875,
-      "se": 0.06804138174397717,
-      "n_dropped_unpaired": 36,
+      "n10_rate": 0.09722222222222222,
+      "p_value": 0.548828125,
+      "se": 0.04606423319938055,
+      "n_dropped_unpaired": 0,
       "by_task": [
         {
           "suite": "libero_10",
@@ -3507,6 +3901,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 65,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 97,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 121,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 138,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 139,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 140,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 290,
           "n": 1,
           "n11": 1,
@@ -3573,6 +4033,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 367,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 401,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 423,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 1,
+          "n00": 0,
+          "delta_sr": 1.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 683,
           "n": 1,
           "n11": 0,
@@ -3629,6 +4155,72 @@
         {
           "suite": "libero_10",
           "task_id": 726,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 743,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 747,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 751,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 789,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 800,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 827,
           "n": 1,
           "n11": 0,
           "n10": 0,
@@ -3705,6 +4297,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 1160,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1165,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1170,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1206,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1242,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1244,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 1940,
           "n": 1,
           "n11": 1,
@@ -3771,6 +4429,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 2013,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2021,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2039,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 1,
+          "n00": 0,
+          "delta_sr": 1.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2051,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2054,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2062,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 2268,
           "n": 1,
           "n11": 1,
@@ -3834,16 +4558,80 @@
           "n00": 0,
           "delta_sr": -1.0,
           "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2333,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2355,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2364,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2381,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
         }
       ],
       "max_n10_rate": 1.0,
-      "gate": "INVALID",
+      "gate": "FAIL",
       "gate_limit": 0.05,
       "validation": {
-        "status": "INVALID",
-        "errors": [
-          "episode keys: unpaired_count=36, paired=36"
-        ],
+        "status": "VALID",
+        "errors": [],
         "warnings": [
           "baseline: unknown factors calibration_source, format, group_size, kernel",
           "checkpoint_sha256 unknown"
@@ -3875,13 +4663,13 @@
           },
           "coverage": {
             "baseline": 0,
-            "variant": 36
+            "variant": 72
           },
-          "unpaired_count": 36,
+          "unpaired_count": 0,
           "checkpoint_sha256": "unknown",
           "split_overlap": 0
         },
-        "unpaired_count": 36
+        "unpaired_count": 0
       },
       "sources": {
         "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_liberoplus_v1/fp16",
@@ -3889,20 +4677,20 @@
       }
     },
     "fp8": {
-      "n": 36,
-      "n11": 19,
-      "n10": 4,
-      "n01": 1,
-      "n00": 12,
-      "delta_sr": -0.08333333333333333,
+      "n": 72,
+      "n11": 37,
+      "n10": 5,
+      "n01": 2,
+      "n00": 28,
+      "delta_sr": -0.041666666666666664,
       "delta_ci95": [
-        -0.20507257508008075,
-        0.03840590841341411
+        -0.11368857335744759,
+        0.030355240024114265
       ],
-      "n10_rate": 0.1111111111111111,
-      "p_value": 0.375,
-      "se": 0.06211299937499416,
-      "n_dropped_unpaired": 36,
+      "n10_rate": 0.06944444444444445,
+      "p_value": 0.453125,
+      "se": 0.0367465459870082,
+      "n_dropped_unpaired": 0,
       "by_task": [
         {
           "suite": "libero_10",
@@ -3962,6 +4750,72 @@
         {
           "suite": "libero_10",
           "task_id": 63,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 65,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 97,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 121,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 138,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 139,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 140,
           "n": 1,
           "n11": 1,
           "n10": 0,
@@ -4038,6 +4892,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 367,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 401,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 423,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 683,
           "n": 1,
           "n11": 0,
@@ -4094,6 +5014,72 @@
         {
           "suite": "libero_10",
           "task_id": 726,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 743,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 747,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 751,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 789,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 800,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 827,
           "n": 1,
           "n11": 0,
           "n10": 0,
@@ -4170,6 +5156,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 1160,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1165,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1170,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1206,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1242,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1244,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 1940,
           "n": 1,
           "n11": 1,
@@ -4226,6 +5278,72 @@
         {
           "suite": "libero_10",
           "task_id": 2010,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2013,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2021,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2039,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 1,
+          "n00": 0,
+          "delta_sr": 1.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2051,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2054,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2062,
           "n": 1,
           "n11": 1,
           "n10": 0,
@@ -4299,19 +5417,83 @@
           "n00": 0,
           "delta_sr": -1.0,
           "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2333,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2355,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2381,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
         }
       ],
       "max_n10_rate": 1.0,
-      "gate": "INVALID",
+      "gate": "FAIL",
       "gate_limit": 0.05,
       "validation": {
-        "status": "INVALID",
-        "errors": [
-          "episode keys: unpaired_count=36, paired=36"
-        ],
+        "status": "VALID",
+        "errors": [],
         "warnings": [
           "baseline: unknown factors calibration_source, format, group_size, kernel",
-          "variant: unknown factors group_size",
+          "variant: unknown factors calibration_source, group_size",
           "checkpoint_sha256 unknown"
         ],
         "checks": {
@@ -4335,19 +5517,19 @@
               ],
               "format": "W8",
               "group_size": null,
-              "calibration_source": "626344c68a57b894b50399eb543a82b78b97d2bc8c09f3617e8fde48e0a11a1f",
+              "calibration_source": null,
               "kernel": "fp8"
             }
           },
           "coverage": {
             "baseline": 0,
-            "variant": 36
+            "variant": 72
           },
-          "unpaired_count": 36,
+          "unpaired_count": 0,
           "checkpoint_sha256": "unknown",
           "split_overlap": 0
         },
-        "unpaired_count": 36
+        "unpaired_count": 0
       },
       "sources": {
         "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_liberoplus_v1/fp16",
@@ -4355,20 +5537,20 @@
       }
     },
     "awq_512": {
-      "n": 36,
-      "n11": 17,
-      "n10": 6,
+      "n": 72,
+      "n11": 31,
+      "n10": 11,
       "n01": 0,
-      "n00": 13,
-      "delta_sr": -0.16666666666666666,
+      "n00": 30,
+      "delta_sr": -0.1527777777777778,
       "delta_ci95": [
-        -0.30002532434320306,
-        -0.03330800899013028
+        -0.24306201582401793,
+        -0.06249353973153765
       ],
-      "n10_rate": 0.16666666666666666,
-      "p_value": 0.03125,
-      "se": 0.06804138174397717,
-      "n_dropped_unpaired": 36,
+      "n10_rate": 0.1527777777777778,
+      "p_value": 0.0009765625,
+      "se": 0.04606423319938055,
+      "n_dropped_unpaired": 0,
       "by_task": [
         {
           "suite": "libero_10",
@@ -4428,6 +5610,72 @@
         {
           "suite": "libero_10",
           "task_id": 63,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 65,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 97,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 121,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 138,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 139,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 140,
           "n": 1,
           "n11": 1,
           "n10": 0,
@@ -4504,6 +5752,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 367,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 401,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 423,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 683,
           "n": 1,
           "n11": 0,
@@ -4560,6 +5874,72 @@
         {
           "suite": "libero_10",
           "task_id": 726,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 743,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 747,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 751,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 789,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 800,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 827,
           "n": 1,
           "n11": 0,
           "n10": 0,
@@ -4636,6 +6016,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 1160,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1165,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1170,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1206,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1242,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 1244,
+          "n": 1,
+          "n11": 0,
+          "n10": 1,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": -1.0,
+          "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 1940,
           "n": 1,
           "n11": 1,
@@ -4702,6 +6148,72 @@
         },
         {
           "suite": "libero_10",
+          "task_id": 2013,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2021,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2039,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2051,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2054,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2062,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
           "task_id": 2268,
           "n": 1,
           "n11": 1,
@@ -4765,16 +6277,80 @@
           "n00": 0,
           "delta_sr": -1.0,
           "n10_rate": 1.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2333,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2346,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2355,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2356,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2364,
+          "n": 1,
+          "n11": 1,
+          "n10": 0,
+          "n01": 0,
+          "n00": 0,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
+        },
+        {
+          "suite": "libero_10",
+          "task_id": 2381,
+          "n": 1,
+          "n11": 0,
+          "n10": 0,
+          "n01": 0,
+          "n00": 1,
+          "delta_sr": 0.0,
+          "n10_rate": 0.0
         }
       ],
       "max_n10_rate": 1.0,
-      "gate": "INVALID",
+      "gate": "FAIL",
       "gate_limit": 0.05,
       "validation": {
-        "status": "INVALID",
-        "errors": [
-          "episode keys: unpaired_count=36, paired=36"
-        ],
+        "status": "VALID",
+        "errors": [],
         "warnings": [
           "baseline: unknown factors calibration_source, format, group_size, kernel",
           "checkpoint_sha256 unknown"
@@ -4806,13 +6382,13 @@
           },
           "coverage": {
             "baseline": 0,
-            "variant": 36
+            "variant": 72
           },
-          "unpaired_count": 36,
+          "unpaired_count": 0,
           "checkpoint_sha256": "unknown",
           "split_overlap": 0
         },
-        "unpaired_count": 36
+        "unpaired_count": 0
       },
       "sources": {
         "baseline": "/workspace/embodiq/results/closed_loop_vla_adapter_liberoplus_v1/fp16",
