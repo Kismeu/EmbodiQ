@@ -8,6 +8,7 @@ from embodiq.core.leaderboard import (
     build_leaderboard,
     build_report,
     clopper_pearson_ucb95,
+    compare_report_methods,
     filter_leaderboard,
     risk_gate,
     wilson_ci95,
@@ -92,8 +93,17 @@ def test_real_workspace_results_aggregate():
     assert build_report('closed_loop_vla_adapter_long_v1', results_dir) is None
     assert rep100 and len(rep100['sample_videos']) == 5
     assert all(v['fp16_success'] and not v['quant_success'] for v in rep100['sample_videos'])
+    assert len(rep100['episodes_manifest']) == 100
+    assert len(rep100['task_breakdown']) == 10
+    cmp_fine_iso = compare_report_methods(rep100, 'rtn_isolated_5pct', 'rtn_fine_5pct')
+    assert cmp_fine_iso['status'] == 'VALID' and cmp_fine_iso['n'] == 100
+    assert cmp_fine_iso['n11'] + cmp_fine_iso['n10'] + cmp_fine_iso['n01'] + cmp_fine_iso['n00'] == 100
+    cmp_rev = compare_report_methods(rep100, 'rtn_fine_5pct', 'rtn_isolated_5pct')
+    assert cmp_rev['n10'] == cmp_fine_iso['n01'] and cmp_rev['n01'] == cmp_fine_iso['n10']
     rep_plus = build_report('closed_loop_vla_adapter_liberoplus_v1', results_dir)
     assert rep_plus and rep_plus['attached_selector'] is not None
+    assert len(rep_plus['episodes_manifest']) == 72
+    assert len(rep_plus['task_breakdown']) == 6
 
 
 def test_completed_platform_run_auto_enters_leaderboard(tmp_path: Path):

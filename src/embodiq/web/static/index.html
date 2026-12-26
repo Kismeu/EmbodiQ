@@ -3,205 +3,446 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EmbodiQ · 评测榜单</title>
-  <link rel="stylesheet" href="./style.css?v=15">
+  <title>EmbodiQ · 具身量化评测与诊断工作台</title>
+  <link rel="stylesheet" href="./style.css?v=22">
   <script defer src="./echarts.min.js"></script>
-
-<script defer src="./app.js?v=15"></script>
+  <script defer src="./app.js?v=22"></script>
 </head>
 <body>
-  <aside class="sidebar">
-    <a class="brand" href="#leaderboard" aria-label="EmbodiQ 首页">
-      <svg viewBox="0 0 32 32" aria-hidden="true">
-        <rect width="32" height="32" rx="9" fill="currentColor"/>
-        <path d="m6 11 10-5 10 5-10 5z" fill="white"/>
-        <path d="m6 16 10 5 10-5M6 21l10 5 10-5" stroke="white" stroke-width="2" stroke-linejoin="round" fill="none"/>
-      </svg><span>EmbodiQ</span>
-    </a>
-    <nav aria-label="评测工作台">
-      <a href="#leaderboard" aria-label="评测榜单" title="评测榜单">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20V10h6v10m0 0V4h6v16m0 0v-7h6v7H3"/></svg><span>评测榜单</span>
-      </a>
-      <a href="#create" aria-label="新建评测" title="新建评测">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8m-4-4h8"/></svg><span>新建评测</span>
-      </a>
-      <a href="#runs" aria-label="实验记录与诊断" title="实验记录与诊断">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3m-2-3h6l2-5 3 9 2-4h3"/></svg><span>实验记录与诊断</span>
-      </a>
-      <a href="#assets" aria-label="模型与方法扩展" title="模型与方法扩展">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 3v7M14 6.5h7"/></svg><span>模型与方法扩展</span>
-      </a>
-    </nav>
-    <div class="snapshot" hidden>
-      <strong>只读数据快照</strong>
-      <p>本地启动 <code>embodiq web</code> 后可提交评测。</p>
-    </div>
-  </aside>
-  <main>
-    <p id="notice" role="alert" hidden></p>
-    <section id="leaderboard" class="view" hidden>
-      <header class="heading">
-        <div><h1>EmbodiQ</h1><p>具身模型量化诊断与配方工作台 · 定位到层、步与原因</p></div>
-        <small id="generated"></small>
-      </header>
-      <section class="panel filter-panel" aria-label="筛选与摘要">
-        <form id="filters" aria-label="筛选评测">
-          <label>数据集<select name="benchmark" aria-label="数据集 Benchmark"></select></label>
-          <label>模型<select name="model"></select></label>
-          <label>硬件<select name="hardware"></select></label>
-          <label>量化方法<select name="method"></select></label>
-          <label>显存上限 (MiB)<input type="number" min="0" step="any" placeholder="不限" name="max_vram_mib"></label>
-          <label>延迟上限 (ms)<input type="number" min="0" step="any" placeholder="不限" name="max_latency_ms"></label>
-          <label title="原版 FP16 能成功的局里，允许量化后失败的最大比例">退化容忍上限<select name="risk_limit"><option value="0.02">≤ 2%（严苛）</option><option value="0.05" selected>≤ 5%（标准默认）</option><option value="0.10">≤ 10%（宽松）</option></select></label>
-          <label id="superseded-toggle" class="inline-check" hidden><input type="checkbox" name="include_superseded" value="1">显示旧版本</label>
-          <button type="reset"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5v6h6M3 11a9 9 0 1 1 2 7"/></svg>重置</button>
-        </form>
-        <dl id="summary-strip" aria-label="当前筛选结果" aria-live="polite">
-          <div>
-            <dt><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 7 9-4 9 4-9 4zM3 12l9 4 9-4M3 17l9 4 9-4"/></svg>当前记录</dt>
-            <dd id="summary-count"></dd>
-          </div>
-          <div>
-            <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>最高成功率</dt>
-            <dd id="summary-success"></dd>
-          </div>
-          <div>
-            <dt><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 4V2m6 6 2-2m-8 8 3-4"/></svg>最低单步耗时</dt>
-            <dd id="summary-latency"></dd>
-          </div>
-          <div>
-            <dt><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="3"/><path d="M9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3M19 9h3m-3 6h3"/></svg>最低峰值显存</dt>
-            <dd id="summary-memory"></dd>
-          </div>
-        </dl>
-      </section>
-      <section class="panel chart-panel" aria-label="可视化对比">
-        <div class="chart-head">
-          <div class="tabs" id="chart-tabs" role="tablist" aria-label="对比图">
-            <button role="tab" aria-selected="true" data-chart="success">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18m4-15h14v2H7zm0 6h9v2H7zm0 6h5v2H7z"/></svg>成功率对比</button>
-            <button role="tab" aria-selected="false" data-chart="scatter">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3v18h18"/><circle cx="8" cy="15" r="1.6"/><circle cx="12" cy="8" r="2"/><circle cx="18" cy="12" r="2.6"/></svg>精度与耗时/显存</button>
-            <button role="tab" aria-selected="false" data-chart="kernels">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20V9h4v11zm7 0V4h4v16zm7 0v-7h4v7z"/></svg>真实单步核对比</button>
-          </div>
-          <select id="chart-group" aria-label="图表分组" title="切换图表分组，摘要和明细仍显示全部筛选结果"></select>
-        </div>
-        <div class="chart-info"><p id="chart-caption"></p><div id="chart-key"></div></div>
-        <div class="scroll" tabindex="0" role="region" aria-label="对比图数据">
-          <div id="chart" role="img" aria-describedby="chart-caption"></div>
-        </div>
-      </section>
-      <section class="panel board">
-        <div class="heading">
-          <h2>评测榜单 <span id="count"></span></h2>
-          <small>点击列名排序</small>
-        </div>
-        <p id="risk-guide" class="risk-guide">FP16 成功局中，量化后失败的比例应 ≤5%。“样本不够判”表示尚无 95% 把握，即使零退化也至少需要 59 个成功局。</p>
-        <div class="scroll" tabindex="0" role="region" aria-label="榜单明细">
-          <table id="scores" aria-describedby="risk-guide"><thead></thead><tbody></tbody></table>
-        </div>
-        <details class="notes">
-          <summary>指标与预算口径</summary>
-          <p>n 是样本数，95% CI 是置信区间。相对 FP16 显示同一批配对回合的成功率差，单位为百分点。原任务退化率显示单侧置信上界。配对校验未通过时不显示比较值。</p>
-          <p>预算优先使用实测核的第 95 百分位耗时（P95）与峰值显存。缺少核数据时，服务端使用闭环查询中位耗时（P50）和权重大小筛选。权重大小不代表峰值显存。</p>
-        </details>
-      </section>
-    </section>
-    <section id="create" class="view" hidden>
-      <header><h1>新建评测</h1><p>选择模型、方法与任务集合，确认评测规模后提交。</p></header>
-      <p class="readonly" hidden>只读数据快照：本地启动 <code>embodiq web</code> 后可直接提交评测</p>
-      <form id="create-form" class="panel editor">
-        <label>评测名称<input name="name" maxlength="60" placeholder="留空自动命名"></label>
-        <fieldset><legend>模型</legend><div id="models" class="choices"></div></fieldset>
-        <fieldset><legend>量化方法</legend><div id="methods" class="choices"></div></fieldset>
-        <label>混合精度配方 (keep_bf16.json)<select id="recipe" name="recipe"></select></label>
-        <fieldset><legend>任务集合</legend><div id="suites" class="choices"></div></fieldset>
-        <fieldset>
-          <legend>计算显卡（支持多卡并行） <button type="button" id="select-fit-gpus" class="ghost-sm">自动勾选显存充足显卡</button></legend>
-          <div id="gpus" class="gpu-grid"></div>
-          <small class="field-hint">调度原则：每张选中显卡独占运行 1 个评测进程（跑完后自动接管剩余任务分片），既跑满多卡吞吐，又防止同卡多进程争抢算力导致单步耗时与峰值显存失真。</small>
-        </fieldset>
-        <div class="columns">
-          <label>录制模式<select name="record"><option value="off">不录制</option><option value="failures">仅失败回合</option><option value="all">全部回合</option></select></label>
-        </div>
-        <div class="actions">
-          <button type="submit" class="primary" disabled>提交评测</button>
-          <span id="estimate" role="status"></span>
-        </div>
-      </form>
-    </section>
-    <section id="runs" class="view" hidden>
-      <header class="heading"><h1>实验记录与诊断</h1><button id="refresh">刷新记录</button></header>
-      <div class="workspace">
-        <aside id="records" class="panel" aria-label="按模型选择实验"></aside>
-        <section class="panel report">
-          <div class="heading report-head"><h2 id="report-title"></h2><button id="delete-record" type="button" class="danger" hidden>删除记录</button></div>
-          <section id="report-info" aria-label="本报告说明" hidden></section>
-          <div class="tabs" id="report-tabs" role="tablist" aria-label="报告内容">
-            <button role="tab" data-tab="overview">总览与失败归因</button>
-            <button role="tab" data-tab="layers">逐层敏感度与配方</button>
-            <button role="tab" data-tab="doctor">实现体检 (Doctor)</button>
-            <button role="tab" data-tab="compare">跨实验对比</button>
-          </div>
-          <div id="report-body" role="tabpanel"></div>
-        </section>
+  <header class="topbar" id="topbar">
+    <div class="topbar-inner">
+      <div class="topbar-left">
+        <a class="brand" href="#leaderboard" aria-label="EmbodiQ 首页">EmbodiQ</a>
+        <nav class="topnav" aria-label="主导航">
+          <a href="#leaderboard" data-nav="leaderboard">评测榜单</a>
+          <a href="#runs" data-nav="runs">运行记录</a>
+          <a href="#assets" data-nav="assets">模型与方法接入</a>
+        </nav>
       </div>
-    </section>
-    <section id="assets" class="view" hidden>
-      <header><h1>模型与方法扩展</h1><p>按标准接口接入新模型权重目录、新量化算法插件，或导入外部闭环评测结果。</p></header>
-      <p class="readonly" hidden>只读数据快照：可下载标准接口模板；本地启动 <code>embodiq web</code> 后可扫描目录与上传扩展</p>
-      <section class="panel editor">
-        <div>
-          <h2>一、接入模型权重目录（自动扫描校验 · 零拷贝注册）</h2>
-          <p class="field-hint">机器人模型权重通常体积较大（3–15 GiB）且包含配置文件、分词器与动作归一化统计文件。推荐直接扫描服务器本地目录一键校验注册，或从本机选择完整权重文件夹分片上传。</p>
+      <div class="topbar-right">
+        <div class="gpu-pill-wrap">
+          <button type="button" id="gpu-pill" class="status-pill" aria-expanded="false">检测算力中</button>
+          <div id="gpu-popover" class="popover gpu-pop" hidden></div>
         </div>
-        <div class="scan-bar">
-          <label>服务器权重目录路径<input id="scan-path" value="/workspace/emb_env/checkpoints" placeholder="/workspace/emb_env/checkpoints"></label>
-          <button type="button" id="scan-btn" class="primary">扫描目录并校验结构</button>
+        <a class="primary-btn" id="open-create-btn" href="#create">新建评测</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <p id="notice" class="notice-bar" role="alert" hidden></p>
+    <p class="readonly-banner snapshot readonly" hidden>当前为离线只读快照：可完整浏览配对榜单、任意方案对照、每局方格、双视频回放与选层配方；在服务器执行 <code>embodiq web</code> 后可扫描权重并提交多卡评测。</p>
+
+    <!-- VIEW 1: LEADERBOARD & PAIRED QUANTIZATION STORY -->
+    <section id="leaderboard" class="view" hidden>
+      <header class="page-intro">
+        <div class="intro-main">
+          <h1>同一批初始状态，量化后保住多少真实任务能力</h1>
+          <p id="board-lede">锁定模型检查点、任务初态与随机种子，逐局核对低比特量化引入的原任务退化、单步算子延迟与真实显存开销。</p>
         </div>
-        <div id="scan-results"></div>
-        <details class="contract-box">
-          <summary>或从本机浏览器上传完整权重文件夹 / 查看权重目录标准结构</summary>
-          <p class="field-hint"><b>OpenVLA / VLA-Adapter 目录必备文件：</b><code>config.json</code>、<code>preprocessor_config.json</code>、<code>tokenizer_config.json</code>、<code>dataset_statistics.json</code>、分词器（<code>tokenizer.json</code> 或 <code>tokenizer.model</code>）及权重分片（<code>*.safetensors</code>）。<b>FastWAM 目录必备：</b><code>*.pt / *.ckpt</code> 与 <code>dataset_stats.json</code>。</p>
-          <div class="columns">
-            <label>模型架构<select id="folder-family"><option value="vla_adapter">VLA-Adapter (Prismatic)</option><option value="openvla">OpenVLA (Prismatic)</option><option value="fastwam">FastWAM</option></select></label>
-            <label>选择本地权重文件夹<input id="folder-input" type="file" webkitdirectory directory multiple></label>
+        <div class="intro-meta">
+          <span id="generated"></span>
+        </div>
+      </header>
+
+      <!-- Attached Context Tabs + Clean Paired Table -->
+      <section class="board-stage" aria-label="配对评测榜单">
+        <div id="context-tabs" class="context-tabs" role="tablist" aria-label="模型与评测基准上下文"></div>
+
+        <div class="board-card">
+          <div class="protocol-bar" id="context-protocol"></div>
+
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <div class="seg-group" id="bit-pills" role="group" aria-label="位宽筛选">
+                <button type="button" data-bits="" class="active">全部位宽</button>
+                <button type="button" data-bits="8">8-bit / FP8</button>
+                <button type="button" data-bits="4">纯 4-bit</button>
+                <button type="button" data-bits="mixed">4-bit + 混合保留</button>
+              </div>
+              <div class="seg-group" id="calib-pills" role="group" aria-label="校准需求">
+                <button type="button" data-calib="" class="active">全部校准</button>
+                <button type="button" data-calib="none">免校准</button>
+                <button type="button" data-calib="calibrated">需离线校准</button>
+              </div>
+              <div class="pop-wrap">
+                <button type="button" id="budget-pop-btn" class="pill-btn" aria-expanded="false">资源预算</button>
+                <div id="budget-popover" class="popover budget-pop" hidden>
+                  <label>核峰值显存上限 (GiB)
+                    <input type="number" id="filter-vram-gib" min="0" step="0.5" placeholder="不限，例如 6.0">
+                  </label>
+                  <label>单步核 P95 耗时上限 (ms)
+                    <input type="number" id="filter-lat-ms" min="0" step="5" placeholder="不限，例如 150">
+                  </label>
+                  <div class="pop-actions">
+                    <button type="button" id="budget-clear" class="ghost-btn">清空预算</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="toolbar-right">
+              <span class="gate-caption" title="原版 FP16 成功局中，允许量化后失败的比例及其 95% 单侧置信上界">退化容忍门限</span>
+              <div class="seg-group" id="gate-pills" role="group" aria-label="退化容忍门限">
+                <button type="button" data-limit="0.02">≤ 2%</button>
+                <button type="button" data-limit="0.05" class="active">≤ 5%</button>
+                <button type="button" data-limit="0.10">≤ 10%</button>
+              </div>
+            </div>
           </div>
-          <div class="actions"><button type="button" id="folder-upload-btn" disabled>分片上传整个文件夹</button><span id="folder-status" role="status"></span></div>
-        </details>
+
+          <div class="table-wrap">
+            <table id="scores" class="data-table">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+
+          <footer class="board-foot">
+            <div class="foot-left">
+              <span id="count"></span>
+              <span class="legend-inline">
+                <span><i class="sq sq-both"></i>同成 n11</span>
+                <span><i class="sq sq-lost"></i>原任务退化 n10</span>
+                <span><i class="sq sq-gain"></i>翻转新增 n01</span>
+                <span><i class="sq sq-none"></i>同败 n00</span>
+              </span>
+            </div>
+            <div class="foot-right">
+              <label class="toggle-inline"><input type="checkbox" id="toggle-ci"> 显示 95% 置信区间</label>
+              <button type="button" id="export-csv" class="link-btn">导出当前表 CSV</button>
+            </div>
+          </footer>
+        </div>
       </section>
-      <form id="upload" class="panel editor">
+
+      <!-- Section A: Head-to-Head Paired Comparison -->
+      <section class="story-section" id="h2h-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">同一批初始状态，</span>两种精度逐局对照</h2>
+            <p>净成功率差会把“原任务退化”与“偶然翻转新增”相互抵消；任选两组方案直接核对每一局分歧。</p>
+          </div>
+          <div class="h2h-controls">
+            <label>参照 A <select id="h2h-a"></select></label>
+            <button type="button" id="h2h-swap" class="ghost-btn" title="交换方案 A 与 B">⇄</button>
+            <label>对比 B <select id="h2h-b"></select></label>
+          </div>
+        </div>
+        <div class="quick-pairs" id="h2h-presets"></div>
+        <div class="surface-card" id="h2h-card"></div>
+      </section>
+
+      <!-- Section B: Gate-Aware Deployable Cost Pareto -->
+      <section class="story-section" id="pareto-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">省下的显存与耗时，</span>换取多少可部署成功率</h2>
+            <p>横轴严格限定单一实测物理量、绝不跨口径混补；阶梯前沿线仅连接当前退化门限下判定通过的方案。</p>
+          </div>
+          <div class="seg-group" id="pareto-axis" role="group" aria-label="横轴成本指标">
+            <button type="button" data-axis="peak_vram" class="active">核实测峰值显存 (GiB)</button>
+            <button type="button" data-axis="kernel_p95">单步核耗时 P95 (ms)</button>
+            <button type="button" data-axis="weights">静态权重体积 (GiB)</button>
+            <button type="button" data-axis="query_p50">闭环查询耗时 P50 (ms)</button>
+          </div>
+        </div>
+        <div class="surface-card chart-card">
+          <div id="pareto-svg-host" class="svg-stage"></div>
+          <div id="pareto-unmeasured" class="tray-note" hidden></div>
+        </div>
+      </section>
+
+      <!-- Section C: Task / Perturbation Vulnerability Dot-Plot -->
+      <section class="story-section" id="fragility-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">压低比特时，</span>哪些任务或环境扰动最先退化</h2>
+            <p id="fragility-sub">按退化最严重的子项优先排列，高亮原版 FP16 与上方对照所选方案 B。</p>
+          </div>
+          <div class="seg-group" id="fragility-sort" role="group" aria-label="脆弱度排序">
+            <button type="button" data-sort="drop" class="active">按最大退化排序</button>
+            <button type="button" data-sort="fp">按基线难度排序</button>
+          </div>
+        </div>
+        <div class="surface-card" id="fragility-host"></div>
+      </section>
+
+      <!-- Section D: Batch=1 Kernel Latency & Memory Breakdown -->
+      <section class="story-section" id="kernel-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">Batch = 1 独占实测，</span>单步算子延迟与显存分解</h2>
+            <p id="kernel-sub">机器人端侧闭环每步仅输入单帧（batch=1），反量化开销与运行时激活工作区决定了真实收益。</p>
+          </div>
+          <div class="seg-group" id="kernel-model-tabs" role="group" aria-label="算子实测模型"></div>
+        </div>
+        <div class="surface-card" id="kernel-host"></div>
+      </section>
+
+      <!-- Section E: Concise Protocol FAQ -->
+      <section class="story-section" id="faq-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">判定口径与</span>常见工程疑问</h2>
+          </div>
+        </div>
+        <div class="faq-grid">
+          <article class="faq-item">
+            <h3>为什么不能只看平均成功率差（ΔSR）？</h3>
+            <p>量化噪声可能让原版失败的边缘局碰巧撞对（n01），从而掩盖原本稳定成功的任务大批退化（n10）。门控仅约束原任务退化率 <code>n10 / (n11 + n10)</code>。</p>
+          </article>
+          <article class="faq-item">
+            <h3>为什么零退化也可能显示“样本不足”？</h3>
+            <p>按单侧 95% Clopper-Pearson 精确二项上界，即使观测到 0 局退化，也至少需要 59 个 FP16 成功局才能证明真实退化率 ≤ 5%（≤ 10% 需 29 局，≤ 2% 需 149 局）。</p>
+          </article>
+          <article class="faq-item">
+            <h3>为什么 4-bit 权重缩小了近 3 倍，峰值显存却没降那么多？</h3>
+            <p>静态权重只占一部分；视觉编码器特征、KV 缓存与 batch=1 反量化临时缓冲区仍占用固定工作区，因此必须同时展示静态权重与实测峰值分配显存。</p>
+          </article>
+          <article class="faq-item">
+            <h3>如何直接接入自己的新模型或新量化方法并同台对比？</h3>
+            <p>前往顶部「模型与方法接入」零拷贝扫描服务器权重目录或上传单个 Python 量化器插件，随后点击右上角「新建评测」，完成后结果自动合入本榜单。</p>
+          </article>
+        </div>
+      </section>
+    </section>
+
+    <!-- VIEW 2: METHOD DETAIL DRILL-DOWN (Every Episode One Square + Layer Recipe + Doctor) -->
+    <section id="method" class="view" hidden>
+      <div id="method-detail-root"></div>
+    </section>
+
+    <!-- VIEW 3: SYNCED DUAL-VIDEO EPISODE REPLAY -->
+    <section id="replay" class="view" hidden>
+      <div id="replay-root"></div>
+    </section>
+
+    <!-- VIEW 4: RUNS & EXPERIMENT MANAGEMENT -->
+    <section id="runs" class="view" hidden>
+      <header class="page-intro">
+        <div class="intro-main">
+          <h1>评测运行记录与归档报告</h1>
+          <p>管理多卡闭环评测任务进度、查看实时回合日志，或跳转至任意已归档报告的方案诊断页。</p>
+        </div>
+        <div class="intro-actions">
+          <button type="button" id="refresh" class="ghost-btn">刷新状态</button>
+        </div>
+      </header>
+      <div id="runs-root"></div>
+    </section>
+
+    <!-- VIEW 5: INTEGRATE CONTRACT EXPLORER (Models, Quantizers, Adapters, Reports, Recipes) -->
+    <section id="assets" class="view" hidden>
+      <header class="page-intro">
+        <div class="intro-main">
+          <h1>权重不搬家，按标准契约接入新模型与新量化方法</h1>
+          <p>支持服务器权重目录零拷贝扫描注册、本机文件夹 4 MiB 分片上传、Python 量化器与模型插件热加载及外部报告校验导入。</p>
+        </div>
+      </header>
+
+      <div class="rule-strip">
         <div>
-          <h2>二、接入新量化算法 / 模型插件 (.py) 或导入外部结果 (.json)</h2>
-          <p class="field-hint">所有扩展遵循统一 Python 注册契约，下载下方脚手架模板填入核心逻辑即可直接上传生效。</p>
+          <strong>需要拷贝十几 GiB 权重吗？</strong>
+          <p>不需要。直接填写服务器本地目录即可零拷贝校验并注册；仅跨机器时才需使用浏览器分片上传。</p>
         </div>
-        <div class="actions template-bar">
-          <button type="button" id="tpl-quant">下载量化方法模板 (.py)</button>
-          <button type="button" id="tpl-model">下载自定义模型适配模板 (.py)</button>
-          <button type="button" id="tpl-report">下载闭环结果报告模板 (.json)</button>
+        <div>
+          <strong>支持哪些具身架构？</strong>
+          <p>自动识别 VLA-Adapter、OpenVLA 与 FastWAM；独立 Conda 环境的异构模型（如 π0 / GR00T）可通过远程策略协议接入。</p>
         </div>
-        <details class="contract-box">
-          <summary>查看 Python 量化器与模型适配器标准接口规范</summary>
-          <pre class="code-spec"># 1. 量化算法插件接口（上传后自动出现在「新建评测 → 量化方法」）
-from embodiq.quant.registry import register_method
+        <div>
+          <strong>新量化方法如何生效？</strong>
+          <p>上传单个 <code>@register_method</code> Python 文件后立即热注册，无需重启服务即可在「新建评测」中勾选多卡运行。</p>
+        </div>
+        <div>
+          <strong>外部结果如何同台排榜？</strong>
+          <p>上传符合 <code>closed_loop_v1</code> 规范的 JSON 报告，系统自动执行二项置信门控校验并并入主榜单。</p>
+        </div>
+      </div>
 
-@register_method("my_w4_method", w_bit=4, format="int4")
-def build_quant_layer(linear, spec, calib_inputs=None):
-    # linear: 待替换的 torch.nn.Linear；spec: QuantSpec(group_size, keep_bf16, options)
-    # calib_inputs: 离线校准激活张量（免校准方法为 None）；返回量化后的 nn.Module
-    return MyQuantLinear.from_linear(linear, group_size=spec.group_size, calib=calib_inputs)
+      <div class="mode-tabs" id="integrate-tabs" role="tablist" aria-label="接入对象类型">
+        <button type="button" role="tab" data-mode="checkpoint" class="active">模型权重目录</button>
+        <button type="button" role="tab" data-mode="quant">量化算法插件 (.py)</button>
+        <button type="button" role="tab" data-mode="adapter">模型适配器 (.py)</button>
+        <button type="button" role="tab" data-mode="report">闭环评测报告 (.json)</button>
+        <button type="button" role="tab" data-mode="recipe">混合精度配方 (.json)</button>
+      </div>
 
-# 2. 跨环境异构模型接入（如 π0 / GR00T 独立 Conda 环境）：无需改依赖，启动 WebSocket 策略服务即可通过 --model remote 评测。</pre>
-        </details>
-        <div class="columns">
-          <label>上传类型<select id="kind"><option value="method">量化算法插件 (.py)</option><option value="model">模型适配插件 (.py)</option><option value="report">闭环结果报告 (.json / .jsonl)</option></select></label>
-          <label>选择文件<input id="file" type="file" accept=".py" required></label>
+      <!-- Action Pane A: Checkpoint Directory Scanner & Chunked Folder Upload -->
+      <section id="integrate-checkpoint-pane" class="surface-card integrate-action-card">
+        <div class="step-row">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <strong>扫描服务器本地权重目录</strong>
+            <p>自动识别模型架构并逐项核对配置、分词器、动作反归一化统计与权重分片。</p>
+          </div>
+          <div class="step-ctrl scan-inline">
+            <input id="scan-path" value="/workspace/emb_env/checkpoints" placeholder="/workspace/emb_env/checkpoints" aria-label="服务器权重目录路径">
+            <button type="button" id="scan-btn" class="primary-btn">扫描并校验</button>
+          </div>
         </div>
-        <div class="actions"><button class="primary" type="submit" disabled>上传并注册</button><span id="upload-status" role="status"></span></div>
+        <div id="scan-results" class="scan-results-wrap"></div>
+
+        <div class="step-row">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <strong>或从本机浏览器分片上传完整权重文件夹</strong>
+            <p>按 4 MiB 分片流式写入服务器并在完成后执行完整性校验。</p>
+          </div>
+          <div class="step-ctrl folder-inline">
+            <select id="folder-family" aria-label="模型架构">
+              <option value="vla_adapter">VLA-Adapter</option>
+              <option value="openvla">OpenVLA</option>
+              <option value="fastwam">FastWAM</option>
+            </select>
+            <input id="folder-input" type="file" webkitdirectory directory multiple aria-label="选择本地权重文件夹">
+            <button type="button" id="folder-upload-btn" class="ghost-btn" disabled>上传文件夹</button>
+          </div>
+        </div>
+        <p id="folder-status" class="inline-status" role="status"></p>
+      </section>
+
+      <!-- Action Pane B: Plugin / Report / Recipe File Upload -->
+      <form id="upload" class="surface-card integrate-action-card" hidden>
+        <div class="step-row">
+          <span class="step-num">1</span>
+          <div class="step-body">
+            <strong>下载标准脚手架模板</strong>
+            <p>在下方契约浏览器查看每个必填字段与接口签名，复制或下载模板文件修改。</p>
+          </div>
+          <div class="step-ctrl">
+            <button type="button" id="tpl-quant" class="ghost-btn">量化器模板 (.py)</button>
+            <button type="button" id="tpl-model" class="ghost-btn">模型适配模板 (.py)</button>
+            <button type="button" id="tpl-report" class="ghost-btn">闭环报告模板 (.json)</button>
+          </div>
+        </div>
+        <div class="step-row">
+          <span class="step-num">2</span>
+          <div class="step-body">
+            <strong>本地语法校验并注册至工作台</strong>
+            <p>JSON 文件将在浏览器端先行核验格式合法性，Python 插件上传后自动热加载到可用方法列表。</p>
+          </div>
+          <div class="step-ctrl folder-inline">
+            <select id="kind" aria-label="上传文件类型">
+              <option value="method">量化算法插件 (.py)</option>
+              <option value="model">模型适配插件 (.py)</option>
+              <option value="report">闭环结果报告 (.json / .jsonl)</option>
+              <option value="recipe">混合精度配方 (.json)</option>
+            </select>
+            <input id="file" type="file" accept=".py" required aria-label="选择待上传文件">
+            <button id="upload-submit" class="primary-btn" type="submit" disabled>上传并注册</button>
+          </div>
+        </div>
+        <p id="upload-status" class="inline-status" role="status"></p>
       </form>
-      <section class="panel editor"><h2>三、已注册的模型目录、插件与外部报告</h2><div id="plugins"></div></section>
+
+      <!-- 5-Item File / Code Contract Explorer -->
+      <section class="story-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">目录与代码里</span>具体需要什么</h2>
+            <p id="contract-sub">点击左侧任一契约条目查看字段说明、实时扫描命中状态与标准代码示例。</p>
+          </div>
+        </div>
+        <div class="contract-browser surface-card">
+          <div id="contract-list" class="contract-list" role="tablist" aria-label="契约文件列表"></div>
+          <div class="contract-preview">
+            <div class="preview-bar">
+              <span id="contract-preview-title"></span>
+              <div class="preview-actions">
+                <button type="button" id="contract-copy" class="ghost-btn">复制内容</button>
+                <button type="button" id="contract-download" class="ghost-btn">下载示例</button>
+              </div>
+            </div>
+            <pre id="contract-code"></pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- Registered Assets Table -->
+      <section class="story-section">
+        <div class="section-head">
+          <div>
+            <h2><span class="lead-muted">工作台当前</span>已接入资产清单</h2>
+          </div>
+        </div>
+        <div class="surface-card" id="plugins"></div>
+      </section>
+    </section>
+
+    <!-- SLIDE-OVER MULTI-GPU EVALUATION DRAWER (#create) -->
+    <div id="create-backdrop" class="drawer-backdrop" hidden></div>
+    <section id="create" class="drawer" aria-label="新建多卡评测" hidden>
+      <div class="drawer-head">
+        <div>
+          <h2>新建闭环量化评测</h2>
+          <p>每张选中显卡独占运行 1 个评测进程并在完成后自动接管剩余分片，避免同卡争抢导致延迟失真。</p>
+        </div>
+        <button type="button" id="close-create" class="icon-close" aria-label="关闭抽屉">✕</button>
+      </div>
+
+      <form id="create-form" class="drawer-grid">
+        <div class="drawer-steps">
+          <label class="field-block">
+            <span class="field-title">评测任务名称（可选）</span>
+            <input name="name" id="create-name" maxlength="60" placeholder="留空则按模型与方法自动生成">
+          </label>
+
+          <fieldset class="field-block">
+            <legend class="field-title">1 · 选择待测具身模型</legend>
+            <div id="models" class="choice-pills"></div>
+          </fieldset>
+
+          <fieldset class="field-block">
+            <legend class="field-title">2 · 选择量化方案（建议同时勾选 FP16 基线以生成逐局配对）</legend>
+            <div id="methods" class="choice-pills"></div>
+          </fieldset>
+
+          <label class="field-block">
+            <span class="field-title">混合精度层保留配方（keep_bf16.json，用于混合精度方法）</span>
+            <select id="recipe" name="recipe"></select>
+          </label>
+
+          <fieldset class="field-block">
+            <legend class="field-title">3 · 选择评测任务集</legend>
+            <div id="suites" class="choice-pills"></div>
+          </fieldset>
+
+          <fieldset class="field-block">
+            <legend class="field-title-row">
+              <span>4 · 选择并行计算显卡</span>
+              <button type="button" id="select-fit-gpus" class="link-btn">自动勾选显存充足显卡</button>
+            </legend>
+            <div id="gpus" class="gpu-grid"></div>
+          </fieldset>
+
+          <label class="field-block">
+            <span class="field-title">5 · 仿真录像策略</span>
+            <select name="record" id="create-record">
+              <option value="failures">仅录制失败回合（推荐，便于退化归因对看）</option>
+              <option value="off">不录制视频（最快）</option>
+              <option value="all">录制全部回合</option>
+            </select>
+          </label>
+        </div>
+
+        <aside class="drawer-summary">
+          <div class="summary-sticky">
+            <h3>运行规模预览</h3>
+            <div id="estimate" class="estimate-box" role="status">正在读取可用算力与配置…</div>
+            <button type="submit" id="create-submit" class="primary-btn full-btn" disabled>开始多卡评测</button>
+            <p class="drawer-note">任务在服务器后台独立控制器中运行，关闭浏览器页面不会中断评测；完成后结果自动进入主榜单。</p>
+          </div>
+        </aside>
+      </form>
     </section>
   </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>EmbodiQ · 具身智能模型低比特量化配对评测与逐层诊断工作台</span>
+      <span id="footer-meta">同初态逐局配对 · 单侧 95% Clopper-Pearson 退化门控</span>
+    </div>
+  </footer>
 </body>
 </html>

@@ -16,7 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from embodiq import pipeline as p
-from embodiq.core.leaderboard import build_leaderboard, build_report, filter_leaderboard
+from embodiq.core.leaderboard import build_leaderboard, build_report, compare_report_methods, filter_leaderboard
 from embodiq.core.quant_doctor import run_quant_doctor
 from embodiq.config import build_plan
 from embodiq.pipeline_report import rollout_records, rollout_root
@@ -306,6 +306,17 @@ class Workbench:
             raise APIError(404, f'未找到报告: {report_id}')
         return rep
 
+    def report_compare(self, report_id, query):
+        rep = self.report_detail(report_id)
+        a = (query.get('a') or ['fp16'])[0].strip() or 'fp16'
+        b = (query.get('b') or [''])[0].strip()
+        if not b:
+            non_base = [e['method_id'] for e in rep.get('entries', []) if not e.get('is_baseline')]
+            b = non_base[0] if non_base else a
+        lim_raw = (query.get('risk_limit') or ['0.05'])[0].strip()
+        lim = float(lim_raw) if lim_raw else 0.05
+        return compare_report_methods(rep, a, b, risk_limit=lim)
+
     def delete_report(self, report_id, body):
         import shutil
         import time
@@ -412,23 +423,42 @@ class Workbench:
             return None
         size_bytes = sum(f.stat().st_size for f in folder.iterdir() if f.is_file())
         family, ready, detail = 'custom', False, ''
+        contract_files = []
         if 'config.json' in files:
             req = {'config.json', 'preprocessor_config.json', 'tokenizer_config.json', 'dataset_statistics.json'}
             missing = sorted(req - files)
-            has_tok = bool(files & {'tokenizer.json', 'tokenizer.model', 'vocab.json'})
+            tok_matches = sorted(files & {'tokenizer.json', 'tokenizer.model', 'vocab.json'})
+            has_tok = bool(tok_matches)
+            weights_matches = sorted(safetensors or pts)
             is_adapter = any('action_head' in n or 'proprio' in n for n in files) or 'pro' in folder.name.lower() or 'adapter' in folder.name.lower()
             family = 'vla_adapter' if is_adapter else 'openvla'
-            if not missing and has_tok and (safetensors or pts):
+            contract_files = [
+                {'pattern': 'config.json', 'role': '模型架构与超参数定义', 'required': True, 'ok': 'config.json' in files, 'found': ['config.json'] if 'config.json' in files else []},
+                {'pattern': 'preprocessor_config.json', 'role': '视觉图像尺寸与归一化预处理', 'required': True, 'ok': 'preprocessor_config.json' in files, 'found': ['preprocessor_config.json'] if 'preprocessor_config.json' in files else []},
+                {'pattern': 'tokenizer.model / tokenizer.json', 'role': '语言指令分词器与配置', 'required': True, 'ok': has_tok and 'tokenizer_config.json' in files, 'found': tok_matches},
+                {'pattern': 'dataset_statistics.json', 'role': '7-DoF 动作反归一化均值与分位数', 'required': True, 'ok': 'dataset_statistics.json' in files, 'found': ['dataset_statistics.json'] if 'dataset_statistics.json' in files else []},
+                {'pattern': '*.safetensors / *.pt', 'role': '模型主干与动作头权重分片', 'required': True, 'ok': bool(weights_matches), 'found': weights_matches[:6]},
+            ]
+            if not missing and has_tok and weights_matches:
                 ready = True
-                detail = f'结构完整（{len(safetensors) or len(pts)} 个权重分片，含归一化与分词器）'
+                detail = f'结构完整（{len(weights_matches)} 个权重分片，含归一化与分词器）'
             else:
-                lacks = missing + ([] if has_tok else ['tokenizer']) + ([] if (safetensors or pts) else ['权重分片'])
+                lacks = missing + ([] if has_tok else ['tokenizer']) + ([] if weights_matches else ['权重分片'])
                 detail = '缺少：' + '、'.join(lacks)
         elif pts and stats:
             family, ready = 'fastwam', True
             detail = f'FastWAM 权重与归一化文件齐全（{pts[0]}）'
+            contract_files = [
+                {'pattern': '*.pt / *.ckpt', 'role': 'FastWAM 策略与世界模型检查点', 'required': True, 'ok': True, 'found': sorted(pts)[:4]},
+                {'pattern': 'dataset_stats.json', 'role': '动作与状态归一化统计', 'required': True, 'ok': True, 'found': sorted(stats)},
+            ]
         else:
             detail = '检测到权重文件，但未匹配内置 config.json / dataset_statistics.json 标准结构'
+            contract_files = [
+                {'pattern': 'config.json', 'role': '模型架构与超参数定义', 'required': True, 'ok': False, 'found': []},
+                {'pattern': 'dataset_statistics.json', 'role': '动作反归一化统计', 'required': True, 'ok': bool(stats), 'found': sorted(stats)},
+                {'pattern': '*.safetensors / *.pt', 'role': '模型权重分片', 'required': True, 'ok': bool(safetensors or pts), 'found': sorted(safetensors or pts)[:4]},
+            ]
         resolved = str(folder.resolve())
         return {
             'name': folder.name,
@@ -438,6 +468,8 @@ class Workbench:
             'ready': ready,
             'registered': resolved in registered_paths,
             'detail': detail,
+            'files': contract_files,
+            'all_files': sorted(files)[:24],
         }
 
     def scan_local_models(self, body):
@@ -1340,6 +1372,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not vp.exists():
                     raise APIError(404, '视频不存在')
                 return self.stream_file(vp, 'video/mp4')
+            if not post and url.path == '/favicon.ico':
+                return self.reply(204, b'', 'image/x-icon')
             if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js'}:
                 name = 'index.html' if url.path == '/' else url.path[1:]
                 mime = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
@@ -1359,6 +1393,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, {'reports': app.leaderboard()['reports']})
             if len(route) == 3 and route[:2] == ['api', 'reports'] and not post:
                 return self.reply(200, app.report_detail(route[2]))
+            if len(route) == 4 and route[:2] == ['api', 'reports'] and route[3] == 'compare' and not post:
+                return self.reply(200, app.report_compare(route[2], parse_qs(url.query, keep_blank_values=False)))
             if len(route) == 4 and route[:2] == ['api', 'reports'] and route[3] == 'delete' and post:
                 return self.reply(200, app.delete_report(route[2], body))
             if route == ['api', 'diagnostics'] and not post:

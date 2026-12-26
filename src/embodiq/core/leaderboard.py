@@ -9,22 +9,106 @@ from typing import Any
 
 DATACENTER_PATTERNS = ('a100', 'a800', 'h100', 'h200', 'h800', 'b200', 'l40', 'v100')
 
+PERTURBATION_LABELS: dict[str, str] = {
+    'Background Textures': '背景纹理变化',
+    'Camera Viewpoints': '相机视角偏移',
+    'Language Instructions': '语言指令改写',
+    'Light Conditions': '光照条件变化',
+    'Objects Layout': '物体初始布局',
+    'Robot Initial States': '机械臂初态偏移',
+}
+
 METHOD_REGISTRY: dict[str, dict[str, Any]] = {
-    'fp16': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True, 'protocol_note': '原版全精度对照基线'},
-    'fp_fp': {'label': 'FP16 基线', 'family': 'baseline', 'precision': 'FP16 / BF16', 'kernel_id': 'fp16', 'is_baseline': True, 'protocol_note': '原版全精度对照基线'},
-    'rtn_uniform': {'label': 'Uniform RTN (W4G128)', 'family': 'rtn', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '全候选层均匀 4-bit 舍入量化（免校准）'},
-    'rtn_isolated_5pct': {'label': 'RTN W4 + 单层敏感度选层 (5% BF16)', 'family': 'rtn_mixed', 'precision': 'W4 + 5% BF16', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '按单层孤立量化误差保留 5% 参数为 BF16'},
-    'rtn_fine_5pct': {'label': 'RTN W4 + 跨层交互选层 (5% BF16)', 'family': 'rtn_mixed', 'precision': 'W4 + 5% BF16', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '按全量化边际恢复收益与二阶跨层交互修正保留 5% 参数为 BF16'},
-    'gptq': {'label': 'GPTQ (W4G128 · 64帧校准)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '早期小样本 64 帧离线校准'},
-    'gptq_512': {'label': 'GPTQ (W4G128)', 'family': 'gptq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '统一 512 帧跨任务二阶误差补偿离线校准'},
-    'awq_512': {'label': 'AWQ (W4G128)', 'family': 'awq', 'precision': 'W4G128', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '统一 512 帧显著激活通道缩放离线校准'},
-    'fp8': {'label': 'FP8 (E4M3)', 'family': 'fp8', 'precision': 'FP8 E4M3', 'kernel_id': 'fp8_e4m3fn', 'protocol_note': '权重与激活 E4M3 浮点量化（免校准）'},
-    'smoothquant': {'label': 'SmoothQuant (W8A8 · 无死通道保护)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8', 'protocol_note': '未加极小激活通道截断保护'},
-    'smoothquant_guarded_512': {'label': 'SmoothQuant (W8A8)', 'family': 'smoothquant', 'precision': 'W8A8', 'kernel_id': 'smoothquant_int8', 'protocol_note': '统一 512 帧校准 · 含极小激活通道截断保护'},
-    'smoothquant_fine_5pct': {'label': 'SmoothQuant + 跨层交互选层 (5% BF16)', 'family': 'smoothquant', 'precision': 'W8 + 5% BF16', 'kernel_id': 'smoothquant_int8', 'protocol_note': '保留 5% 参数为 BF16'},
-    'q_fp': {'label': '视觉量化 + FP16 语言', 'family': 'ablation', 'precision': 'W4/FP16', 'kernel_id': None, 'protocol_note': '模块级消融'},
-    'fp_q': {'label': 'FP16 视觉 + 语言量化', 'family': 'ablation', 'precision': 'FP16/W4', 'kernel_id': None, 'protocol_note': '模块级消融'},
-    'q_q': {'label': '全模块量化 (W4)', 'family': 'ablation', 'precision': 'W4', 'kernel_id': 'rtn_tinygemm', 'protocol_note': '模块级消融'},
+    'fp16': {
+        'label': 'FP16 基线', 'short_label': 'FP16 基线', 'family': 'baseline',
+        'precision': 'FP16 / BF16', 'weight_bits': 16, 'calibration_kind': 'none',
+        'budget_bf16': None, 'kernel_id': 'fp16', 'kernel_exact': True,
+        'is_baseline': True, 'protocol_note': '原版全精度对照基线',
+    },
+    'fp_fp': {
+        'label': 'FP16 基线', 'short_label': 'FP16 基线', 'family': 'baseline',
+        'precision': 'FP16 / BF16', 'weight_bits': 16, 'calibration_kind': 'none',
+        'budget_bf16': None, 'kernel_id': 'fp16', 'kernel_exact': True,
+        'is_baseline': True, 'protocol_note': '原版全精度对照基线',
+    },
+    'rtn_uniform': {
+        'label': 'Uniform RTN (W4G128)', 'short_label': 'Uniform RTN', 'family': 'rtn',
+        'precision': 'W4G128', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': True,
+        'protocol_note': '全候选层均匀 4-bit 舍入量化（免校准）',
+    },
+    'rtn_isolated_5pct': {
+        'label': 'RTN W4 + 单层敏感度选层 (5% BF16)', 'short_label': 'RTN · 单层敏感度 5%', 'family': 'rtn_mixed',
+        'precision': 'W4 + 5% BF16', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': 0.05, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '按单层孤立量化误差保留 5% 参数为 BF16',
+    },
+    'rtn_fine_5pct': {
+        'label': 'RTN W4 + 跨层交互选层 (5% BF16)', 'short_label': 'RTN · 跨层交互 5%', 'family': 'rtn_mixed',
+        'precision': 'W4 + 5% BF16', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': 0.05, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '按全量化边际恢复收益与二阶跨层交互修正保留 5% 参数为 BF16',
+    },
+    'gptq': {
+        'label': 'GPTQ (W4G128 · 64帧校准)', 'short_label': 'GPTQ · 64 帧', 'family': 'gptq',
+        'precision': 'W4G128', 'weight_bits': 4, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '早期小样本 64 帧离线校准',
+    },
+    'gptq_512': {
+        'label': 'GPTQ (W4G128)', 'short_label': 'GPTQ', 'family': 'gptq',
+        'precision': 'W4G128', 'weight_bits': 4, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '统一 512 帧跨任务二阶误差补偿离线校准',
+    },
+    'awq_512': {
+        'label': 'AWQ (W4G128)', 'short_label': 'AWQ', 'family': 'awq',
+        'precision': 'W4G128', 'weight_bits': 4, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '统一 512 帧显著激活通道缩放离线校准',
+    },
+    'fp8': {
+        'label': 'FP8 (E4M3)', 'short_label': 'FP8 E4M3', 'family': 'fp8',
+        'precision': 'FP8 E4M3', 'weight_bits': 8, 'calibration_kind': 'none',
+        'budget_bf16': 0.0, 'kernel_id': 'fp8_e4m3fn', 'kernel_exact': True,
+        'protocol_note': '权重与激活 E4M3 浮点量化（免校准）',
+    },
+    'smoothquant': {
+        'label': 'SmoothQuant (W8A8 · 无死通道保护)', 'short_label': 'SmoothQuant · 无防护', 'family': 'smoothquant',
+        'precision': 'W8A8', 'weight_bits': 8, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.0, 'kernel_id': 'smoothquant_int8', 'kernel_exact': True,
+        'protocol_note': '未加极小激活通道截断保护',
+    },
+    'smoothquant_guarded_512': {
+        'label': 'SmoothQuant (W8A8)', 'short_label': 'SmoothQuant', 'family': 'smoothquant',
+        'precision': 'W8A8', 'weight_bits': 8, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.0, 'kernel_id': 'smoothquant_int8', 'kernel_exact': True,
+        'protocol_note': '统一 512 帧校准 · 含极小激活通道截断保护',
+    },
+    'smoothquant_fine_5pct': {
+        'label': 'SmoothQuant + 跨层交互选层 (5% BF16)', 'short_label': 'SmoothQuant · 交互 5%', 'family': 'smoothquant',
+        'precision': 'W8 + 5% BF16', 'weight_bits': 8, 'calibration_kind': 'calibrated',
+        'budget_bf16': 0.05, 'kernel_id': 'smoothquant_int8', 'kernel_exact': False,
+        'protocol_note': '保留 5% 参数为 BF16',
+    },
+    'q_fp': {
+        'label': '视觉量化 + FP16 语言', 'short_label': '视觉 W4 + 语言 FP16', 'family': 'ablation',
+        'precision': 'W4/FP16', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': None, 'kernel_id': None, 'kernel_exact': False,
+        'protocol_note': '模块级消融',
+    },
+    'fp_q': {
+        'label': 'FP16 视觉 + 语言量化', 'short_label': '视觉 FP16 + 语言 W4', 'family': 'ablation',
+        'precision': 'FP16/W4', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': None, 'kernel_id': None, 'kernel_exact': False,
+        'protocol_note': '模块级消融',
+    },
+    'q_q': {
+        'label': '全模块量化 (W4)', 'short_label': '全模块 W4', 'family': 'ablation',
+        'precision': 'W4', 'weight_bits': 4, 'calibration_kind': 'none',
+        'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': False,
+        'protocol_note': '模块级消融',
+    },
 }
 
 
@@ -76,6 +160,24 @@ def clopper_pearson_ucb95(k: int, n: int, alpha: float = 0.05) -> float | None:
     return round(hi, 4)
 
 
+def exact_mcnemar_p(n10: int, n01: int) -> float:
+    disc = n10 + n01
+    if disc <= 0:
+        return 1.0
+    lo = min(n10, n01)
+    tail = _binom_cdf(lo, disc, 0.5)
+    return round(min(1.0, 2.0 * tail), 5)
+
+
+def paired_delta_ci95(n10: int, n01: int, n: int) -> list[float] | None:
+    if n <= 0:
+        return None
+    delta = (n01 - n10) / n
+    var = max(0.0, ((n01 + n10) - (n01 - n10) ** 2 / n)) / (n * n)
+    half = 1.959963984540054 * math.sqrt(var)
+    return [round(max(-1.0, delta - half), 4), round(min(1.0, delta + half), 4)]
+
+
 def risk_gate(n10: int | None, n_fp_ok: int, limit: float = 0.05, valid: bool = True) -> dict[str, Any]:
     if not valid:
         return {'status': 'invalid', 'crr': None, 'ucb95': None, 'n_fp_ok': n_fp_ok, 'limit': limit}
@@ -90,6 +192,13 @@ def risk_gate(n10: int | None, n_fp_ok: int, limit: float = 0.05, valid: bool = 
     else:
         status = 'insufficient'
     return {'status': status, 'crr': crr, 'ucb95': ucb, 'n_fp_ok': n_fp_ok, 'limit': limit}
+
+
+def _gates_by_limit(n10: int | None, n_fp_ok: int, valid: bool = True) -> dict[str, dict[str, Any]]:
+    return {
+        f'{lim:.2f}': risk_gate(n10, n_fp_ok, limit=lim, valid=valid)
+        for lim in (0.02, 0.05, 0.10)
+    }
 
 
 def _model_family(name: str) -> str:
@@ -134,12 +243,20 @@ def _method_meta(method_id: str, raw_label: str | None = None) -> dict[str, Any]
     meta = METHOD_REGISTRY.get(method_id)
     if meta:
         return dict(meta)
+    low = (raw_label or method_id).lower()
+    w_bits = 16 if any(t in low for t in ('fp16', 'bf16')) else (8 if ('fp8' in low or 'w8' in low) else (4 if 'w4' in low else None))
+    is_base = method_id in {'fp16', 'bf16', 'fp32', 'baseline'}
     return {
         'label': raw_label or method_id,
+        'short_label': raw_label or method_id,
         'family': method_id.split('_')[0],
-        'precision': 'custom',
+        'precision': 'FP16 / BF16' if is_base else (f'W{w_bits}' if w_bits in {4, 8} else 'custom'),
+        'weight_bits': w_bits,
+        'calibration_kind': 'none' if (is_base or 'rtn' in low or 'fp8' in low) else 'unknown',
+        'budget_bf16': None,
         'kernel_id': None,
-        'is_baseline': method_id in {'fp16', 'bf16', 'fp32', 'baseline'},
+        'kernel_exact': False,
+        'is_baseline': is_base,
     }
 
 
@@ -168,6 +285,9 @@ def _load_kernels(results_dir: Path) -> tuple[dict[tuple[str, str], dict[str, An
             if not isinstance(item, dict) or item.get('status') not in {None, 'ok'}:
                 continue
             p50 = item.get('p50_ms')
+            weights_mib = item.get('weights_mib')
+            peak_mib = item.get('peak_alloc_mib') or item.get('peak_vram_mib')
+            overhead_mib = round(max(0.0, float(peak_mib) - float(weights_mib)), 1) if (peak_mib is not None and weights_mib is not None) else None
             row = {
                 'report_id': path.stem,
                 'model': model,
@@ -177,10 +297,13 @@ def _load_kernels(results_dir: Path) -> tuple[dict[tuple[str, str], dict[str, An
                 'device': device,
                 'hardware_tier': data.get('hardware_tier') or classify_hardware(device),
                 'batch_size': data.get('batch_size', 1),
+                'warmup': data.get('warmup'),
+                'iters': item.get('iters') or data.get('iters'),
                 'p50_ms': p50,
                 'p95_ms': item.get('p95_ms'),
-                'weights_mib': item.get('weights_mib'),
-                'peak_vram_mib': item.get('peak_alloc_mib') or item.get('peak_vram_mib'),
+                'weights_mib': weights_mib,
+                'peak_vram_mib': peak_mib,
+                'runtime_overhead_mib': overhead_mib,
                 'speedup_vs_fp16': round(fp_p50 / p50, 3) if fp_p50 and p50 else None,
             }
             lookup[(fam, kid)] = row
@@ -196,7 +319,6 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
     model = _clean_model(raw_model)
     fam = _model_family(raw_model + ' ' + path.stem)
     benchmark, task_set = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
-    # Do NOT silently fabricate A800 when device is missing; only inherit matched kernel device if same workspace A800 bench.
     raw_device = data.get('device') or data.get('hardware')
     paired_map = data.get('paired_comparisons') if isinstance(data.get('paired_comparisons'), dict) else {}
     mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d') if path.exists() else datetime.now(timezone.utc).strftime('%Y-%m-%d')
@@ -216,9 +338,14 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
 
         pc = paired_map.get(mid) if isinstance(paired_map.get(mid), dict) else None
         if meta.get('is_baseline'):
-            paired = {'n': n, 'n11': success, 'n10': 0, 'n01': 0, 'n00': n - success,
-                      'delta_sr': 0.0, 'delta_ci95': [0.0, 0.0], 'p_value': 1.0,
-                      'n10_tasks': [], 'gate': {'status': 'baseline', 'crr': 0.0, 'ucb95': 0.0, 'n_fp_ok': success, 'limit': 0.05}}
+            base_gate = {'status': 'baseline', 'crr': 0.0, 'ucb95': 0.0, 'n_fp_ok': success, 'limit': 0.05}
+            paired = {
+                'n': n, 'n11': success, 'n10': 0, 'n01': 0, 'n00': n - success,
+                'delta_sr': 0.0, 'delta_ci95': [0.0, 0.0], 'p_value': 1.0,
+                'n10_tasks': [],
+                'gate': base_gate,
+                'gates_by_limit': {k: {**base_gate, 'limit': float(k)} for k in ('0.02', '0.05', '0.10')},
+            }
             val_status = 'VALID'
         elif pc:
             n11, n10, n01, n00 = int(pc.get('n11', 0)), int(pc.get('n10', 0)), int(pc.get('n01', 0)), int(pc.get('n00', 0))
@@ -229,6 +356,8 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             if not counts_ok:
                 val_status = 'INVALID'
             n10_tasks = [t['task_id'] for t in (pc.get('by_task') or []) if t.get('n10', 0) > 0]
+            valid_flag = val_status != 'INVALID'
+            gates = _gates_by_limit(n10, n11 + n10, valid=valid_flag)
             paired = {
                 'n': pc_n,
                 'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
@@ -236,7 +365,8 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
                 'delta_ci95': [round(float(x), 4) for x in pc['delta_ci95']] if pc.get('delta_ci95') else None,
                 'p_value': round(float(pc['p_value']), 5) if pc.get('p_value') is not None else None,
                 'n10_tasks': n10_tasks,
-                'gate': risk_gate(n10, n11 + n10, valid=(val_status != 'INVALID')),
+                'gate': gates['0.05'],
+                'gates_by_limit': gates,
             }
         else:
             paired = None
@@ -244,6 +374,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
 
         kid = meta.get('kernel_id')
         kinfo = kernel_lookup.get((fam, kid)) if kid else None
+        kernel_match = ('exact' if meta.get('kernel_exact') else 'reference') if kinfo else 'missing'
         hardware = raw_device or (kinfo['device'] if kinfo else 'Unknown GPU')
 
         entries.append({
@@ -256,8 +387,12 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'hardware': hardware,
             'method_id': mid,
             'method_label': meta['label'],
+            'short_label': meta.get('short_label') or meta['label'],
             'method_family': meta['family'],
             'precision': meta['precision'],
+            'weight_bits': meta.get('weight_bits'),
+            'calibration_kind': meta.get('calibration_kind', 'unknown'),
+            'budget_bf16': meta.get('budget_bf16'),
             'protocol_note': meta.get('protocol_note', ''),
             'is_baseline': bool(meta.get('is_baseline')),
             'is_primary': True,
@@ -274,6 +409,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'by_category': g.get('by_category'),
             'paired': paired,
             'kernel': kinfo,
+            'kernel_match': kernel_match,
             'provenance': {
                 'file': path.name,
                 'date': mtime,
@@ -318,8 +454,310 @@ def _selector_for(root: Path, fam: str, report_id: str) -> Path | None:
     return None
 
 
+def _collect_episode_records(
+    report_id: str,
+    results_dir: Path,
+    entries: list[dict[str, Any]],
+    sample_videos: list[dict[str, Any]],
+    platform_run_dir: Path | None = None,
+    platform_model_id: str | None = None,
+    platform_suite: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]], list[dict[str, Any]]]:
+    """Extract canonical per-episode manifest, per-method outcomes, and task/perturbation breakdown."""
+    method_ids = [e['method_id'] for e in entries]
+    if not method_ids:
+        return [], {}, []
 
-def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[tuple[str, Path, dict[str, Any]]]:
+    # Map sample videos by (method_id, task_id, episode_idx)
+    vid_map: dict[tuple[str, int, int], dict[str, str]] = {}
+    for v in sample_videos:
+        tid = int(v.get('task_id', -1))
+        eidx = int(v.get('episode_idx', -1))
+        qm = str(v.get('quant_method') or '').lower()
+        q_mid = 'rtn_uniform' if 'uniform' in qm or qm == 'rtn' else None
+        if v.get('fp16_video'):
+            vid_map[('fp16', tid, eidx)] = {'video': v['fp16_video'], 'pair_video': v.get('quant_video') or ''}
+        if q_mid and v.get('quant_video'):
+            vid_map[(q_mid, tid, eidx)] = {'video': v['quant_video'], 'pair_video': v.get('fp16_video') or ''}
+
+    manifest_map: dict[str, dict[str, Any]] = {}
+    method_outcomes: dict[str, dict[str, dict[str, Any]]] = {}
+
+    for mid in method_ids:
+        if platform_run_dir is not None and platform_model_id and platform_suite:
+            mdir = platform_run_dir / 'results' / mid / platform_model_id / platform_suite
+            task_files = sorted(mdir.glob('*_task*_results.json')) if mdir.is_dir() else []
+        else:
+            rdir = results_dir / report_id / mid
+            task_files = sorted(rdir.rglob('*_task*_results.json')) if rdir.is_dir() else []
+        if not task_files:
+            continue
+        out_for_method: dict[str, dict[str, Any]] = {}
+        for tf in task_files:
+            doc = _safe_load(tf)
+            if not doc or not isinstance(doc.get('episodes'), list):
+                continue
+            suite = str(doc.get('task_suite') or 'libero_10')
+            tid = int(doc.get('task_id', 0))
+            tdesc = str(doc.get('task_description') or f'Task {tid}')
+            for ep in doc['episodes']:
+                if not isinstance(ep, dict):
+                    continue
+                eidx = int(ep.get('episode_idx', 0))
+                sid = f'{suite}:t{tid}:e{eidx}'
+                aux = ep.get('aux') if isinstance(ep.get('aux'), dict) else {}
+                lp = aux.get('liberoplus') if isinstance(aux.get('liberoplus'), dict) else {}
+                cat = lp.get('category')
+                if sid not in manifest_map:
+                    manifest_map[sid] = {
+                        'sample_id': sid,
+                        'suite': suite,
+                        'task_id': tid,
+                        'episode_idx': eidx,
+                        'task_description': tdesc,
+                        'category': cat,
+                        'category_label': PERTURBATION_LABELS.get(cat, cat) if cat else None,
+                        'base_task_id': lp.get('base_task_id'),
+                        'difficulty': lp.get('difficulty'),
+                        'init_sha': (str(aux.get('initial_state_sha256') or '')[:12]) or None,
+                    }
+                status = str(ep.get('status') or ('success' if ep.get('success') else 'timeout'))
+                ok = status == 'success' or bool(ep.get('success'))
+                rec: dict[str, Any] = {
+                    'ok': ok,
+                    'status': status,
+                    'steps': ep.get('env_steps') if ep.get('env_steps') is not None else ep.get('steps'),
+                }
+                vinfo = vid_map.get((mid, tid, eidx))
+                if vinfo:
+                    rec['video'] = vinfo['video']
+                out_for_method[sid] = rec
+        if out_for_method:
+            method_outcomes[mid] = out_for_method
+
+    if not manifest_map:
+        return [], {}, []
+
+    has_categories = any(m.get('category') for m in manifest_map.values())
+    if has_categories:
+        manifest = sorted(
+            manifest_map.values(),
+            key=lambda m: (str(m.get('category') or ''), int(m.get('base_task_id') or 0), int(m['task_id']), int(m['episode_idx'])),
+        )
+    else:
+        manifest = sorted(
+            manifest_map.values(),
+            key=lambda m: (int(m['task_id']), int(m['episode_idx'])),
+        )
+
+    # Assign stable within-row slot index for clean matrix rendering (e.g. 10x10 or 6x12 or 10x4)
+    row_slots: dict[str, int] = {}
+    for item in manifest:
+        rkey = str(item['category']) if has_categories and item.get('category') else f"task_{item['task_id']}"
+        slot = row_slots.get(rkey, 0)
+        item['row_key'] = rkey
+        item['slot_idx'] = slot
+        row_slots[rkey] = slot + 1
+
+    # Build per-row vulnerability breakdown across all methods
+    fp_id = next((e['method_id'] for e in entries if e.get('is_baseline')), 'fp16')
+    fp_out = method_outcomes.get(fp_id, {})
+    groups_order: list[str] = []
+    by_row_samples: dict[str, list[dict[str, Any]]] = {}
+    for item in manifest:
+        rk = item['row_key']
+        if rk not in by_row_samples:
+            groups_order.append(rk)
+            by_row_samples[rk] = []
+        by_row_samples[rk].append(item)
+
+    breakdown: list[dict[str, Any]] = []
+    for rk in groups_order:
+        slist = by_row_samples[rk]
+        s0 = slist[0]
+        label = (s0.get('category_label') or s0.get('category')) if has_categories else f"任务 {s0['task_id']}"
+        subtitle = s0.get('category') if has_categories else s0.get('task_description', '')
+        fp_succ = sum(1 for s in slist if fp_out.get(s['sample_id'], {}).get('ok'))
+        fp_n = sum(1 for s in slist if s['sample_id'] in fp_out)
+        fp_sr = round(fp_succ / fp_n, 4) if fp_n else None
+        per_method: dict[str, dict[str, Any]] = {}
+        worst_delta = 0.0
+        for mid, mout in method_outcomes.items():
+            n_m = 0
+            succ_m = 0
+            n11 = n10 = n01 = n00 = 0
+            n10_sids: list[str] = []
+            for s in slist:
+                sid = s['sample_id']
+                if sid not in mout:
+                    continue
+                n_m += 1
+                b_ok = bool(mout[sid]['ok'])
+                if b_ok:
+                    succ_m += 1
+                if sid in fp_out:
+                    a_ok = bool(fp_out[sid]['ok'])
+                    if a_ok and b_ok:
+                        n11 += 1
+                    elif a_ok and not b_ok:
+                        n10 += 1
+                        n10_sids.append(sid)
+                    elif not a_ok and b_ok:
+                        n01 += 1
+                    else:
+                        n00 += 1
+            sr_m = round(succ_m / n_m, 4) if n_m else None
+            delta_m = round(sr_m - fp_sr, 4) if (sr_m is not None and fp_sr is not None) else None
+            if mid != fp_id and delta_m is not None and delta_m < worst_delta:
+                worst_delta = delta_m
+            per_method[mid] = {
+                'n': n_m,
+                'success': succ_m,
+                'sr': sr_m,
+                'delta_sr': delta_m,
+                'n11': n11,
+                'n10': n10,
+                'n01': n01,
+                'n00': n00,
+                'n10_sample_ids': n10_sids,
+            }
+        breakdown.append({
+            'row_key': rk,
+            'group_by': 'perturbation' if has_categories else 'task',
+            'task_id': None if has_categories else s0['task_id'],
+            'label': label,
+            'subtitle': subtitle,
+            'n': len(slist),
+            'fp_ok': fp_succ,
+            'fp_sr': fp_sr,
+            'worst_delta': worst_delta,
+            'methods': per_method,
+        })
+
+    return manifest, method_outcomes, breakdown
+
+
+def compare_report_methods(report: dict[str, Any], method_a: str, method_b: str, risk_limit: float = 0.05) -> dict[str, Any]:
+    """Exact sample-aligned 4-bucket Head-to-Head comparison between ANY two methods in a report."""
+    manifest = report.get('episodes_manifest') or []
+    outcomes = report.get('method_outcomes') or {}
+    entries_by_id = {e['method_id']: e for e in (report.get('entries') or [])}
+
+    if method_a == method_b:
+        return {'status': 'INVALID', 'error': '请选择两个不同的方案进行逐局对照', 'a': method_a, 'b': method_b}
+
+    out_a = outcomes.get(method_a)
+    out_b = outcomes.get(method_b)
+    if out_a and out_b and manifest:
+        buckets: dict[str, list[str]] = {'n11': [], 'n10': [], 'n01': [], 'n00': []}
+        missing_a: list[str] = []
+        missing_b: list[str] = []
+        for item in manifest:
+            sid = item['sample_id']
+            ra, rb = out_a.get(sid), out_b.get(sid)
+            if ra is None:
+                missing_a.append(sid)
+                continue
+            if rb is None:
+                missing_b.append(sid)
+                continue
+            a_ok, b_ok = bool(ra['ok']), bool(rb['ok'])
+            if a_ok and b_ok:
+                buckets['n11'].append(sid)
+            elif a_ok and not b_ok:
+                buckets['n10'].append(sid)
+            elif not a_ok and b_ok:
+                buckets['n01'].append(sid)
+            else:
+                buckets['n00'].append(sid)
+        n11, n10, n01, n00 = len(buckets['n11']), len(buckets['n10']), len(buckets['n01']), len(buckets['n00'])
+        n = n11 + n10 + n01 + n00
+        delta = round((n01 - n10) / n, 4) if n else None
+        a_is_base = bool((entries_by_id.get(method_a) or {}).get('is_baseline'))
+        return {
+            'status': 'VALID' if (n > 0 and not missing_a and not missing_b) else ('PARTIAL' if n > 0 else 'UNPAIRED'),
+            'exact_episodes': True,
+            'a': method_a,
+            'b': method_b,
+            'a_label': (entries_by_id.get(method_a) or {}).get('short_label', method_a),
+            'b_label': (entries_by_id.get(method_b) or {}).get('short_label', method_b),
+            'expected_n': len(manifest),
+            'n': n,
+            'n11': n11,
+            'n10': n10,
+            'n01': n01,
+            'n00': n00,
+            'a_ok': n11 + n10,
+            'b_ok': n11 + n01,
+            'loss_rate_vs_a': round(n10 / (n11 + n10), 4) if (n11 + n10) > 0 else None,
+            'delta_sr': delta,
+            'delta_ci95': paired_delta_ci95(n10, n01, n),
+            'p_value': exact_mcnemar_p(n10, n01),
+            'gate_vs_fp16': risk_gate(n10, n11 + n10, limit=risk_limit, valid=True) if a_is_base else None,
+            'buckets': buckets,
+            'missing_a': missing_a,
+            'missing_b': missing_b,
+        }
+
+    # Fallback ONLY when one side is the report's baseline and summary paired counts exist
+    ea, eb = entries_by_id.get(method_a), entries_by_id.get(method_b)
+    if ea and eb and ea.get('is_baseline') and eb.get('paired'):
+        p = eb['paired']
+        n11, n10, n01, n00 = int(p['n11']), int(p['n10']), int(p['n01']), int(p['n00'])
+        n = int(p['n'])
+        return {
+            'status': 'SUMMARY_ONLY',
+            'exact_episodes': False,
+            'a': method_a,
+            'b': method_b,
+            'a_label': ea.get('short_label', method_a),
+            'b_label': eb.get('short_label', method_b),
+            'expected_n': n,
+            'n': n,
+            'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
+            'a_ok': n11 + n10, 'b_ok': n11 + n01,
+            'loss_rate_vs_a': round(n10 / (n11 + n10), 4) if (n11 + n10) > 0 else None,
+            'delta_sr': p.get('delta_sr'),
+            'delta_ci95': p.get('delta_ci95'),
+            'p_value': p.get('p_value'),
+            'gate_vs_fp16': risk_gate(n10, n11 + n10, limit=risk_limit, valid=True),
+            'buckets': {'n11': [], 'n10': [], 'n01': [], 'n00': []},
+            'missing_a': [], 'missing_b': [],
+        }
+    if ea and eb and eb.get('is_baseline') and ea.get('paired'):
+        p = ea['paired']
+        n11, n10, n01, n00 = int(p['n11']), int(p['n01']), int(p['n10']), int(p['n00'])
+        n = int(p['n'])
+        ci = p.get('delta_ci95')
+        return {
+            'status': 'SUMMARY_ONLY',
+            'exact_episodes': False,
+            'a': method_a,
+            'b': method_b,
+            'a_label': ea.get('short_label', method_a),
+            'b_label': eb.get('short_label', method_b),
+            'expected_n': n,
+            'n': n,
+            'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
+            'a_ok': n11 + n10, 'b_ok': n11 + n01,
+            'loss_rate_vs_a': round(n10 / (n11 + n10), 4) if (n11 + n10) > 0 else None,
+            'delta_sr': round(-float(p['delta_sr']), 4) if p.get('delta_sr') is not None else None,
+            'delta_ci95': [round(-ci[1], 4), round(-ci[0], 4)] if ci else None,
+            'p_value': p.get('p_value'),
+            'gate_vs_fp16': None,
+            'buckets': {'n11': [], 'n10': [], 'n01': [], 'n00': []},
+            'missing_a': [], 'missing_b': [],
+        }
+    return {
+        'status': 'UNAVAILABLE',
+        'exact_episodes': False,
+        'error': '该报告仅包含相对 FP16 的汇总计数，未提供逐局日志，无法反推任意两个量化方案之间的逐局交集。',
+        'a': method_a,
+        'b': method_b,
+    }
+
+
+def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[tuple[str, Path, dict[str, Any], str, str]]:
     """Convert a completed `embodiq/pipeline-report/1` run into standard `closed_loop_v1` virtual documents."""
     if doc.get('schema') != 'embodiq/pipeline-report/1' or not doc.get('complete'):
         return []
@@ -331,7 +769,7 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
     for c in cells:
         if isinstance(c, dict) and c.get('model') and c.get('suite') and c.get('n_episodes'):
             by_pair.setdefault((str(c['model']), str(c['suite'])), []).append(c)
-    out: list[tuple[str, Path, dict[str, Any]]] = []
+    out: list[tuple[str, Path, dict[str, Any], str, str]] = []
     run_id = str(doc.get('run_id') or run_dir.name)
     for (model_id, suite), rows in sorted(by_pair.items()):
         groups: dict[str, Any] = {}
@@ -367,7 +805,7 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
             'groups': groups,
             'paired_comparisons': paired,
         }
-        out.append((rid, run_dir / 'report' / 'report.json', virtual))
+        out.append((rid, run_dir / 'report' / 'report.json', virtual, model_id, suite))
     return out
 
 
@@ -403,6 +841,8 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             has_sel = _selector_for(root, fam, path.stem) is not None
             tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
             mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).strftime('%Y-%m-%d') if path.exists() else datetime.now(timezone.utc).strftime('%Y-%m-%d')
+            fp_row = next((r for r in row_list if r.get('is_baseline')), None)
+            fp_ok = fp_row['success'] if fp_row else max_n
             reports.append({
                 'report_id': path.stem,
                 'file': path.name,
@@ -417,6 +857,10 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                 'n_entries': len(row_list),
                 'min_n': min_n,
                 'max_n': max_n,
+                'fp_ok': fp_ok,
+                'seed': data.get('seed'),
+                'hardware': row_list[0]['hardware'],
+                'hardware_tier': row_list[0]['provenance']['hardware_tier'],
                 'has_selector': has_sel,
                 'is_primary': True,
                 'superseded_by': None,
@@ -429,7 +873,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                 pdata = _safe_load(rep_file)
                 if not pdata:
                     continue
-                for rid, src_path, vdoc in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
+                for rid, src_path, vdoc, _, _ in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
                     vpath = root / f'{rid}.json'
                     row_list = _extract_closed_loop(vpath if vpath.exists() else Path(f'{rid}.json'), vdoc, kernel_lookup)
                     if not row_list:
@@ -448,6 +892,8 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                     n_label = f'n={max_n}' if min_n == max_n else f'n={min_n}–{max_n}'
                     has_sel = _selector_for(root, fam, rid) is not None
                     tabs = ['overview'] + (['layers'] if has_sel else []) + ['doctor', 'compare']
+                    fp_row = next((r for r in row_list if r.get('is_baseline')), None)
+                    fp_ok = fp_row['success'] if fp_row else max_n
                     reports.append({
                         'report_id': rid,
                         'run_id': vdoc['run_id'],
@@ -463,6 +909,10 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                         'n_entries': len(row_list),
                         'min_n': min_n,
                         'max_n': max_n,
+                        'fp_ok': fp_ok,
+                        'seed': vdoc.get('seed'),
+                        'hardware': row_list[0]['hardware'],
+                        'hardware_tier': row_list[0]['provenance']['hardware_tier'],
                         'has_selector': has_sel,
                         'is_primary': True,
                         'superseded_by': None,
@@ -490,11 +940,36 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             e['is_primary'] = rm['is_primary']
             e['superseded_by'] = rm['superseded_by']
 
-    reports.sort(key=lambda r: (not r['is_primary'], r['group'], -r['max_n'], r['benchmark']))
+    reports.sort(key=lambda r: (not r['is_primary'], -r['max_n'], -r['n_entries'], r['group'], r['benchmark']))
     entries.sort(key=lambda r: (not r['is_primary'], -r['n'], r['benchmark'], r['model'], -r['sr']))
 
     primary_reps = [r for r in reports if r['is_primary']]
     primary_report_id = max(primary_reps, key=lambda r: (r['max_n'], r['n_entries'], r['date']))['report_id'] if primary_reps else None
+
+    contexts = []
+    for r in primary_reps:
+        cid = f"{r['model_family']}__{r['benchmark'].lower().replace('-', '_')}"
+        is_plus = 'plus' in r['benchmark'].lower()
+        contexts.append({
+            'context_id': cid,
+            'report_id': r['report_id'],
+            'model': r['model'],
+            'model_family': r['model_family'],
+            'benchmark': r['benchmark'],
+            'task_set': r['task_set'],
+            'n': r['max_n'],
+            'fp_ok': r.get('fp_ok', r['max_n']),
+            'n_methods': r['n_entries'],
+            'group_by': 'perturbation' if is_plus else 'task',
+            'subtitle': '6 类扰动 × 12 局' if (is_plus and r['max_n'] == 72) else (f"{r['max_n']} 局同初态配对"),
+            'preview_5pct': (r.get('fp_ok') or 0) < 59,
+            'hardware': r.get('hardware'),
+            'hardware_tier': r.get('hardware_tier'),
+            'seed': r.get('seed'),
+            'date': r.get('date'),
+            'has_selector': r.get('has_selector', False),
+        })
+
     filters = {
         'models': sorted({e['model'] for e in entries}),
         'benchmarks': sorted({e['benchmark'] for e in entries}),
@@ -505,6 +980,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
         'schema_version': 'leaderboard.v1',
         'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'primary_report_id': primary_report_id,
+        'contexts': contexts,
         'filters': filters,
         'entries': entries,
         'kernels': kernels,
@@ -559,15 +1035,21 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
     root = Path(results_dir)
     path = root / f'{report_id}.json'
     data = _safe_load(path) if path.exists() else None
+    plat_run_dir: Path | None = None
+    plat_model_id: str | None = None
+    plat_suite: str | None = None
     if data is None and report_id.startswith('run_') and (root / 'platform').is_dir():
         for rep_file in sorted((root / 'platform').glob('*/report/report.json')):
             pdata = _safe_load(rep_file)
             if not pdata:
                 continue
-            for rid, _, vdoc in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
+            for rid, _, vdoc, m_id, s_id in _platform_report_to_closed_loop(rep_file.parents[1], pdata):
                 if rid == report_id:
                     path = Path(f'{report_id}.json')
                     data = vdoc
+                    plat_run_dir = rep_file.parents[1]
+                    plat_model_id = m_id
+                    plat_suite = s_id
                     break
             if data is not None:
                 break
@@ -584,13 +1066,19 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
     k_path = root / f'kernel_bench_{fam}_v1.json'
     attached_kernel = _safe_load(k_path) if (kind == 'closed_loop' and k_path.exists()) else None
 
-    # Strictly bind sample_videos ONLY to the exact n=100 report that generated them
     vid_path = root / 'sample_videos_manifest.json'
     sample_videos = []
     if report_id == 'closed_loop_vla_adapter_long_n100_v1' and vid_path.exists():
         sample_videos = (_safe_load(vid_path) or {}).get('videos') or []
 
-    # Factual paired failure summary (honest when step-level rescue handoff logs weren't run)
+    episodes_manifest, method_outcomes, task_breakdown = (
+        _collect_episode_records(
+            report_id, root, entries, sample_videos,
+            platform_run_dir=plat_run_dir, platform_model_id=plat_model_id, platform_suite=plat_suite,
+        )
+        if kind == 'closed_loop' else ([], {}, [])
+    )
+
     n10_by_method = {
         e['method_label']: e['paired']['n10']
         for e in entries
@@ -609,6 +1097,9 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         'kind': kind,
         'entries': entries,
         'raw': data,
+        'episodes_manifest': episodes_manifest,
+        'method_outcomes': method_outcomes,
+        'task_breakdown': task_breakdown,
         'attached_selector': attached_selector,
         'attached_kernel': attached_kernel,
         'sample_videos': sample_videos,
