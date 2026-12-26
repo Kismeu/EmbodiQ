@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import json
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +36,7 @@ METHOD_REGISTRY: dict[str, dict[str, Any]] = {
         'label': 'Uniform RTN (W4G128)', 'short_label': 'Uniform RTN', 'family': 'rtn',
         'precision': 'W4G128', 'weight_bits': 4, 'calibration_kind': 'none',
         'budget_bf16': 0.0, 'kernel_id': 'rtn_tinygemm', 'kernel_exact': True,
-        'protocol_note': '全候选层均匀 4-bit 舍入量化（免校准）',
+        'protocol_note': '全候选层均匀 4-bit 舍入量化（无需校准）',
     },
     'rtn_isolated_5pct': {
         'label': 'RTN W4 + 单层敏感度选层 (5% BF16)', 'short_label': 'RTN · 单层敏感度 5%', 'family': 'rtn_mixed',
@@ -71,7 +72,7 @@ METHOD_REGISTRY: dict[str, dict[str, Any]] = {
         'label': 'FP8 (E4M3)', 'short_label': 'FP8 E4M3', 'family': 'fp8',
         'precision': 'FP8 E4M3', 'weight_bits': 8, 'calibration_kind': 'none',
         'budget_bf16': 0.0, 'kernel_id': 'fp8_e4m3fn', 'kernel_exact': True,
-        'protocol_note': '权重与激活 E4M3 浮点量化（免校准）',
+        'protocol_note': '权重与激活 E4M3 浮点量化（无需校准）',
     },
     'smoothquant': {
         'label': 'SmoothQuant (W8A8 · 无死通道保护)', 'short_label': 'SmoothQuant · 无防护', 'family': 'smoothquant',
@@ -110,6 +111,26 @@ METHOD_REGISTRY: dict[str, dict[str, Any]] = {
         'protocol_note': '模块级消融',
     },
 }
+
+
+# Display order is shared by the coverage matrix and the paired benchmark view.
+CANONICAL_LABELS = {
+    'fp16': 'FP16（基线）',
+    'smoothquant': 'SmoothQuant (W8A8)',
+    'fp8': 'FP8 (E4M3)',
+    'rtn_fine_5pct': 'RTN W4 · 交互选层 5%',
+    'rtn_isolated_5pct': 'RTN W4 · 单层选层 5%',
+    'awq': 'AWQ (W4G128)',
+    'rtn_uniform': 'RTN (W4G128)',
+    'gptq': 'GPTQ (W4G128)',
+}
+METHOD_ALIASES = {
+    'fp_fp': 'fp16', 'smoothquant_guarded_512': 'smoothquant',
+    'awq_512': 'awq', 'rtn': 'rtn_uniform', 'gptq_512': 'gptq',
+}
+MODEL_NAMES = {'vla_adapter': 'VLA-Adapter', 'openvla': 'OpenVLA-7B', 'fastwam': 'FastWAM'}
+METHOD_REGISTRY['awq'] = {**METHOD_REGISTRY['awq_512'], 'protocol_note': '使用校准数据确定通道缩放比例'}
+METHOD_REGISTRY['rtn'] = METHOD_REGISTRY['rtn_uniform'].copy()
 
 
 def classify_hardware(device_name: str | None) -> str:
@@ -212,15 +233,8 @@ def _model_family(name: str) -> str:
     return Path(name).name.lower().split()[0] if name else 'unknown'
 
 
-def _clean_model(name: str) -> str:
-    low = name.lower()
-    if 'vla-adapter' in low or 'vla_adapter' in low:
-        return 'VLA-Adapter'
-    if 'openvla' in low:
-        return 'OpenVLA-7B'
-    if 'fastwam' in low:
-        return 'FastWAM'
-    return Path(name).name if '/' in name else name
+def _clean_model(name: str, family: str | None = None) -> str:
+    return MODEL_NAMES.get(family or _model_family(name), Path(name).name)
 
 
 def _clean_benchmark(raw_bench: str | None, suite: str | None) -> tuple[str, str]:
@@ -278,7 +292,7 @@ def _load_kernels(results_dir: Path) -> tuple[dict[tuple[str, str], dict[str, An
         device = data.get('device') or 'Unknown GPU'
         ckpt = data.get('checkpoint', path.stem)
         fam = _model_family(ckpt + ' ' + path.stem)
-        model = _clean_model(ckpt if fam != 'unknown' else path.stem)
+        model = _clean_model(ckpt, fam)
         res = data.get('results') or {}
         fp_p50 = (res.get('fp16') or {}).get('p50_ms')
         for kid, item in res.items():
@@ -316,8 +330,8 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
     if not isinstance(groups, dict) or not groups:
         return []
     raw_model = data.get('model') or data.get('checkpoint') or path.stem
-    model = _clean_model(raw_model)
     fam = _model_family(raw_model + ' ' + path.stem)
+    model = _clean_model(raw_model, fam)
     benchmark, task_set = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
     raw_device = data.get('device') or data.get('hardware')
     paired_map = data.get('paired_comparisons') if isinstance(data.get('paired_comparisons'), dict) else {}
@@ -331,6 +345,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
         if not isinstance(g, dict) or 'n' not in g or 'sr' not in g:
             continue
         meta = _method_meta(mid, g.get('label'))
+        canonical = METHOD_ALIASES.get(mid, mid)
         n = int(g['n'])
         success = int(g.get('success', round(float(g['sr']) * n)))
         sr = round(float(g['sr']), 4)
@@ -351,7 +366,10 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             n11, n10, n01, n00 = int(pc.get('n11', 0)), int(pc.get('n10', 0)), int(pc.get('n01', 0)), int(pc.get('n00', 0))
             pc_n = int(pc.get('n', n))
             raw_val = (pc.get('validation') or {}).get('status')
-            counts_ok = (n11 + n10 + n01 + n00) == pc_n
+            counts_ok = (min(n11, n10, n01, n00) >= 0 and n11 + n10 + n01 + n00 == pc_n == n
+                         and n11 + n01 == success and fp_sr is not None
+                         and n11 + n10 == groups[fp_key].get('success', round(float(fp_sr) * n))
+                         and groups[fp_key].get('n') == n)
             val_status = raw_val if raw_val else ('VALID' if counts_ok else 'UNVALIDATED')
             if not counts_ok:
                 val_status = 'INVALID'
@@ -361,7 +379,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             paired = {
                 'n': pc_n,
                 'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
-                'delta_sr': round(float(pc.get('delta_sr', 0.0)), 4),
+                'delta_sr': round(float(pc.get('delta_sr', (n01 - n10) / (n or 1))), 4),
                 'delta_ci95': [round(float(x), 4) for x in pc['delta_ci95']] if pc.get('delta_ci95') else None,
                 'p_value': round(float(pc['p_value']), 5) if pc.get('p_value') is not None else None,
                 'n10_tasks': n10_tasks,
@@ -386,6 +404,8 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'task_set': task_set,
             'hardware': hardware,
             'method_id': mid,
+            'canonical_id': canonical,
+            'canonical_label': CANONICAL_LABELS.get(canonical, meta['short_label']),
             'method_label': meta['label'],
             'short_label': meta.get('short_label') or meta['label'],
             'method_family': meta['family'],
@@ -412,6 +432,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'kernel_match': kernel_match,
             'provenance': {
                 'file': path.name,
+                'source': 'local' if data.get('source') == 'local' or data.get('run_id') else 'report',
                 'date': mtime,
                 'seed': data.get('seed'),
                 'validation_status': val_status,
@@ -462,9 +483,11 @@ def _collect_episode_records(
     platform_run_dir: Path | None = None,
     platform_model_id: str | None = None,
     platform_suite: str | None = None,
+    episode_rows: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, dict[str, Any]]], list[dict[str, Any]]]:
     """Extract canonical per-episode manifest, per-method outcomes, and task/perturbation breakdown."""
-    method_ids = [e['method_id'] for e in entries]
+    # Anchor initial states and task descriptions to FP16 even when it is listed last.
+    method_ids = [e['method_id'] for e in sorted(entries, key=lambda e: not e.get('is_baseline'))]
     if not method_ids:
         return [], {}, []
 
@@ -483,18 +506,30 @@ def _collect_episode_records(
     manifest_map: dict[str, dict[str, Any]] = {}
     method_outcomes: dict[str, dict[str, dict[str, Any]]] = {}
 
+    embedded: dict[str, dict[int, dict[str, Any]]] = {}
+    for row in episode_rows or []:
+        tid = row['task_id']
+        doc = embedded.setdefault(row['method'], {}).setdefault(tid, {
+            'task_id': tid, 'task_suite': entries[0]['task_set'],
+            'task_description': row.get('task_description', f'任务 {tid}'), 'episodes': [],
+        })
+        doc['episodes'].append({
+            'episode_idx': row['episode_idx'], 'success': row['success'],
+            'steps': row.get('steps'), 'status': row.get('status'),
+            'aux': {'initial_state_sha256': row['init_sha'], 'liberoplus': {'category': row.get('category')}},
+        })
+
     for mid in method_ids:
-        if platform_run_dir is not None and platform_model_id and platform_suite:
+        if embedded:
+            docs = embedded.get(mid, {}).values()
+        elif platform_run_dir is not None and platform_model_id and platform_suite:
             mdir = platform_run_dir / 'results' / mid / platform_model_id / platform_suite
-            task_files = sorted(mdir.glob('*_task*_results.json')) if mdir.is_dir() else []
+            docs = map(_safe_load, sorted(mdir.glob('*_task*_results.json')))
         else:
             rdir = results_dir / report_id / mid
-            task_files = sorted(rdir.rglob('*_task*_results.json')) if rdir.is_dir() else []
-        if not task_files:
-            continue
+            docs = map(_safe_load, sorted(rdir.rglob('*_task*_results.json')))
         out_for_method: dict[str, dict[str, Any]] = {}
-        for tf in task_files:
-            doc = _safe_load(tf)
+        for doc in docs:
             if not doc or not isinstance(doc.get('episodes'), list):
                 continue
             suite = str(doc.get('task_suite') or 'libero_10')
@@ -508,6 +543,14 @@ def _collect_episode_records(
                 aux = ep.get('aux') if isinstance(ep.get('aux'), dict) else {}
                 lp = aux.get('liberoplus') if isinstance(aux.get('liberoplus'), dict) else {}
                 cat = lp.get('category')
+                init_sha = str(aux.get('initial_state_sha256') or '')
+                if sid in manifest_map:
+                    ref = manifest_map[sid]
+                    if (init_sha and ref['init_sha'] not in (None, init_sha)) or ref['category'] != cat:
+                        # Never pair different states or perturbations under a common episode index.
+                        continue
+                    if init_sha and not ref['init_sha']:
+                        ref['init_sha'] = init_sha
                 if sid not in manifest_map:
                     manifest_map[sid] = {
                         'sample_id': sid,
@@ -519,7 +562,7 @@ def _collect_episode_records(
                         'category_label': PERTURBATION_LABELS.get(cat, cat) if cat else None,
                         'base_task_id': lp.get('base_task_id'),
                         'difficulty': lp.get('difficulty'),
-                        'init_sha': (str(aux.get('initial_state_sha256') or '')[:12]) or None,
+                        'init_sha': init_sha or None,
                     }
                 status = str(ep.get('status') or ('success' if ep.get('success') else 'timeout'))
                 ok = status == 'success' or bool(ep.get('success'))
@@ -633,6 +676,18 @@ def _collect_episode_records(
             'worst_delta': worst_delta,
             'methods': per_method,
         })
+
+    if has_categories:
+        for entry in entries:
+            rates = {}
+            for row in breakdown:
+                stats = row['methods'].get(entry['method_id'])
+                if stats and stats['n']:
+                    rates[row['row_key']] = {
+                        'label': row['label'], 'n': stats['n'], 'success': stats['success'],
+                        'sr': stats['sr'], 'n10': stats['n10'], 'fp_ok': stats['n11'] + stats['n10'],
+                    }
+            entry['perturbation_rates'] = rates
 
     return manifest, method_outcomes, breakdown
 
@@ -764,7 +819,12 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
     cells = doc.get('cells')
     if not isinstance(cells, list) or not cells:
         return []
-    from embodiq.core.compare import compare_runs
+    try:
+        from embodiq.core.compare import compare_runs
+    except ModuleNotFoundError as exc:
+        if exc.name != 'embodiq.core.compare':
+            raise
+        compare_runs = None  # Standalone snapshot without the pipeline package.
     by_pair: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for c in cells:
         if isinstance(c, dict) and c.get('model') and c.get('suite') and c.get('n_episodes'):
@@ -789,12 +849,20 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
                 'peak_vram_mib': round(float(nvml_gib) * 1024.0, 1) if nvml_gib is not None else None,
             }
             var_dir = run_dir / 'results' / mid / model_id
-            if mid != 'fp16' and (fp_dir / suite).is_dir() and (var_dir / suite).is_dir():
+            if compare_runs and mid != 'fp16' and (fp_dir / suite).is_dir() and (var_dir / suite).is_dir():
                 try:
                     paired[mid] = compare_runs(fp_dir, var_dir)
                 except Exception:
                     pass
         rid = f'run_{run_id}_{model_id}_{suite}' if len(by_pair) > 1 else f'run_{run_id}'
+        if compare_runs is None and 'fp16' in groups:
+            methods = [{'method_id': mid, 'is_baseline': mid == 'fp16'} for mid in groups]
+            manifest, outcomes, _ = _collect_episode_records(rid, run_dir, methods, [], run_dir, model_id, suite)
+            report = {'episodes_manifest': manifest, 'method_outcomes': outcomes, 'entries': methods}
+            for mid in groups.keys() - {'fp16'}:
+                cmp = compare_report_methods(report, 'fp16', mid)
+                if cmp['status'] == 'VALID' and cmp['n'] == groups[mid]['n']:
+                    paired[mid] = {key: cmp[key] for key in ('n', 'n11', 'n10', 'n01', 'n00', 'delta_sr', 'delta_ci95', 'p_value')}
         virtual = {
             'schema': 'closed_loop_v1',
             'status': 'completed',
@@ -807,6 +875,84 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
         }
         out.append((rid, run_dir / 'report' / 'report.json', virtual, model_id, suite))
     return out
+
+
+def _benchmark_views(contexts: list[dict[str, Any]], entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Index only primary reports. Missing matrix cells represent unmeasured combinations."""
+    by_benchmark: dict[str, list[dict[str, Any]]] = {}
+    models = list(dict.fromkeys(c['model'] for c in contexts))
+    reports: dict[str, dict[str, dict[str, Any]]] = {}
+    labels = {}
+    totals: dict[str, int] = {}
+    for c in contexts:
+        by_benchmark.setdefault(c['benchmark'], []).append(c)
+    for e in entries:
+        if not e['is_primary']:
+            continue
+        key = e['canonical_id']
+        labels.setdefault(key, e['canonical_label'])
+        methods = reports.setdefault(e['report_id'], {})
+        # Prefer the standardized 512-frame variant when a legacy alias also exists.
+        if key not in methods or e['method_id'].endswith('_512'):
+            methods[key] = e
+        totals[e['benchmark']] = totals.get(e['benchmark'], 0) + e['n']
+
+    order = {key: i for i, key in enumerate(CANONICAL_LABELS)}
+    methods = sorted(labels, key=lambda key: (order.get(key, len(order)), key))
+    benchmarks, matrix, shifts = [], [], []
+    priority = {'LIBERO-Long': 0, 'LIBERO-Plus': 1}
+    fields = ('model', 'model_family', 'report_id', 'n', 'fp_ok', 'n_methods', 'date', 'hardware', 'hardware_tier', 'seed')
+    for name in sorted(by_benchmark, key=lambda b: (priority.get(b, 2), b)):
+        group = by_benchmark[name]
+        bid = re.sub(r'[^\w]+', '_', name.lower()).strip('_')
+        perturbed = group[0]['group_by'] == 'perturbation'
+        samples = group[0]['n']
+        categories = max((len(e.get('perturbation_rates', {}))
+                          for e in reports[group[0]['report_id']].values()), default=0)
+        subtitle = f'{samples} 局'
+        if name == 'LIBERO-Long':
+            subtitle = '10 个长程任务'
+        elif categories:
+            subtitle = f'{categories} 类环境扰动 · {samples} 局'
+        benchmarks.append({
+            'benchmark_id': bid, 'benchmark': name, 'is_perturbed': perturbed, 'subtitle': subtitle,
+            'models': [{k: c[k] for k in fields} for c in group], 'total_paired_runs': totals[name],
+        })
+        rows = []
+        for key in methods:
+            cells = {}
+            for c in group:
+                entry = reports[c['report_id']].get(key)
+                if entry:
+                    cells[c['model']] = {k: entry[k] for k in ('id', 'report_id', 'method_id', 'sr', 'n')}
+            rows.append({'canonical_id': key, 'label': labels[key], 'cells': cells})
+        matrix.append({'benchmark_id': bid, 'benchmark': name, 'models': models, 'rows': rows})
+
+    plus = {c['model']: c for c in by_benchmark.get('LIBERO-Plus', [])}
+    for c in by_benchmark.get('LIBERO-Long', []):
+        other = plus.get(c['model'])
+        if not other:
+            continue
+        clean, perturbed = reports[c['report_id']], reports[other['report_id']]
+        rows = []
+        for key in methods:
+            if key not in clean or key not in perturbed:
+                continue
+            a, b = clean[key], perturbed[key]
+            rows.append({
+                'canonical_id': key, 'label': labels[key], 'is_baseline': a['is_baseline'],
+                'clean_sr': a['sr'], 'perturbed_sr': b['sr'], 'drop_pp': round(100 * (a['sr'] - b['sr']), 2),
+                'clean_n10': (a['paired'] or {}).get('n10'), 'clean_fp_ok': c['fp_ok'],
+                'perturbed_n10': (b['paired'] or {}).get('n10'), 'perturbed_fp_ok': other['fp_ok'],
+                'clean_method_id': a['method_id'], 'perturbed_method_id': b['method_id'],
+            })
+        shifts.append({'model': c['model'], 'model_family': c['model_family'], 'clean_report_id': c['report_id'],
+                       'perturbed_report_id': other['report_id'], 'rows': rows})
+    return {
+        'benchmarks': benchmarks, 'cross_model_matrix': matrix, 'clean_to_perturbed': shifts,
+        'scale_summary': {'n_models': len(models), 'n_benchmarks': len(benchmarks),
+                          'n_methods': len(methods), 'total_paired_episodes': sum(totals.values())},
+    }
 
 
 def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
@@ -830,9 +976,11 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
             row_list = _extract_closed_loop(path, data, kernel_lookup)
             if not row_list:
                 continue
+            if row_list[0]['benchmark'] == 'LIBERO-Plus' or data.get('episode_rows'):
+                _collect_episode_records(path.stem, root, row_list, [], episode_rows=data.get('episode_rows'))
             entries.extend(row_list)
             raw_model = data.get('model') or data.get('checkpoint') or path.stem
-            model_name = _clean_model(raw_model)
+            model_name = row_list[0]['model']
             fam = _model_family(raw_model + ' ' + path.stem)
             bench_name, ts = _clean_benchmark(data.get('benchmark'), data.get('task_suite') or data.get('suite'))
             ns = [r['n'] for r in row_list]
@@ -884,7 +1032,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
                         e['provenance']['file'] = f'platform/{rep_file.parents[1].name}/report/report.json'
                     entries.extend(row_list)
                     raw_model = vdoc.get('model') or rid
-                    model_name = _clean_model(raw_model)
+                    model_name = row_list[0]['model']
                     fam = _model_family(raw_model + ' ' + rid)
                     bench_name, ts = _clean_benchmark(vdoc.get('benchmark'), vdoc.get('task_suite'))
                     ns = [r['n'] for r in row_list]
@@ -981,6 +1129,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
         'generated_at': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
         'primary_report_id': primary_report_id,
         'contexts': contexts,
+        **_benchmark_views(contexts, entries),
         'filters': filters,
         'entries': entries,
         'kernels': kernels,
@@ -1075,6 +1224,7 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         _collect_episode_records(
             report_id, root, entries, sample_videos,
             platform_run_dir=plat_run_dir, platform_model_id=plat_model_id, platform_suite=plat_suite,
+            episode_rows=data.get('episode_rows'),
         )
         if kind == 'closed_loop' else ([], {}, [])
     )
@@ -1088,7 +1238,7 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         'mode': 'paired_only',
         'total_n10': sum(n10_by_method.values()),
         'n10_by_method': n10_by_method,
-        'note': '当前报告已完成逐局配对退化统计（未运行 FP16 逐步接管重放；如需定位具体不可逆步，请对失败回合执行 embodiq rescue）。',
+        'note': '当前报告已完成逐局配对退化统计（未运行 FP16 逐步接管重放；如需定位具体不可逆步，请对失败的局执行 embodiq rescue）。',
     }
 
     return {

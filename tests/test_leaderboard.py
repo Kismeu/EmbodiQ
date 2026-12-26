@@ -62,6 +62,8 @@ def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
 
     custom = next(e for e in board['entries'] if e['method_id'] == 'my_custom_w4')
     assert custom['method_label'] == 'MyCustom W4'
+    assert (custom['canonical_id'], custom['canonical_label']) == ('my_custom_w4', 'MyCustom W4')
+    assert board['benchmarks'][0]['benchmark_id'] == 'simpler'
     assert custom['paired']['n10_tasks'] == [3]
     assert custom['paired']['gate']['status'] == 'insufficient'  # 1/80 UCB ~0.058 > 0.05
     assert custom['provenance']['hardware_tier'] == 'edge'
@@ -76,9 +78,7 @@ def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
 
 
 def test_real_workspace_results_aggregate():
-    results_dir = Path('/workspace/embodiq/results')
-    if not results_dir.exists():
-        return
+    results_dir = Path(__file__).resolve().parents[1] / 'results'
     board = build_leaderboard(results_dir)
     assert len(board['entries']) == 19
     assert 'VLA-Adapter' in board['filters']['models']
@@ -136,3 +136,90 @@ def test_completed_platform_run_auto_enters_leaderboard(tmp_path: Path):
     assert var['paired']['n10'] == 1 and var['paired']['n11'] == 2
     rep = build_report('run_user_run_001', tmp_path)
     assert rep is not None and len(rep['entries']) == 2
+
+
+def test_benchmark_views_and_perturbations():
+    root = Path(__file__).resolve().parents[1] / 'results'
+    board = build_leaderboard(root)
+    assert not board['errors']
+    assert board['scale_summary'] == {
+        'n_models': 2, 'n_benchmarks': 2, 'n_methods': 8, 'total_paired_episodes': 1496,
+    }
+    assert {k['model'] for k in board['kernels']} == {'VLA-Adapter', 'OpenVLA-7B'}
+    clean, plus = board['benchmarks']
+    assert [clean['benchmark_id'], plus['benchmark_id']] == ['libero_long', 'libero_plus']
+    assert [clean['total_paired_runs'], plus['total_paired_runs']] == [920, 576]
+    assert [m['n'] for m in clean['models']] == [100, 40]
+    assert plus['is_perturbed'] and plus['subtitle'] == '6 类环境扰动 · 72 局'
+    long_matrix, plus_matrix = board['cross_model_matrix']
+    assert len(long_matrix['rows']) == 8
+    assert set(long_matrix['rows'][0]['cells']) == {'VLA-Adapter', 'OpenVLA-7B'}
+    assert 'OpenVLA-7B' in plus_matrix['models'] and 'OpenVLA-7B' not in plus_matrix['rows'][0]['cells']
+    shift, = board['clean_to_perturbed']
+    assert shift['model'] == 'VLA-Adapter' and len(shift['rows']) == 8
+    fine = next(r for r in shift['rows'] if r['canonical_id'] == 'rtn_fine_5pct')
+    assert (fine['clean_n10'], fine['clean_fp_ok'], fine['perturbed_n10'], fine['perturbed_fp_ok']) == (3, 95, 4, 42)
+    assert fine['drop_pp'] == 33.28
+    detail = build_report(shift['perturbed_report_id'], root)
+    for e in board['entries']:
+        assert e['canonical_id'] and e['canonical_label']
+        if e['benchmark'] == 'LIBERO-Plus':
+            rates = e['perturbation_rates']
+            assert rates == next(d for d in detail['entries'] if d['method_id'] == e['method_id'])['perturbation_rates']
+            assert len(rates) == 6 and all(r['n'] == 12 and r['label'] for r in rates.values())
+            assert sum(r['success'] for r in rates.values()) == e['success']
+            assert sum(r['fp_ok'] for r in rates.values()) == 42
+            assert sum(r['n10'] for r in rates.values()) == e['paired']['n10']
+
+
+def test_alias_alignment_and_primary_only_totals(tmp_path):
+    assert build_leaderboard(tmp_path)['scale_summary']['n_models'] == 0
+    for name, bench, n, methods in [
+        ('old', 'libero', 4, ['fp16', 'old_method']),
+        ('long', 'libero', 20, ['fp_fp', 'rtn', 'gptq_512', 'awq', 'smoothquant']),
+        ('plus', 'liberoplus', 8, ['fp16', 'rtn_uniform', 'gptq', 'awq_512', 'smoothquant_guarded_512']),
+    ]:
+        doc = {'model': 'fastwam', 'benchmark': bench, 'groups': {m: {'n': n, 'sr': 0.5} for m in methods}}
+        (tmp_path / f'{name}.json').write_text(json.dumps(doc))
+    (tmp_path / 'kernel_bench_fastwam_v1.json').write_text(json.dumps({
+        'checkpoint': '/checkpoints/folder', 'results': {'fp16': {'p50_ms': 10}},
+    }))
+    board = build_leaderboard(tmp_path)
+    assert board['kernels'][0]['model'] == 'FastWAM'
+    assert board['scale_summary']['total_paired_episodes'] == 140
+    assert board['scale_summary']['n_methods'] == 5
+    shift, = board['clean_to_perturbed']
+    assert shift['clean_report_id'] == 'long'
+    assert [r['canonical_id'] for r in shift['rows']] == ['fp16', 'smoothquant', 'awq', 'rtn_uniform', 'gptq']
+    assert shift['rows'][3]['clean_method_id'] == 'rtn' and shift['rows'][3]['perturbed_method_id'] == 'rtn_uniform'
+    assert shift['rows'][3]['clean_n10'] is None
+
+
+def test_embedded_episodes_pair_against_baseline_by_full_state_and_category(tmp_path):
+    rows = [
+        {'method': method, 'task_id': 1, 'episode_idx': i, 'init_sha': f'common-prefix-{i}',
+         'success': method == 'fp_fp', 'steps': 20, 'category': 'Light Conditions'}
+        for method in ('rtn', 'fp_fp') for i in range(3)
+    ]
+    submission = {
+        'schema': 'closed_loop_v1', 'model': 'MyVLA', 'benchmark': 'LIBERO-Plus', 'source': 'local',
+        'groups': {'rtn': {'n': 3, 'sr': 0, 'success': 0}, 'fp_fp': {'n': 3, 'sr': 1, 'success': 3}},
+        'paired_comparisons': {'rtn': {'n': 3, 'n11': 0, 'n10': 3, 'n01': 0, 'n00': 0}},
+        'episode_rows': rows,
+    }
+    path = tmp_path / 'submission.json'
+    path.write_text(json.dumps(submission))
+    board = build_leaderboard(tmp_path)
+    variant = next(e for e in board['entries'] if not e['is_baseline'])
+    assert variant['provenance']['source'] == 'local'
+    assert variant['perturbation_rates']['Light Conditions']['n10'] == 3
+    report = build_report('submission', tmp_path)
+    assert compare_report_methods(report, 'fp_fp', 'rtn')['status'] == 'VALID'
+
+    rows[0]['init_sha'] = 'common-prefix-9'
+    rows[1]['category'] = 'Robot Initial States'
+    path.write_text(json.dumps(submission))
+    report = build_report('submission', tmp_path)
+    comparison = compare_report_methods(report, 'fp_fp', 'rtn')
+    assert comparison['status'] == 'PARTIAL' and comparison['n10'] == 1
+    assert len(comparison['missing_b']) == 2 and not comparison['missing_a']

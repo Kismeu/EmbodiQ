@@ -21,6 +21,32 @@
     return {...board, entries};
   }
 
+  // The shared app script provides the same pairing and gate calculations as the UI.
+  function compare(rep, query) {
+    const a = query.get('a')?.trim() || 'fp16';
+    const b = query.get('b')?.trim() || rep.entries.find(e => !e.is_baseline)?.method_id || a;
+    const limit = Number(query.get('risk_limit')?.trim() || .05);
+    if (a === b) return {status:'INVALID', a, b, error:'请选择两个不同的方案进行逐局对照'};
+    const c = compareMethodsLocal(rep, a, b);
+    if (!c) return {status:'UNAVAILABLE', exact_episodes:false, a, b, error:'缺少可配对的逐局记录。'};
+    const {n, n11, n10, n01, n00, aOk, bOk} = c;
+    const manifest = c.exact ? rep.episodes_manifest : [];
+    const ids = manifest.map(item => item.sample_id);
+    const gate = c.ea.is_baseline && evaluateGate({paired:c}, limit);
+    const rounded = v => v == null ? null : +v.toFixed(4);
+    return {
+      status: !c.exact ? 'SUMMARY_ONLY' : !n ? 'UNPAIRED' : n === ids.length ? 'VALID' : 'PARTIAL',
+      exact_episodes:c.exact, a, b, a_label:c.ea.short_label, b_label:c.eb.short_label,
+      expected_n:c.exact ? ids.length : n, n, n11, n10, n01, n00, a_ok:aOk, b_ok:bOk,
+      loss_rate_vs_a:aOk ? rounded(n10/aOk) : null, delta_sr:rounded(c.deltaSr),
+      delta_ci95:c.deltaCi95?.map(rounded) ?? null, p_value:c.pValue == null ? null : +c.pValue.toFixed(5),
+      gate_vs_fp16:gate ? {status:gate.status, crr:gate.crr, ucb95:gate.ucb, n_fp_ok:gate.nFpOk, limit} : null,
+      buckets:Object.fromEntries(Object.entries(c.buckets).map(([key,items]) => [key,items.map(item => item.sample_id)])),
+      missing_a:ids.filter(id => !rep.method_outcomes[a][id]),
+      missing_b:ids.filter(id => rep.method_outcomes[a][id] && !rep.method_outcomes[b][id])
+    };
+  }
+
   const json = (body, status = 200) => Response.json(body, {status});
   const missing = () => json({error: '快照中没有对应记录。'}, 404);
   const fetchFile = window.fetch.bind(window);
@@ -40,11 +66,14 @@
       case '/api/gpus': return json({gpus: [data.capabilities.default_gpu]});
       case '/api/gpu-memory': return json({status: 'demo', memory: null, message: '只读快照不读取实时显存'});
     }
-    const report = pathname.match(/^\/api\/reports\/([^/]+)$/);
+    const report = pathname.match(/^\/api\/reports\/([^/]+)(\/compare)?$/);
     const run = pathname.match(/^\/api\/runs\/([^/]+)(\/report)?$/);
     if (report) {
       const id = decodeURIComponent(report[1]);
-      if (Object.hasOwn(data.report_details, id)) return json(data.report_details[id]);
+      if (Object.hasOwn(data.report_details, id)) {
+        const rep = data.report_details[id];
+        return json(report[2] ? compare(rep, searchParams) : rep);
+      }
     }
     if (run) {
       const id = decodeURIComponent(run[1]);

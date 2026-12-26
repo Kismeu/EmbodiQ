@@ -20,14 +20,14 @@ const empty = msg => `<p class="empty">${esc(msg)}</p>`;
 const unique = list => [...new Set(list)];
 
 const METHOD_NAMES = {
-  fp16: 'FP16 基线',
+  fp16: 'FP16（基线）',
   bf16: 'BF16 基线',
-  fp_fp: 'FP16 基线',
-  rtn: 'Uniform RTN',
-  rtn_uniform: 'Uniform RTN',
+  fp_fp: 'FP16（基线）',
+  rtn: 'RTN',
+  rtn_uniform: 'RTN',
   rtn_mixed: 'RTN · 混合精度配方',
-  rtn_fine_5pct: 'RTN · 跨层交互 5%',
-  rtn_isolated_5pct: 'RTN · 单层敏感度 5%',
+  rtn_fine_5pct: 'RTN W4 · 交互选层 5%',
+  rtn_isolated_5pct: 'RTN W4 · 单层选层 5%',
   gptq: 'GPTQ',
   gptq_512: 'GPTQ',
   awq: 'AWQ',
@@ -36,10 +36,10 @@ const METHOD_NAMES = {
   smoothquant: 'SmoothQuant',
   smoothquant_guarded_512: 'SmoothQuant',
   smoothquant_fine_5pct: 'SmoothQuant · 交互 5%',
-  rtn_tinygemm: 'RTN W4 · TinyGEMM 打包核',
-  rtn_triton: 'RTN W4 · Triton 融合核',
-  smoothquant_int8: 'SmoothQuant · INT8 算子核',
-  fp8_e4m3fn: 'FP8 · E4M3FN 算子核'
+  rtn_tinygemm: 'W4 · TinyGEMM',
+  rtn_triton: 'W4 · Triton',
+  smoothquant_int8: 'W8A8 · INT8 GEMM',
+  fp8_e4m3fn: 'FP8 · E4M3'
 };
 
 const TIER_LABELS = {
@@ -69,6 +69,17 @@ const SCENE_LABELS = {
   heldout: '独立验证集'
 };
 
+// Six LIBERO-Plus perturbation families, shortened to fit table headers.
+const PERTURB_SHORT = {
+  'Background Textures': '背景纹理', 'Camera Viewpoints': '相机视角', 'Language Perturbations': '语言改写',
+  'Light Conditions': '光照变化', 'Objects Layout': '物体布局', 'Robot Initial States': '初态偏移'
+};
+const PERTURB_SHORT_BY_LABEL = {
+  '背景纹理变化': '背景纹理', '相机视角偏移': '相机视角', '语言指令改写': '语言改写',
+  '光照条件变化': '光照变化', '物体初始布局': '物体布局', '机械臂初态偏移': '初态偏移'
+};
+const shortPerturb = (key, label) => PERTURB_SHORT[key] || PERTURB_SHORT_BY_LABEL[label] || label || key;
+
 function prettyMethod(id, fallback) {
   if (fallback && fallback !== id && !fallback.includes('_')) return fallback;
   if (!id) return '-';
@@ -76,7 +87,7 @@ function prettyMethod(id, fallback) {
 }
 
 function shortMethod(row) {
-  return row?.short_label || METHOD_NAMES[row?.method_id] || prettyMethod(row?.method_id, row?.method_label);
+  return row?.canonical_label || row?.short_label || METHOD_NAMES[row?.method_id] || prettyMethod(row?.method_id, row?.method_label);
 }
 
 function prettyScene(id) {
@@ -98,20 +109,15 @@ function minZeroEpisodes(limit) {
   return Math.ceil(Math.log(0.05) / Math.log(1 - limit));
 }
 
-/* ---------- Statistical & Pairing Helpers ---------- */
+/* Statistical and pairing helpers */
 function binomCdf(k, n, p) {
   if (p <= 0) return 1;
   if (p >= 1) return k >= n ? 1 : 0;
   const lp = Math.log(p), lq = Math.log(1 - p);
-  const logFact = m => {
-    let s = 0;
-    for (let i = 2; i <= m; i++) s += Math.log(i);
-    return s;
-  };
-  const ln = logFact(n);
-  let total = 0;
+  let logChoose = 0, total = 0;
   for (let i = 0; i <= k; i++) {
-    total += Math.exp(ln - logFact(i) - logFact(n - i) + i * lp + (n - i) * lq);
+    total += Math.exp(logChoose + i * lp + (n - i) * lq);
+    logChoose += Math.log((n-i)/(i+1));
   }
   return Math.min(1, total);
 }
@@ -119,14 +125,14 @@ function binomCdf(k, n, p) {
 function clopperPearsonUcb95(k, n) {
   if (!(n > 0)) return null;
   if (k >= n) return 1;
-  if (k <= 0) return 1 - Math.pow(0.05, 1 / n);
+  if (k <= 0) return +(1 - Math.pow(0.05, 1 / n)).toFixed(4);
   let lo = k / n, hi = 1;
   for (let i = 0; i < 50; i++) {
     const mid = 0.5 * (lo + hi);
     if (binomCdf(k, n, mid) > 0.05) lo = mid;
     else hi = mid;
   }
-  return hi;
+  return +hi.toFixed(4);
 }
 
 function exactMcnemarP(n10, n01) {
@@ -139,12 +145,12 @@ function pairedDeltaCi95(n10, n01, n) {
   if (!(n > 0)) return null;
   const delta = (n01 - n10) / n;
   const v = Math.max(0, ((n01 + n10) - Math.pow(n01 - n10, 2) / n)) / (n * n);
-  const half = 1.959964 * Math.sqrt(v);
+  const half = 1.959963984540054 * Math.sqrt(v);
   return [Math.max(-1, delta - half), Math.min(1, delta + half)];
 }
 
 function evaluateGate(row, limit) {
-  if (row.is_baseline) return {status: 'baseline', label: '基线', icon: '·', tone: '', tip: '原版全精度对照基线'};
+  if (row.is_baseline) return {status: 'baseline', label: '—', icon: '·', tone: '', tip: '原版全精度对照基线'};
   const p = row.paired;
   if (!p || row.provenance?.validation_status === 'INVALID' || p.gate?.status === 'invalid') {
     return {status: 'invalid', label: '未配对', icon: '!', tone: 'warn', tip: '缺少有效的同初态逐局配对记录'};
@@ -153,7 +159,7 @@ function evaluateGate(row, limit) {
   const pre = p.gates_by_limit?.[key];
   const nFpOk = pre?.n_fp_ok ?? ((p.n11 || 0) + (p.n10 || 0));
   const n10 = p.n10 ?? 0;
-  const crr = nFpOk > 0 ? n10 / nFpOk : null;
+  const crr = nFpOk > 0 ? +(n10 / nFpOk).toFixed(4) : null;
   const ucb = pre?.ucb95 ?? (nFpOk > 0 ? clopperPearsonUcb95(n10, nFpOk) : null);
   const status = pre?.status ?? (
     nFpOk <= 0 ? 'insufficient'
@@ -165,19 +171,19 @@ function evaluateGate(row, limit) {
     return {
       status, crr, ucb, nFpOk,
       label: '通过', icon: '✓', tone: 'pass',
-      tip: `原任务退化 ${n10}/${nFpOk} (${pct(crr, 1)})，95% 单侧上界 ${pct(ucb, 1)} ≤ ${limPct}%`
+      tip: `退化 ${n10}/${nFpOk} (${pct(crr, 1)})，95% 单侧上界 ${pct(ucb, 1)} ≤ ${limPct}%`
     };
   }
   if (status === 'fail') {
     return {
       status, crr, ucb, nFpOk,
-      label: '超限', icon: '✕', tone: 'fail',
-      tip: `原任务退化 ${n10}/${nFpOk} (${pct(crr, 1)})，超出 ${limPct}% 容忍门限`
+      label: '退化超标', icon: '✕', tone: 'fail',
+      tip: `退化 ${n10}/${nFpOk} (${pct(crr, 1)})，超出 ${limPct}% 的允许值`
     };
   }
   return {
     status: 'insufficient', crr, ucb, nFpOk,
-    label: '样本不足', icon: '?', tone: 'warn',
+    label: '样本不够', icon: '?', tone: 'warn',
     tip: `退化 ${n10}/${nFpOk} (${pct(crr, 1)})，95% 单侧上界 ${pct(ucb, 1)} > ${limPct}%（零退化需 ≥${minZeroEpisodes(limit)} 个 FP16 成功局）`
   };
 }
@@ -187,7 +193,6 @@ let caps = null;
 let boardData = null;
 const reportCache = new Map();
 const doctorCache = new Map();
-let activeContextId = '';
 let activeReportId = '';
 let riskLimit = 0.05;
 let filterBits = '';
@@ -195,7 +200,7 @@ let filterCalib = '';
 let filterMaxVramGib = null;
 let filterMaxLatMs = null;
 let showCi = false;
-let sortField = 'sr';
+let sortField = '';
 let sortDir = -1;
 
 let h2hA = 'fp16';
@@ -205,7 +210,7 @@ let paretoAxis = 'peak_vram';
 let fragilitySort = 'drop';
 let kernelModelFamily = '';
 
-let integrateMode = 'checkpoint';
+let integrateMode = 'report';
 let activeContractIdx = 0;
 let lastScannedModels = [];
 let savedRecipePreselect = null;
@@ -259,7 +264,8 @@ function compareMethodsLocal(rep, methodA, methodB) {
   const outA = outcomes[methodA];
   const outB = outcomes[methodB];
 
-  if (manifest.length && outA && outB) {
+  if (!ea || !eb) return null;
+  if (manifest.length && Object.keys(outA || {}).length && Object.keys(outB || {}).length) {
     const buckets = {n11: [], n10: [], n01: [], n00: []};
     for (const item of manifest) {
       const ra = outA[item.sample_id], rb = outB[item.sample_id];
@@ -345,11 +351,7 @@ function gpuBarSvg(usedPct, level = 'ok') {
 async function refreshTopGpuStatus() {
   const pill = $('gpu-pill');
   const pop = $('gpu-popover');
-  if (readOnly) {
-    pill.innerHTML = '<span class="status-dot readonly-dot"></span>只读快照';
-    pop.innerHTML = '<p class="pop-note">离线快照模式不轮询实时显卡；在服务器运行 <code>embodiq web</code> 后可实时监控多卡显存并并行跑分。</p>';
-    return;
-  }
+  if (readOnly) return;
   try {
     const dev = await api('gpus');
     const list = dev.gpus || [];
@@ -410,44 +412,6 @@ document.addEventListener('click', e => {
   }
 });
 
-/* ---------- URL State Sync ---------- */
-function syncLeaderboardUrl() {
-  const p = new URLSearchParams();
-  if (activeContextId) p.set('ctx', activeContextId);
-  if (riskLimit !== 0.05) p.set('tol', String(riskLimit));
-  if (filterBits) p.set('bits', filterBits);
-  if (filterCalib) p.set('calib', filterCalib);
-  if (h2hA && h2hA !== 'fp16') p.set('a', h2hA);
-  if (h2hB) p.set('b', h2hB);
-  if (paretoAxis !== 'peak_vram') p.set('axis', paretoAxis);
-  const qs = p.toString();
-  history.replaceState(null, '', '#leaderboard' + (qs ? '?' + qs : ''));
-}
-
-/* ---------- VIEW 1: LEADERBOARD & EDITORIAL SECTIONS ---------- */
-function buildContexts(board) {
-  if (board.contexts?.length) return board.contexts;
-  const primary = (board.reports || []).filter(r => r.is_primary !== false);
-  return primary.map(r => ({
-    context_id: `${r.model_family}__${r.benchmark.toLowerCase().replaceAll('-', '_')}`,
-    report_id: r.report_id,
-    model: r.model,
-    model_family: r.model_family,
-    benchmark: r.benchmark,
-    task_set: r.task_set,
-    n: r.max_n,
-    fp_ok: r.fp_ok ?? r.max_n,
-    n_methods: r.n_entries,
-    group_by: r.benchmark.toLowerCase().includes('plus') ? 'perturbation' : 'task',
-    subtitle: r.benchmark.toLowerCase().includes('plus') ? '6 类扰动 × 12 局' : `${r.max_n} 局同初态配对`,
-    preview_5pct: (r.fp_ok ?? r.max_n) < 59,
-    hardware: r.hardware,
-    hardware_tier: r.hardware_tier,
-    seed: r.seed,
-    date: r.date
-  }));
-}
-
 function rowMatchesFilters(row) {
   if (row.is_baseline) return true;
   if (filterBits === '8' && row.weight_bits !== 8) return false;
@@ -465,1027 +429,605 @@ function rowMatchesFilters(row) {
   return true;
 }
 
-function pairedMicroBarHtml(row) {
-  const p = row.paired;
-  if (!p || row.is_baseline) return '<span class="muted-txt">基线参照</span>';
-  const total = Math.max(1, (p.n11 || 0) + (p.n10 || 0) + (p.n01 || 0) + (p.n00 || 0));
-  const segs = [
-    [p.n11 || 0, '#1baf7a'],
-    [p.n10 || 0, '#e66432'],
-    [p.n01 || 0, '#2874d4'],
-    [p.n00 || 0, '#d4d2ca']
-  ].filter(([c]) => c > 0);
-  let x = 0;
-  const gap = segs.length > 1 ? 1 : 0;
-  const avail = 68 - gap * (segs.length - 1);
-  const rects = segs.map(([c, col], idx) => {
-    const w = Math.max(1.5, (c / total) * avail);
-    const rx = x;
-    x += w + (idx < segs.length - 1 ? gap : 0);
-    return `<rect x="${rx.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="7" fill="${col}"/>`;
-  }).join('');
-  const fpOk = (p.n11 || 0) + (p.n10 || 0);
-  return `<span class="micro-pair" title="同成 ${p.n11} · 退化 ${p.n10} · 新增 ${p.n01} · 同败 ${p.n00}">
-    <svg class="micro-svg" viewBox="0 0 68 7" aria-hidden="true">${rects}</svg>
-    <span class="tnum">${p.n10} / ${fpOk}</span>
-  </span>`;
-}
-
-function renderContextTabs(contexts) {
-  $('context-tabs').innerHTML = contexts.map(c => {
-    const active = c.context_id === activeContextId;
-    const minNeed = minZeroEpisodes(riskLimit);
-    const shortSample = (c.fp_ok || c.n) < minNeed;
-    return `<button type="button" role="tab" class="ctx-tab" aria-selected="${active}" data-ctx="${esc(c.context_id)}">
-      <div class="ctx-top">
-        <span class="ctx-title">${esc(c.model)} · ${esc(c.benchmark)}</span>
-        ${shortSample ? `<span class="neutral-tag" title="当前 FP16 成功 ${c.fp_ok} 局，低于 ≤${Math.round(riskLimit * 100)}% 门控零退化所需的 ${minNeed} 局统计下限">样本 n=${c.n}</span>` : `<span class="neutral-tag">${c.n_methods} 种配置</span>`}
-      </div>
-      <div class="ctx-meta">${esc(c.subtitle)} · ${c.n_methods} 种精度方案同台配对</div>
-    </button>`;
-  }).join('');
-
-  for (const btn of all('#context-tabs .ctx-tab')) {
-    btn.onclick = async () => {
-      activeContextId = btn.dataset.ctx;
-      const ctx = contexts.find(x => x.context_id === activeContextId);
-      activeReportId = ctx.report_id;
-      h2hA = 'fp16';
-      h2hB = '';
-      kernelModelFamily = ctx.model_family;
-      syncLeaderboardUrl();
-      await renderActiveContext();
-    };
-  }
-}
-
-function renderProtocolBar(ctx, rep) {
-  const raw = rep?.raw || {};
-  const entries = rep?.entries || [];
-  const base = entries.find(e => e.is_baseline);
-  const tier = TIER_LABELS[ctx.hardware_tier] || ctx.hardware_tier || '';
-  const sel = rep?.attached_selector;
-  const scopeCount = sel?.candidate_layers || (sel?.params ? Object.keys(sel.params).length : null);
-  $('context-protocol').innerHTML = `
-    <div class="protocol-facts">
-      <span>同初态逐局校验 <b>通过 (${ctx.n} 局)</b></span>
-      ${base ? `<span>FP16 成功基数 <b>${base.success} / ${base.n} 局</b></span>` : ''}
-      ${raw.seed != null ? `<span>随机种子 <b>seed=${esc(raw.seed)}</b></span>` : ''}
-      ${scopeCount ? `<span>候选量化线性层 <b>${scopeCount} 层</b></span>` : ''}
-      ${ctx.hardware ? `<span>实测硬件 <b>${esc(ctx.hardware)}</b>${tier ? ` (${esc(tier)})` : ''}</span>` : ''}
-    </div>
-    <span>更新于 ${esc(ctx.date || '-')}</span>
-  `;
-}
-
-function renderLeaderboardTable(rep) {
-  const allRows = (rep?.entries || []).filter(rowMatchesFilters);
-  const baseline = allRows.find(r => r.is_baseline);
-  const variants = allRows.filter(r => !r.is_baseline);
-
-  const getter = {
-    sr: r => r.sr ?? -1,
-    delta: r => r.paired?.delta_sr ?? -99,
-    lost: r => r.paired?.n10 ?? 9999,
-    vram: r => r.kernel?.peak_vram_mib ?? 1e9,
-    p95: r => r.kernel?.p95_ms ?? 1e9
-  }[sortField] || (r => r.sr ?? -1);
-
-  variants.sort((a, b) => {
-    const va = getter(a), vb = getter(b);
-    if (va !== vb) return sortDir * (va - vb);
-    return (a.paired?.n10 ?? 999) - (b.paired?.n10 ?? 999);
-  });
-
-  const ordered = [...(baseline ? [baseline] : []), ...variants];
-  const cols = [
-    {key: null, label: '#', cls: 'rank-cell'},
-    {key: null, label: '量化方案', cls: ''},
-    {key: 'sr', label: '成功率', cls: 'num'},
-    {key: 'delta', label: '相对 FP16 (pp)', cls: 'num'},
-    {key: 'lost', label: '原任务退化 (配对构成)', cls: ''},
-    {key: null, label: `退化门控 (≤${Math.round(riskLimit * 100)}%)`, cls: ''},
-    {key: 'vram', label: '核峰值显存', cls: 'num'},
-    {key: 'p95', label: '单步核 P95', cls: 'num'},
-    {key: null, label: '操作', cls: 'num'}
-  ];
-
-  $('scores').tHead.innerHTML = `<tr>${cols.map(c => {
-    if (!c.key) return `<th class="${c.cls}">${esc(c.label)}</th>`;
-    const active = sortField === c.key;
-    const arrow = active ? (sortDir < 0 ? '↓' : '↑') : '';
-    return `<th class="${c.cls}"><button type="button" data-sort="${c.key}">${esc(c.label)}${arrow ? ` <span>${arrow}</span>` : ''}</button></th>`;
-  }).join('')}</tr>`;
-
-  let rank = 0;
-  $('scores').tBodies[0].innerHTML = ordered.map(r => {
-    const isBase = r.is_baseline;
-    if (!isBase) rank++;
-    const gate = evaluateGate(r, riskLimit);
-    const vramMib = r.kernel?.peak_vram_mib;
-    const p95Ms = r.kernel?.p95_ms;
-    const isRefKernel = r.kernel_match === 'reference';
-    const ciHtml = showCi && r.ci95 ? `<span class="ci-sub">${pct(r.ci95[0], 1)} ~ ${pct(r.ci95[1], 1)}</span>` : '';
-    const dCi = r.paired?.delta_ci95;
-    const sigStar = (!isBase && dCi && (dCi[0] > 0 || dCi[1] < 0)) ? '*' : '';
-    const dCiHtml = (!isBase && showCi && dCi) ? `<span class="ci-sub">${signedPp(dCi[0], 1)} ~ ${signedPp(dCi[1], 1)}</span>` : '';
-
-    return `<tr class="clickable-row ${isBase ? 'baseline-row' : ''}" data-method="${esc(r.method_id)}">
-      <td class="rank-cell">${isBase ? '基线' : rank}</td>
-      <td>
-        <div class="method-cell">
-          <span class="method-name">${esc(shortMethod(r))}</span>
-          <span class="neutral-tag">${esc(r.precision)}</span>
-        </div>
-      </td>
-      <td class="num"><strong>${pct(r.sr, 1)}</strong>${ciHtml}</td>
-      <td class="num">${isBase ? '-' : `${signedPp(r.paired?.delta_sr, 1)}${sigStar}${dCiHtml}`}</td>
-      <td class="pair-jump" data-pair-b="${esc(r.method_id)}">${pairedMicroBarHtml(r)}</td>
-      <td title="${esc(gate.tip)}">
-        ${isBase ? '<span class="muted-txt">参照基准</span>' : `<span class="gate-status"><span class="gate-icon ${gate.tone}">${gate.icon}</span>${esc(gate.label)}</span>`}
-      </td>
-      <td class="num" title="${isRefKernel ? '共享同架构 W4 TinyGEMM 算子参考实测' : '该精度独立算子实测'}">
-        ${vramMib != null ? `${num(vramMib / 1024, 2)} GiB${isRefKernel ? '<span class="ref-mark" title="W4 算子参考值">参</span>' : ''}` : '<span class="muted-txt">未实测</span>'}
-      </td>
-      <td class="num">
-        ${p95Ms != null ? `${num(p95Ms, 0)} ms${isRefKernel ? '<span class="ref-mark" title="W4 算子参考值">参</span>' : ''}` : '<span class="muted-txt">未实测</span>'}
-      </td>
-      <td class="num">
-        <button type="button" class="watch-pill" data-inspect="${esc(r.method_id)}">${isBase ? '矩阵' : '▶ 诊断'}</button>
-      </td>
-    </tr>`;
-  }).join('') || `<tr><td colspan="9">${empty('当前筛选或预算条件下无匹配方案，请放宽筛选条件。')}</td></tr>`;
-
-  $('count').textContent = `共展示 ${ordered.length} 种精度配置（样本 n=${rep?.entries?.[0]?.n ?? 0}）`;
-
-  for (const btn of all('#scores thead button[data-sort]')) {
-    btn.onclick = () => {
-      const k = btn.dataset.sort;
-      if (sortField === k) sortDir = -sortDir;
-      else {
-        sortField = k;
-        sortDir = (k === 'vram' || k === 'p95' || k === 'lost') ? 1 : -1;
-      }
-      renderLeaderboardTable(rep);
-    };
-  }
-
-  for (const tr of all('#scores tbody tr[data-method]')) {
-    tr.onclick = e => {
-      const pairCell = e.target.closest('[data-pair-b]');
-      const mid = tr.dataset.method;
-      if (pairCell && mid !== 'fp16') {
-        h2hA = 'fp16';
-        h2hB = mid;
-        h2hBucket = 'n10';
-        renderHeadToHead(rep);
-        renderFragilityDotPlot(rep);
-        $('h2h-section').scrollIntoView({behavior: 'smooth', block: 'start'});
-        return;
-      }
-      location.hash = `#method?report=${encodeURIComponent(rep.report_id)}&method=${encodeURIComponent(mid)}&tol=${riskLimit}`;
-    };
-  }
-}
-
-/* ---------- Section A: Head-to-Head ---------- */
-function renderHeadToHead(rep) {
-  const entries = rep?.entries || [];
-  if (entries.length < 2) {
-    $('h2h-card').innerHTML = empty('当前报告不足 2 个方案，无法进行逐局对照。');
-    return;
-  }
-  const ids = entries.map(e => e.method_id);
-  if (!ids.includes(h2hA)) h2hA = entries.find(e => e.is_baseline)?.method_id || ids[0];
-  if (!ids.includes(h2hB) || h2hB === h2hA) {
-    h2hB = ids.includes('rtn_uniform') && h2hA !== 'rtn_uniform'
-      ? 'rtn_uniform'
-      : (ids.find(x => x !== h2hA) || ids[0]);
-  }
-
-  $('h2h-a').innerHTML = entries.map(e => `<option value="${esc(e.method_id)}" ${e.method_id === h2hA ? 'selected' : ''}>${esc(shortMethod(e))}</option>`).join('');
-  $('h2h-b').innerHTML = entries.map(e => `<option value="${esc(e.method_id)}" ${e.method_id === h2hB ? 'selected' : ''}>${esc(shortMethod(e))}</option>`).join('');
-
-  // Dynamic quick preset pairs
-  const presets = [];
-  if (ids.includes('fp16') && ids.includes('rtn_uniform')) presets.push(['fp16', 'rtn_uniform', 'FP16 vs Uniform RTN']);
-  if (ids.includes('fp16') && ids.includes('rtn_fine_5pct')) presets.push(['fp16', 'rtn_fine_5pct', 'FP16 vs 跨层交互 5%']);
-  if (ids.includes('rtn_isolated_5pct') && ids.includes('rtn_fine_5pct')) presets.push(['rtn_isolated_5pct', 'rtn_fine_5pct', '单层敏感度 5% vs 跨层交互 5%']);
-  if (ids.includes('gptq_512') && ids.includes('awq_512')) presets.push(['gptq_512', 'awq_512', 'GPTQ vs AWQ']);
-  if (ids.includes('fp16') && ids.includes('fp8')) presets.push(['fp16', 'fp8', 'FP16 vs FP8 E4M3']);
-
-  $('h2h-presets').innerHTML = presets.map(([pa, pb, label]) =>
-    `<button type="button" class="quick-chip ${h2hA === pa && h2hB === pb ? 'active' : ''}" data-pa="${pa}" data-pb="${pb}">${esc(label)}</button>`
-  ).join('');
-  for (const chip of all('#h2h-presets .quick-chip')) {
-    chip.onclick = () => {
-      h2hA = chip.dataset.pa;
-      h2hB = chip.dataset.pb;
-      h2hBucket = 'n10';
-      syncLeaderboardUrl();
-      renderHeadToHead(rep);
-      renderFragilityDotPlot(rep);
-    };
-  }
-
-  const cmp = compareMethodsLocal(rep, h2hA, h2hB);
-  if (!cmp) {
-    $('h2h-card').innerHTML = empty('所选两组方案缺少逐局日志，无法反推任意方案间的逐局交集。');
-    return;
-  }
-
-  const aIsBase = Boolean(cmp.ea?.is_baseline);
-  const lostTitle = aIsBase ? '原任务退化 n10' : `仅 ${shortMethod(cmp.ea)} 成功`;
-  const gainTitle = aIsBase ? '翻转新增 n01' : `仅 ${shortMethod(cmp.eb)} 成功`;
-
-  // If current bucket is empty and another divergence bucket has items, keep user choice only if clicked
-  if (!['n10', 'n01', 'n11', 'n00'].includes(h2hBucket)) h2hBucket = 'n10';
-
-  const total = Math.max(1, cmp.n);
-  const segDefs = [
-    {k: 'n11', c: cmp.n11, col: '#1baf7a'},
-    {k: 'n10', c: cmp.n10, col: '#e66432'},
-    {k: 'n01', c: cmp.n01, col: '#2874d4'},
-    {k: 'n00', c: cmp.n00, col: '#d4d2ca'}
-  ].filter(s => s.c > 0);
-
-  const barW = 860;
-  const barGap = segDefs.length > 1 ? 3 : 0;
-  const availBarW = barW - barGap * (segDefs.length - 1);
-  let curX = 0;
-  const svgSegs = segDefs.map((s, idx) => {
-    const w = Math.max(3, (s.c / total) * availBarW);
-    const rx = curX;
-    curX += w + (idx < segDefs.length - 1 ? barGap : 0);
-    return `<rect x="${rx.toFixed(1)}" y="18" width="${w.toFixed(1)}" height="14" rx="3.5" fill="${s.col}"/>`;
-  }).join('');
-
-  let tolSvg = '';
-  if (aIsBase && cmp.aOk > 0) {
-    const allowedLost = riskLimit * cmp.aOk;
-    const tx = Math.min(barW - 4, Math.max(4, ((cmp.n11 + allowedLost) / total) * barW));
-    const anchor = tx > barW - 120 ? 'end' : tx < 120 ? 'start' : 'middle';
-    tolSvg = `
-      <line x1="${tx.toFixed(1)}" y1="13" x2="${tx.toFixed(1)}" y2="37" stroke="#111110" stroke-width="2"/>
-      <text x="${tx.toFixed(1)}" y="10" text-anchor="${anchor}" font-size="12" font-weight="500" fill="#111110">≤${Math.round(riskLimit * 100)}% 容忍线 (${num(allowedLost, 1)} 局)</text>
-    `;
-  }
-
-  const bucketMeta = [
-    {
-      k: 'n11', sq: 'sq-both', title: '双方同成 n11', count: cmp.n11,
-      sub: `占全部样本 ${pct(cmp.n11 / total, 1)}`
-    },
-    {
-      k: 'n10', sq: 'sq-lost', title: lostTitle, count: cmp.n10,
-      sub: cmp.aOk > 0 ? `占 ${shortMethod(cmp.ea)} 成功局 ${pct(cmp.n10 / cmp.aOk, 1)}` : '0.0%'
-    },
-    {
-      k: 'n01', sq: 'sq-gain', title: gainTitle, count: cmp.n01,
-      sub: `占全部样本 ${pct(cmp.n01 / total, 1)}`
-    },
-    {
-      k: 'n00', sq: 'sq-none', title: '双方同败 n00', count: cmp.n00,
-      sub: `占全部样本 ${pct(cmp.n00 / total, 1)}`
-    }
-  ];
-
-  const items = cmp.buckets[h2hBucket] || [];
-  const grouped = new Map();
-  for (const ep of items) {
-    const gKey = ep.category ? ep.category : `task_${ep.task_id}`;
-    const gTitle = ep.category
-      ? `${ep.category_label || ep.category} (${ep.category})`
-      : `任务 ${ep.task_id} · ${ep.task_description}`;
-    if (!grouped.has(gKey)) grouped.set(gKey, {title: gTitle, list: []});
-    grouped.get(gKey).list.push(ep);
-  }
-  const sortedGroups = [...grouped.values()].sort((a, b) => b.list.length - a.list.length);
-
-  const outA = rep.method_outcomes?.[h2hA] || {};
-  const outB = rep.method_outcomes?.[h2hB] || {};
-
-  const episodesHtml = !cmp.exact
-    ? '<p class="empty">该外部报告仅含汇总配对表，未附带单局明细文件。</p>'
-    : !sortedGroups.length
-      ? `<p class="empty">当前分桶（${esc(bucketMeta.find(b => b.k === h2hBucket)?.title)}）共有 0 局。</p>`
-      : sortedGroups.map(g => `<div class="ep-group">
-          <div class="ep-group-head">
-            <strong>${esc(g.title)}</strong>
-            <span>${g.list.length} 局</span>
-          </div>
-          <div class="ep-chips">
-            ${g.list.slice(0, 24).map(ep => {
-              const aOk = outA[ep.sample_id]?.ok;
-              const bOk = outB[ep.sample_id]?.ok;
-              const vids = findEpisodeVideos(rep, h2hA, h2hB, ep.task_id, ep.episode_idx);
-              const hasVid = Boolean(vids.videoA || vids.videoB);
-              return `<button type="button" class="ep-pill" data-sample="${esc(ep.sample_id)}">
-                <span class="mono">T${ep.task_id}·E${ep.episode_idx}</span>
-                <span>A <i class="sq ${aOk ? 'sq-both' : 'sq-none'}"></i></span>
-                <span>B <i class="sq ${bOk ? 'sq-both' : 'sq-none'}"></i></span>
-                ${hasVid ? '<span class="vid-tag">▶ 双视频</span>' : '<span>查看</span>'}
-              </button>`;
-            }).join('')}
-          </div>
-        </div>`).join('');
-
-  $('h2h-card').innerHTML = `
-    <div class="h2h-bar-wrap">
-      <svg class="h2h-svg" viewBox="0 0 ${barW} 40" role="img" aria-label="同初态四桶配对构成比例">
-        ${svgSegs}
-        ${tolSvg}
-      </svg>
-    </div>
-    <div class="bucket-grid">
-      ${bucketMeta.map(b => `<button type="button" class="bucket-tab ${h2hBucket === b.k ? 'active' : ''}" data-bucket="${b.k}">
-        <span class="bucket-title"><i class="sq ${b.sq}"></i>${esc(b.title)}</span>
-        <span class="bucket-count">${b.count}</span>
-        <span class="bucket-sub">${esc(b.sub)}</span>
-      </button>`).join('')}
-    </div>
-    <div class="h2h-stats-line">
-      <span>净成功率差 ΔSR (${esc(shortMethod(cmp.eb))} - ${esc(shortMethod(cmp.ea))}) = <strong class="tnum">${signedPp(cmp.deltaSr, 2)} pp</strong>${cmp.deltaCi95 ? ` [95% CI ${signedPp(cmp.deltaCi95[0], 1)}, ${signedPp(cmp.deltaCi95[1], 1)}]` : ''} · 双侧精确 McNemar <span class="tnum">p = ${num(cmp.pValue, 4)}</span></span>
-      <span>配对校验：${cmp.n} / ${rep.episodes_manifest?.length || cmp.n} 局同初态对齐</span>
-    </div>
-    <div class="h2h-episodes">${episodesHtml}</div>
-  `;
-
-  for (const b of all('#h2h-card .bucket-tab')) {
-    b.onclick = () => {
-      h2hBucket = b.dataset.bucket;
-      renderHeadToHead(rep);
-    };
-  }
-  for (const epBtn of all('#h2h-card .ep-pill')) {
-    epBtn.onclick = () => {
-      location.hash = `#replay?report=${encodeURIComponent(rep.report_id)}&sample=${encodeURIComponent(epBtn.dataset.sample)}&a=${encodeURIComponent(h2hA)}&b=${encodeURIComponent(h2hB)}&bucket=${encodeURIComponent(h2hBucket)}`;
-    };
-  }
-}
-
-$('h2h-a').onchange = async () => {
-  h2hA = $('h2h-a').value;
-  if (h2hB === h2hA) {
-    const rep = await getReportDetail(activeReportId);
-    h2hB = rep.entries.find(e => e.method_id !== h2hA)?.method_id || h2hA;
-  }
-  syncLeaderboardUrl();
-  const rep = await getReportDetail(activeReportId);
-  renderHeadToHead(rep);
-  renderFragilityDotPlot(rep);
+/* Benchmark scope and shareable analysis state */
+let bench, view, model, expanded, analysisReport;
+const groups = {
+  n11: ['都成功', '#cfe8d9'], n10: ['退化', '#e66432'],
+  n01: ['新增成功', '#2874d4'], n00: ['都失败', '#e6e4dd']
 };
-
-$('h2h-b').onchange = async () => {
-  h2hB = $('h2h-b').value;
-  if (h2hA === h2hB) {
-    const rep = await getReportDetail(activeReportId);
-    h2hA = rep.entries.find(e => e.method_id !== h2hB)?.method_id || h2hB;
-  }
-  syncLeaderboardUrl();
-  const rep = await getReportDetail(activeReportId);
-  renderHeadToHead(rep);
-  renderFragilityDotPlot(rep);
+const tones = {baseline:'#111110', pass:'#138a52', insufficient:'#85837c', fail:'#e66432', invalid:'#85837c'};
+const rowsFor = id => boardData.entries.filter(r => r.report_id === id);
+const link = (page, params) => `#${page}?${new URLSearchParams(params)}`;
+const methodUrl = (e, extra = {}) => link('method', {report:e.report_id, method:e.method_id, tol:riskLimit, ...extra});
+const replayUrl = (r, sample, a, b, bucket) => link('replay', {report:r.report_id, sample, a, b, bucket, tol:riskLimit});
+const methodName = r => r.canonical_label?.replace(/ \([^()]+\)$/, '') || shortMethod(r);
+const shared = r => r.kernel_match === 'reference' ? '†' : '';
+const costs = {
+  peak_vram: r => r.kernel?.peak_vram_mib == null ? null : r.kernel.peak_vram_mib / 1024,
+  kernel_p95: r => r.kernel?.p95_ms,
+  weights: r => r.weights_mib == null ? null : r.weights_mib / 1024,
+  query_p50: r => r.query_p50_ms
 };
-
-$('h2h-swap').onclick = async () => {
-  [h2hA, h2hB] = [h2hB, h2hA];
-  syncLeaderboardUrl();
-  const rep = await getReportDetail(activeReportId);
-  renderHeadToHead(rep);
-  renderFragilityDotPlot(rep);
-};
-
-/* ---------- Section B: Gate-Aware Deployable Cost Pareto (Single-Source SVG) ---------- */
-function renderCostPareto(rep) {
-  const entries = rep?.entries || [];
-  const axisSpecs = {
-    peak_vram: {
-      label: '核实测峰值显存 (GiB)',
-      unit: 'GiB',
-      digits: 2,
-      get: r => r.kernel?.peak_vram_mib != null ? r.kernel.peak_vram_mib / 1024 : null
-    },
-    kernel_p95: {
-      label: '单步核耗时 P95 (ms)',
-      unit: 'ms',
-      digits: 0,
-      get: r => r.kernel?.p95_ms ?? null
-    },
-    weights: {
-      label: '静态权重体积 (GiB)',
-      unit: 'GiB',
-      digits: 2,
-      get: r => (r.weights_mib ?? r.kernel?.weights_mib) != null ? (r.weights_mib ?? r.kernel?.weights_mib) / 1024 : null
-    },
-    query_p50: {
-      label: '闭环步均查询耗时 P50 (ms)',
-      unit: 'ms',
-      digits: 1,
-      get: r => r.query_p50_ms ?? null
-    }
-  };
-  const spec = axisSpecs[paretoAxis] || axisSpecs.peak_vram;
-  const measured = [];
-  const unmeasured = [];
-  for (const r of entries) {
-    const x = spec.get(r);
-    if (Number.isFinite(x) && Number.isFinite(r.sr)) measured.push({row: r, x, y: r.sr, gate: evaluateGate(r, riskLimit)});
-    else unmeasured.push(shortMethod(r));
-  }
-
-  const tray = $('pareto-unmeasured');
-  if (unmeasured.length) {
-    tray.hidden = false;
-    tray.textContent = `当前坐标轴未实测（不跨物理量回退补数）：${unmeasured.join('、')}`;
-  } else {
-    tray.hidden = true;
-  }
-
-  if (!measured.length) {
-    $('pareto-svg-host').innerHTML = empty('当前指标暂无同口径实测数据。');
-    return;
-  }
-
-  const W = 940, H = 330, padL = 58, padR = 130, padT = 26, padB = 46;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  const xs = measured.map(p => p.x), ys = measured.map(p => p.y);
-  let minX = Math.min(...xs), maxX = Math.max(...xs);
-  if (maxX - minX < 1e-6) { minX *= 0.85; maxX *= 1.15 || 1; }
-  else { const dx = (maxX - minX) * 0.12; minX = Math.max(0, minX - dx); maxX += dx; }
-
-  let minY = Math.max(0, Math.floor((Math.min(...ys) - 0.06) * 20) / 20);
-  let maxY = Math.min(1.0, Math.ceil((Math.max(...ys) + 0.04) * 20) / 20);
-  if (maxY - minY < 0.15) minY = Math.max(0, maxY - 0.2);
-
-  const sx = v => padL + ((v - minX) / (maxX - minX || 1)) * plotW;
-  const sy = v => padT + (1 - (v - minY) / (maxY - minY || 1)) * plotH;
-
-  // Stepped Gate-Aware Pareto Frontier (lower cost X, higher SR Y) among gate-passing + baseline
-  const eligible = measured
-    .filter(p => p.row.is_baseline || p.gate.status === 'pass')
-    .sort((a, b) => a.x - b.x || b.y - a.y);
-  const frontier = [];
-  let bestY = -1;
-  for (const p of eligible) {
-    if (p.y > bestY + 1e-6) {
-      frontier.push(p);
-      bestY = p.y;
-    }
-  }
-  let frontierPath = '';
-  if (frontier.length >= 2) {
-    const cmds = [`M ${sx(frontier[0].x).toFixed(1)} ${sy(frontier[0].y).toFixed(1)}`];
-    for (let i = 1; i < frontier.length; i++) {
-      const prev = frontier[i - 1], cur = frontier[i];
-      cmds.push(`L ${sx(cur.x).toFixed(1)} ${sy(prev.y).toFixed(1)}`);
-      cmds.push(`L ${sx(cur.x).toFixed(1)} ${sy(cur.y).toFixed(1)}`);
-    }
-    frontierPath = `<path d="${cmds.join(' ')}" fill="none" stroke="#111110" stroke-width="2" />`;
-  }
-
-  const basePt = measured.find(p => p.row.is_baseline);
-  const baseLine = basePt
-    ? `<line x1="${padL}" y1="${sy(basePt.y).toFixed(1)}" x2="${W - padR}" y2="${sy(basePt.y).toFixed(1)}" stroke="#85837c" stroke-dasharray="4 4" stroke-width="1"/>`
-    : '';
-
-  // Y gridlines
-  const yTicks = 4;
-  const grids = [];
-  for (let i = 0; i <= yTicks; i++) {
-    const v = minY + ((maxY - minY) * i) / yTicks;
-    const py = sy(v).toFixed(1);
-    grids.push(`<line x1="${padL}" y1="${py}" x2="${W - padR}" y2="${py}" stroke="#e6e4dd" stroke-width="1"/>`);
-    grids.push(`<text x="${padL - 10}" y="${Number(py) + 4}" text-anchor="end" font-size="12" fill="#85837c" class="tnum">${pct(v, 0)}</text>`);
-  }
-  const xTicks = 5;
-  for (let i = 0; i <= xTicks; i++) {
-    const v = minX + ((maxX - minX) * i) / xTicks;
-    const px = sx(v).toFixed(1);
-    grids.push(`<text x="${px}" y="${H - 18}" text-anchor="middle" font-size="12" fill="#85837c" class="tnum">${num(v, spec.digits)}</text>`);
-  }
-
-  // Group identical/near-identical coordinates so shared kernel points list cleanly without overlap
-  const clusters = [];
-  for (const p of measured) {
-    const px = sx(p.x), py = sy(p.y);
-    const hit = clusters.find(c => Math.hypot(c.px - px, c.py - py) < 12);
-    if (hit) hit.items.push(p);
-    else clusters.push({px, py, items: [p]});
-  }
-  // Nudge vertical label Y positions to avoid text collisions
-  clusters.sort((a, b) => a.py - b.py);
-  for (let i = 1; i < clusters.length; i++) {
-    if (Math.abs(clusters[i].px - clusters[i - 1].px) < 130 && clusters[i].py - clusters[i - 1].labelY < 16) {
-      clusters[i].labelY = clusters[i - 1].labelY + 16;
-    } else {
-      clusters[i].labelY = clusters[i].py;
-    }
-    if (i === 1 && clusters[0].labelY == null) clusters[0].labelY = clusters[0].py;
-  }
-  if (clusters.length === 1) clusters[0].labelY = clusters[0].py;
-
-  const shapeFor = (p, cx, cy) => {
-    const r = p.row;
-    const passOrBase = r.is_baseline || p.gate.status === 'pass';
-    const fail = p.gate.status === 'fail';
-    const fill = r.is_baseline ? '#111110' : passOrBase ? '#1baf7a' : fail ? '#ffffff' : '#ffffff';
-    const stroke = r.is_baseline ? '#111110' : passOrBase ? '#138a52' : fail ? '#c93838' : '#85837c';
-    if (fail) {
-      return `<g stroke="${stroke}" stroke-width="2"><line x1="${cx - 5}" y1="${cy - 5}" x2="${cx + 5}" y2="${cy + 5}"/><line x1="${cx + 5}" y1="${cy - 5}" x2="${cx - 5}" y2="${cy + 5}"/></g>`;
-    }
-    if (r.budget_bf16 > 0) {
-      return `<polygon points="${cx},${cy - 6} ${cx + 6},${cy} ${cx},${cy + 6} ${cx - 6},${cy}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`;
-    }
-    if (r.weight_bits === 8) {
-      return `<polygon points="${cx},${cy - 6} ${cx + 6},${cy + 5} ${cx - 6},${cy + 5}" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`;
-    }
-    return `<circle cx="${cx}" cy="${cy}" r="5.5" fill="${fill}" stroke="${stroke}" stroke-width="1.8"/>`;
-  };
-
-  const nodesHtml = clusters.map(c => {
-    const lead = c.items[0];
-    const names = c.items.map(x => shortMethod(x.row)).join(' / ');
-    const tip = c.items.map(x => `${shortMethod(x.row)}: 成功率 ${pct(x.y, 1)}, ${spec.label} ${num(x.x, spec.digits)} ${spec.unit}, 门控${x.gate.label}`).join(' | ');
-    const ly = (c.labelY ?? c.py) + 4;
-    return `<g class="pareto-node click-ptr" data-method="${esc(lead.row.method_id)}">
-      <title>${esc(tip)}</title>
-      ${shapeFor(lead, c.px.toFixed(1), c.py.toFixed(1))}
-      <text x="${(c.px + 10).toFixed(1)}" y="${ly.toFixed(1)}" font-size="12.5" fill="${lead.gate.status === 'fail' ? '#85837c' : '#111110'}">${esc(names)}</text>
-    </g>`;
+const sortValues = {...costs, sr:r => r.sr, delta:r => r.delta_sr, lost:r => r.paired?.n10};
+const gateFor = r => evaluateGate(r, riskLimit);
+function conclusion(r, dotOnly = false) {
+  const g = gateFor(r);
+  if (r.is_baseline && !dotOnly) return '—';
+  return `<span class="decision ${g.status}" title="${esc(g.tip)}"><i></i>${dotOnly ? '' : g.label}</span>`;
+}
+function pairedBar(p, full = false) {
+  if (!p?.n) return '';
+  let start = 0;
+  const bars = Object.entries(groups).map(([key,[label,color]]) => {
+    const x = start;
+    start += p[key];
+    return `<rect x="${x}" width="${p[key]}" height="8" fill="${color}"><title>${label} ${p[key]} 局</title></rect>`;
   }).join('');
-
-  $('pareto-svg-host').innerHTML = `
-    <div class="chart-legend-bar">
-      <span><strong>黑色阶梯线</strong>：当前退化容忍 (≤${Math.round(riskLimit * 100)}%) 下的可部署成本前沿</span>
-      <span>● 基线/W4 通过 　◆ 混合精度 　▲ 8-bit 　○ 样本不足 　✕ 退化超限</span>
-    </div>
-    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="部署成本与成功率帕累托前沿">
-      ${grids.join('')}
-      ${baseLine}
-      ${frontierPath}
-      ${nodesHtml}
-      <text x="${padL + plotW / 2}" y="${H - 2}" text-anchor="middle" font-size="12.5" fill="#52514c">${esc(spec.label)}</text>
-    </svg>
-  `;
-
-  for (const g of all('#pareto-svg-host .pareto-node')) {
-    g.onclick = () => {
-      location.hash = `#method?report=${encodeURIComponent(rep.report_id)}&method=${encodeURIComponent(g.dataset.method)}&tol=${riskLimit}`;
-    };
-  }
-}
-
-/* ---------- Section C: Task / Perturbation Vulnerability Dot-Plot ---------- */
-function renderFragilityDotPlot(rep) {
-  const rows = [...(rep?.task_breakdown || [])];
-  if (!rows.length) {
-    $('fragility-host').innerHTML = empty('当前报告未包含分任务或分扰动逐局明细。');
-    return;
-  }
-  const isPerturb = rows[0].group_by === 'perturbation';
-  const focusMethod = h2hB && h2hB !== 'fp16' ? h2hB : (rep.entries.find(e => !e.is_baseline)?.method_id || 'fp16');
-  const focusEntry = rep.entries.find(e => e.method_id === focusMethod);
-
-  $('fragility-sub').textContent = isPerturb
-    ? `按 6 类 LIBERO-Plus 环境扰动拆分（每类 12 局）：空心圆为 FP16 基线，橙色叉号为当前对照方案 ${shortMethod(focusEntry)}。`
-    : `按 ${rows.length} 个长程操作任务拆分：空心圆为 FP16 基线，橙色叉号为当前对照方案 ${shortMethod(focusEntry)}。`;
-
-  rows.sort((a, b) => {
-    if (fragilitySort === 'fp') return (a.fp_sr ?? 1) - (b.fp_sr ?? 1);
-    const da = a.methods?.[focusMethod]?.delta_sr ?? a.worst_delta ?? 0;
-    const db = b.methods?.[focusMethod]?.delta_sr ?? b.worst_delta ?? 0;
-    return da - db || (a.worst_delta ?? 0) - (b.worst_delta ?? 0);
-  });
-
-  $('fragility-host').innerHTML = `
-    <div class="fragility-list">
-      <div class="frag-head-bar">
-        <span>◯ FP16 基线 　✕ ${esc(shortMethod(focusEntry))} 　· 同台其余量化方案</span>
-        <span>基线 SR / 方案退化局数</span>
-      </div>
-      ${rows.map(r => {
-        const mInfo = r.methods?.[focusMethod];
-        const otherDots = Object.entries(r.methods || {})
-          .filter(([mid]) => mid !== 'fp16' && mid !== focusMethod && Number.isFinite(r.methods[mid]?.sr))
-          .map(([mid, info]) => {
-            const x = 12 + info.sr * 476;
-            return `<circle cx="${x.toFixed(1)}" cy="14" r="3.2" fill="#b8b5ab"><title>${esc(prettyMethod(mid))}: ${pct(info.sr, 1)}</title></circle>`;
-          }).join('');
-        const fpX = Number.isFinite(r.fp_sr) ? 12 + r.fp_sr * 476 : null;
-        const bX = Number.isFinite(mInfo?.sr) ? 12 + mInfo.sr * 476 : null;
-        const connectLine = (fpX != null && bX != null && Math.abs(fpX - bX) > 2)
-          ? `<line x1="${fpX.toFixed(1)}" y1="14" x2="${bX.toFixed(1)}" y2="14" stroke="${mInfo.sr < r.fp_sr ? '#e66432' : '#2874d4'}" stroke-width="2" opacity="0.55"/>`
-          : '';
-        const firstSample = mInfo?.n10_sample_ids?.[0];
-        return `<div class="frag-row">
-          <div class="frag-title">
-            <strong>${esc(r.label)}</strong>
-            <small title="${esc(r.subtitle)}">${esc(r.subtitle)}</small>
-          </div>
-          <div>
-            <svg class="frag-svg" viewBox="0 0 500 28">
-              <line x1="12" y1="14" x2="488" y2="14" stroke="#e6e4dd" stroke-width="1.5"/>
-              ${[0, 0.25, 0.5, 0.75, 1].map(t => `<line x1="${(12 + t * 476).toFixed(1)}" y1="10" x2="${(12 + t * 476).toFixed(1)}" y2="18" stroke="#e6e4dd"/>`).join('')}
-              ${connectLine}
-              ${otherDots}
-              ${fpX != null ? `<circle cx="${fpX.toFixed(1)}" cy="14" r="5" fill="#ffffff" stroke="#111110" stroke-width="2"><title>FP16 基线: ${pct(r.fp_sr, 1)}</title></circle>` : ''}
-              ${bX != null ? `<g stroke="#e66432" stroke-width="2.2"><title>${esc(shortMethod(focusEntry))}: ${pct(mInfo.sr, 1)}</title><line x1="${(bX - 4.5).toFixed(1)}" y1="9.5" x2="${(bX + 4.5).toFixed(1)}" y2="18.5"/><line x1="${(bX + 4.5).toFixed(1)}" y1="9.5" x2="${(bX - 4.5).toFixed(1)}" y2="18.5"/></g>` : ''}
-            </svg>
-          </div>
-          <div class="frag-stats tnum">
-            <span>FP16 ${pct(r.fp_sr, 0)}</span>
-            <span class="${(mInfo?.n10 || 0) > 0 ? 'bad-txt' : 'muted-txt'}">丢 ${mInfo?.n10 ?? 0}/${r.fp_ok}</span>
-            ${firstSample ? `<button type="button" class="watch-pill" data-jump-sample="${esc(firstSample)}" data-jump-b="${esc(focusMethod)}">▶</button>` : ''}
-          </div>
-        </div>`;
-      }).join('')}
-    </div>
-  `;
-
-  for (const btn of all('#fragility-host [data-jump-sample]')) {
-    btn.onclick = () => {
-      location.hash = `#replay?report=${encodeURIComponent(rep.report_id)}&sample=${encodeURIComponent(btn.dataset.jumpSample)}&a=fp16&b=${encodeURIComponent(btn.dataset.jumpB)}&bucket=n10`;
-    };
-  }
-}
-
-/* ---------- Section D: Batch=1 Kernel Small-Multiples ---------- */
-function renderKernelBreakdown() {
-  const kernels = boardData?.kernels || [];
-  if (!kernels.length) {
-    $('kernel-host').innerHTML = empty('当前未加载算子微基准实测结果。');
-    return;
-  }
-  const families = unique(kernels.map(k => k.model_family));
-  if (!families.includes(kernelModelFamily)) kernelModelFamily = families[0];
-
-  $('kernel-model-tabs').innerHTML = families.map(f => {
-    const sample = kernels.find(k => k.model_family === f);
-    return `<button type="button" data-kfam="${esc(f)}" class="${f === kernelModelFamily ? 'active' : ''}">${esc(sample?.model || f)}</button>`;
-  }).join('');
-  for (const btn of all('#kernel-model-tabs button')) {
-    btn.onclick = () => {
-      kernelModelFamily = btn.dataset.kfam;
-      renderKernelBreakdown();
-    };
-  }
-
-  const rows = kernels.filter(k => k.model_family === kernelModelFamily);
-  const base = rows.find(k => k.kernel_id === 'fp16');
-  const maxLat = Math.max(...rows.map(k => k.p95_ms || k.p50_ms || 1));
-  const maxMem = Math.max(...rows.map(k => k.peak_vram_mib || k.weights_mib || 1));
-  const tier = TIER_LABELS[rows[0]?.hardware_tier] || rows[0]?.hardware_tier || '';
-
-  $('kernel-host').innerHTML = `
-    <div class="kernel-wrap">
-      <div class="kernel-meta-bar">
-        <span>测量设备：<strong>${esc(rows[0]?.device)}</strong> ${tier ? `<span class="neutral-tag">${esc(tier)}</span>` : ''}</span>
-        <span>协议：<code>batch=${rows[0]?.batch_size ?? 1}</code> · 单卡独占无争用 · ${rows[0]?.iters ? `${rows[0].iters} 次迭代统计` : '实测分位数'}</span>
-      </div>
-      <div class="kernel-grid">
-        <div class="kernel-col-head">算子实现</div>
-        <div class="kernel-col-head">单步推理延迟（P50 实心点 → P95 端点，虚线为 FP16 基线）</div>
-        <div class="kernel-col-head">显存分解（深色：常驻权重 　浅灰：峰值其余运行时分配）</div>
-        ${rows.map(k => {
-          const p50x = 10 + ((k.p50_ms || 0) / maxLat) * 320;
-          const p95x = 10 + ((k.p95_ms || k.p50_ms || 0) / maxLat) * 320;
-          const fpX = base?.p50_ms ? 10 + (base.p50_ms / maxLat) * 320 : null;
-          const wMib = k.weights_mib || 0;
-          const peakMib = k.peak_vram_mib || wMib;
-          const overMib = Math.max(0, peakMib - wMib);
-          const wWidth = (wMib / maxMem) * 360;
-          const oWidth = (overMib / maxMem) * 360;
-          const spd = k.speedup_vs_fp16;
-          return `
-            <div class="kernel-name">
-              <strong>${esc(prettyMethod(k.kernel_id, k.label))}</strong>
-              <small>${spd != null ? `相对 FP16 速度 ${num(spd, 2)}×` : ''}</small>
-            </div>
-            <div>
-              <svg class="kern-svg" viewBox="0 0 360 28">
-                <rect x="10" y="6" width="330" height="16" rx="4" fill="#f3f2ee"/>
-                ${fpX != null ? `<line x1="${fpX.toFixed(1)}" y1="2" x2="${fpX.toFixed(1)}" y2="26" stroke="#85837c" stroke-dasharray="3 3"/>` : ''}
-                <line x1="${p50x.toFixed(1)}" y1="14" x2="${p95x.toFixed(1)}" y2="14" stroke="#111110" stroke-width="2.5"/>
-                <line x1="${p95x.toFixed(1)}" y1="9" x2="${p95x.toFixed(1)}" y2="19" stroke="#111110" stroke-width="2"/>
-                <circle cx="${p50x.toFixed(1)}" cy="14" r="4.5" fill="#111110"/>
-              </svg>
-              <div class="bar-readout tnum">
-                <span>P50 ${num(k.p50_ms, 1)} ms</span>
-                <span>P95 ${num(k.p95_ms, 1)} ms</span>
-              </div>
-            </div>
-            <div>
-              <svg class="mem-svg" viewBox="0 0 360 24">
-                <rect x="0" y="0" width="360" height="24" rx="6" fill="#f3f2ee"/>
-                <rect x="0" y="0" width="${wWidth.toFixed(1)}" height="24" fill="#232321"><title>权重 ${num(wMib / 1024, 2)} GiB</title></rect>
-                <rect x="${wWidth.toFixed(1)}" y="0" width="${oWidth.toFixed(1)}" height="24" fill="#b8b5ab"><title>运行时其余峰值开销 ${num(overMib / 1024, 2)} GiB</title></rect>
-              </svg>
-              <div class="bar-readout tnum">
-                <span>权重 ${num(wMib / 1024, 2)} GiB</span>
-                <span>峰值合计 ${num(peakMib / 1024, 2)} GiB</span>
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    </div>
-  `;
-}
-
-async function renderActiveContext() {
-  const contexts = buildContexts(boardData);
-  if (!contexts.length) return;
-  const ctx = contexts.find(c => c.context_id === activeContextId) || contexts[0];
-  activeContextId = ctx.context_id;
-  activeReportId = ctx.report_id;
-  renderContextTabs(contexts);
-
-  const rep = await getReportDetail(activeReportId);
-  if (!rep) return;
-  renderProtocolBar(ctx, rep);
-  renderLeaderboardTable(rep);
-  renderHeadToHead(rep);
-  renderCostPareto(rep);
-  renderFragilityDotPlot(rep);
-  renderKernelBreakdown();
-}
-
-async function loadLeaderboardView(query, rev) {
-  if (!boardData) boardData = await api('leaderboard');
-  if (rev !== routeRevision) return;
-
-  const contexts = buildContexts(boardData);
-  const qCtx = query.get('ctx');
-  const qRep = query.get('report');
-  if (qCtx && contexts.some(c => c.context_id === qCtx)) {
-    activeContextId = qCtx;
-  } else if (qRep && contexts.some(c => c.report_id === qRep)) {
-    activeContextId = contexts.find(c => c.report_id === qRep).context_id;
-  } else if (!activeContextId || !contexts.some(c => c.context_id === activeContextId)) {
-    activeContextId = contexts[0]?.context_id || '';
-  }
-
-  const tolParam = Number(query.get('tol') || query.get('risk_limit'));
-  if ([0.02, 0.05, 0.10].includes(tolParam)) riskLimit = tolParam;
-  for (const b of all('#gate-pills button')) b.classList.toggle('active', Number(b.dataset.limit) === riskLimit);
-
-  if (query.get('a')) h2hA = query.get('a');
-  if (query.get('b')) h2hB = query.get('b');
-  if (query.get('axis')) paretoAxis = query.get('axis');
-  for (const b of all('#pareto-axis button')) b.classList.toggle('active', b.dataset.axis === paretoAxis);
-
-  $('generated').textContent = boardData.generated_at ? `数据快照生成于 ${boardData.generated_at.slice(0, 10)}` : '';
-  const activeCtxObj = contexts.find(c => c.context_id === activeContextId) || contexts[0];
-  if (activeCtxObj && !kernelModelFamily) kernelModelFamily = activeCtxObj.model_family;
-
-  await renderActiveContext();
-}
-
-/* Toolbar Listeners */
-for (const btn of all('#bit-pills button')) {
-  btn.onclick = async () => {
-    filterBits = btn.dataset.bits;
-    for (const b of all('#bit-pills button')) b.classList.toggle('active', b === btn);
-    syncLeaderboardUrl();
-    renderLeaderboardTable(await getReportDetail(activeReportId));
-  };
-}
-for (const btn of all('#calib-pills button')) {
-  btn.onclick = async () => {
-    filterCalib = btn.dataset.calib;
-    for (const b of all('#calib-pills button')) b.classList.toggle('active', b === btn);
-    syncLeaderboardUrl();
-    renderLeaderboardTable(await getReportDetail(activeReportId));
-  };
-}
-for (const btn of all('#gate-pills button')) {
-  btn.onclick = async () => {
-    riskLimit = Number(btn.dataset.limit);
-    for (const b of all('#gate-pills button')) b.classList.toggle('active', b === btn);
-    syncLeaderboardUrl();
-    await renderActiveContext();
-  };
-}
-for (const btn of all('#pareto-axis button')) {
-  btn.onclick = async () => {
-    paretoAxis = btn.dataset.axis;
-    for (const b of all('#pareto-axis button')) b.classList.toggle('active', b === btn);
-    syncLeaderboardUrl();
-    renderCostPareto(await getReportDetail(activeReportId));
-  };
-}
-for (const btn of all('#fragility-sort button')) {
-  btn.onclick = async () => {
-    fragilitySort = btn.dataset.sort;
-    for (const b of all('#fragility-sort button')) b.classList.toggle('active', b === btn);
-    renderFragilityDotPlot(await getReportDetail(activeReportId));
-  };
-}
-
-function updateBudgetFilter() {
-  const v = $('filter-vram-gib').valueAsNumber;
-  const l = $('filter-lat-ms').valueAsNumber;
-  filterMaxVramGib = Number.isFinite(v) && v > 0 ? v : null;
-  filterMaxLatMs = Number.isFinite(l) && l > 0 ? l : null;
-  const active = filterMaxVramGib != null || filterMaxLatMs != null;
-  $('budget-pop-btn').classList.toggle('active-budget', active);
-  $('budget-pop-btn').textContent = active
-    ? `预算: ${[filterMaxVramGib && `≤${filterMaxVramGib}G`, filterMaxLatMs && `≤${filterMaxLatMs}ms`].filter(Boolean).join(' · ')}`
-    : '资源预算';
-  getReportDetail(activeReportId).then(rep => rep && renderLeaderboardTable(rep));
-}
-$('filter-vram-gib').oninput = updateBudgetFilter;
-$('filter-lat-ms').oninput = updateBudgetFilter;
-$('budget-clear').onclick = () => {
-  $('filter-vram-gib').value = '';
-  $('filter-lat-ms').value = '';
-  updateBudgetFilter();
-};
-$('toggle-ci').onchange = async () => {
-  showCi = $('toggle-ci').checked;
-  renderLeaderboardTable(await getReportDetail(activeReportId));
-};
-$('export-csv').onclick = async () => {
-  const rep = await getReportDetail(activeReportId);
-  if (!rep) return;
-  const header = ['method_id', 'label', 'precision', 'n', 'success', 'sr', 'delta_sr', 'n10', 'n_fp_ok', 'gate_status', 'peak_vram_mib', 'kernel_p95_ms'];
-  const lines = [header.join(',')];
-  for (const r of rep.entries) {
-    const g = evaluateGate(r, riskLimit);
-    lines.push([
-      r.method_id, `"${shortMethod(r)}"`, `"${r.precision}"`, r.n, r.success, r.sr,
-      r.paired?.delta_sr ?? '', r.paired?.n10 ?? '', g.nFpOk ?? '', g.status,
-      r.kernel?.peak_vram_mib ?? '', r.kernel?.p95_ms ?? ''
-    ].join(','));
-  }
-  downloadTextFile(`${rep.report_id}.csv`, '\ufeff' + lines.join('\n') + '\n', 'text/csv;charset=utf-8');
-};
-
-/* ---------- VIEW 2: METHOD DETAIL DRILL-DOWN (#method) ---------- */
-function renderRankSlopeSvg(isoRank, resRank, fineSet, isoSet, params) {
-  const common = [...resRank.keys()].filter(k => isoRank.has(k));
-  common.sort((a, b) => resRank.get(a) - resRank.get(b));
-  const top = common.slice(0, 18);
-  if (!top.length) return empty('当前选层扫描未包含双向验证短名单数据。');
-
-  const maxR = Math.max(...top.flatMap(n => [isoRank.get(n), resRank.get(n)]), 18);
-  const W = 660, H = Math.max(260, top.length * 24 + 54);
-  const xL = 175, xR = 475, padT = 36, usableH = H - padT - 20;
-  const yFor = rank => padT + ((rank - 1) / Math.max(1, maxR - 1)) * usableH;
-
-  // Compute non-overlapping label slots on left & right
-  const leftItems = [...top].sort((a, b) => isoRank.get(a) - isoRank.get(b));
-  const rightItems = [...top].sort((a, b) => resRank.get(a) - resRank.get(b));
-  const placeSlots = (list, getR) => {
-    const map = new Map();
-    let prevY = -99;
-    for (const n of list) {
-      let y = Math.max(yFor(getR(n)), prevY + 18);
-      map.set(n, y);
-      prevY = y;
-    }
-    return map;
-  };
-  const leftY = placeSlots(leftItems, n => isoRank.get(n));
-  const rightY = placeSlots(rightItems, n => resRank.get(n));
-  const finalH = Math.max(H, ...leftY.values(), ...rightY.values()) + 22;
-
-  const lines = top.map(n => {
-    const ir = isoRank.get(n), rr = resRank.get(n);
-    const y1 = leftY.get(n), y2 = rightY.get(n);
-    const promoted = fineSet.has(n) && isoSet.size && !isoSet.has(n);
-    const dropped = isoSet.has(n) && !fineSet.has(n);
-    const stroke = promoted ? '#e66432' : dropped ? '#b8b5ab' : (fineSet.has(n) ? '#111110' : '#9c9a92');
-    const width = (promoted || fineSet.has(n)) ? 2 : 1.1;
-    const dash = dropped ? 'stroke-dasharray="4 3"' : '';
-    const tag = promoted ? ' (交互提拔)' : dropped ? ' (跨层抵消)' : '';
-    return `<g>
-      <title>${esc(n)}\n单层孤立排名 #${ir} → 全量化恢复排名 #${rr}\n参数量 ${num((params[n] || 0) / 1e6, 2)}M</title>
-      <line x1="${xL}" y1="${y1.toFixed(1)}" x2="${xR}" y2="${y2.toFixed(1)}" stroke="${stroke}" stroke-width="${width}" ${dash}/>
-      <circle cx="${xL}" cy="${y1.toFixed(1)}" r="3" fill="${stroke}"/>
-      <circle cx="${xR}" cy="${y2.toFixed(1)}" r="3" fill="${stroke}"/>
-      <text x="${xL - 10}" y="${(y1 + 4).toFixed(1)}" text-anchor="end" font-size="12" fill="${dropped ? '#85837c' : '#52514c'}" class="mono">#${ir} ${esc(shortLayer(n))}</text>
-      <text x="${xR + 10}" y="${(y2 + 4).toFixed(1)}" text-anchor="start" font-size="12" font-weight="${fineSet.has(n) ? '600' : '400'}" fill="${promoted ? '#c93838' : fineSet.has(n) ? '#111110' : '#85837c'}" class="mono">#${rr} ${esc(shortLayer(n))}${esc(tag)}</text>
-    </g>`;
-  }).join('');
-
-  return `<svg viewBox="0 0 ${W} ${finalH}" role="img" aria-label="单层孤立敏感度排名与全量化恢复排名斜率对比">
-    <text x="${xL - 10}" y="18" text-anchor="end" font-size="12.5" font-weight="600" fill="#52514c">单层孤立量化排名</text>
-    <text x="${xR + 10}" y="18" text-anchor="start" font-size="12.5" font-weight="600" fill="#111110">全量化背景下恢复排名</text>
-    ${lines}
+  const limit = Math.floor(riskLimit * (p.n11+p.n10));
+  const tick = 100 * Math.min(p.n, p.n11 + limit) / p.n;
+  return `<svg class="${full ? 'paired-full' : 'micro'}" aria-label="逐局结果" height="${full ? 37 : 8}">
+    <svg class="outcome-track" y="${full ? 4 : 0}" height="8" width="100%" viewBox="0 0 ${p.n} 8" preserveAspectRatio="none" shape-rendering="crispEdges">${bars}</svg>
+    ${full ? `<line x1="${tick}%" x2="${tick}%" y1="0" y2="17" stroke="#111110"/>
+      <text x="${Math.max(5,Math.min(95,tick))}%" text-anchor="middle" y="31">上限 ${limit} 局</text>` : ''}
   </svg>`;
 }
-
-function renderInteractionHeatmapSvg(sel) {
-  const sceneEntry = Object.entries(sel?.diagnostics?.scenes || {})[0];
-  if (!sceneEntry || !sceneEntry[1]?.interactions) return empty('当前扫描文件未包含跨层二阶交互矩阵。');
-  const [, scene] = sceneEntry;
-  const matrix = scene.interactions;
-  const names = sel.diagnostics.top_k || Object.keys(matrix);
-  const k = names.length;
-  if (!k) return empty('交互矩阵为空。');
-
-  let maxAbs = 0;
-  for (const r of names) for (const c of names) {
-    const v = matrix[r]?.[c];
-    if (Number.isFinite(v)) maxAbs = Math.max(maxAbs, Math.abs(v));
+function activate(selector, key, value) {
+  for (const el of all(selector)) {
+    const on = el.dataset[key] === String(value);
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-pressed', String(on));
   }
-  maxAbs = maxAbs || 1;
-
-  const cell = 46, padL = 105, padT = 82;
-  const W = padL + k * cell + 24, H = padT + k * cell + 20;
-  const lerpColor = v => {
-    const t = Math.max(-1, Math.min(1, v / maxAbs));
-    if (t >= 0) {
-      const r = Math.round(242 + (223 - 242) * t);
-      const g = Math.round(241 + (74 - 241) * t);
-      const b = Math.round(237 + (74 - 237) * t);
-      return `rgb(${r},${g},${b})`;
+}
+function syncLeaderboardUrl() {
+  if (location.hash.split('?')[0] === '#create') return;
+  const params = {bench:bench.benchmark_id, view, tol:riskLimit, report:activeReportId};
+  for (const [key,val] of Object.entries({models:model, bits:filterBits, calib:filterCalib, vram:filterMaxVramGib,
+    lat:filterMaxLatMs, a:h2hA, b:h2hB, bucket:h2hBucket, sort:sortField, dir:sortDir, expanded:expanded ? 1 : '', axis:paretoAxis})) {
+    if (val !== '' && val != null) params[key] = val;
+  }
+  history.replaceState(null, '', link('leaderboard', params));
+}
+function renderIntro() {
+  const s = boardData.scale_summary;
+  $('scale').innerHTML = [[s.n_models,'个基座模型'],[s.n_benchmarks,'个评测基准'],[s.n_methods,'种量化方案'],[num(s.total_paired_episodes,0),'局配对记录']]
+    .map(([n,label]) => `<span class="stat"><b>${n}</b>${label}</span>`).join('');
+  const date = boardData.benchmarks.flatMap(b => b.models.map(m => m.date)).filter(Boolean).sort().at(-1);
+  $('generated').textContent = date ? `数据更新于 ${date.slice(0,10)}` : '';
+  const findings = [];
+  for (const b of boardData.benchmarks) {
+    for (const m of b.models) {
+      const entries = rowsFor(m.report_id);
+      const fp = entries.find(e => e.is_baseline);
+      if (!fp) continue;
+      const quant = entries.filter(e => !e.is_baseline && e.paired?.n10 > 0 && gateFor(e).status !== 'invalid');
+      const above = quant.find(e => e.n === fp.n && e.success > fp.success);
+      const tied = quant.find(e => quant.some(t => t.n === e.n && t.success === e.success && t.paired.n10 > e.paired.n10));
+      const other = tied && quant.find(t => t.n === tied.n && t.success === tied.success && t.paired.n10 > tied.paired.n10);
+      const e = b.is_perturbed ? above || tied : tied || above;
+      if (!e) continue;
+      const url = link('leaderboard', {report:m.report_id,a:fp.method_id,b:e.method_id,bucket:'n10',focus:'h2h',tol:riskLimit});
+      const info = e === above
+        ? `${esc(methodName(e))} 成功 ${e.success}/${e.n}，高于 FP16 的 ${fp.success}/${fp.n}，仍退化了 <b>${e.paired.n10} 局</b>。`
+        : `${esc(methodName(e))} 和 ${esc(methodName(other))} 同为 ${pct(e.sr)}，退化却是 <b>${e.paired.n10}/${m.fp_ok}</b> 和 <b>${other.paired.n10}/${m.fp_ok}</b>。`;
+      findings.push(`<p><strong>${esc(b.benchmark)} · ${esc(m.model)}</strong> ${info} <a href="${url}">查看这 ${e.paired.n10} 局 →</a></p>`);
+      break;
     }
-    const a = -t;
-    const r = Math.round(242 + (40 - 242) * a);
-    const g = Math.round(241 + (116 - 241) * a);
-    const b = Math.round(237 + (212 - 237) * a);
-    return `rgb(${r},${g},${b})`;
-  };
-
-  const cellsHtml = [];
-  names.forEach((rn, yi) => {
-    const y = padT + yi * cell;
-    cellsHtml.push(`<text x="${padL - 8}" y="${y + cell / 2 + 4}" text-anchor="end" font-size="11.5" fill="#111110" class="mono">${esc(shortLayer(rn))}</text>`);
-    cellsHtml.push(`<text x="${padL + yi * cell + cell / 2}" y="${padT - 10}" text-anchor="start" transform="rotate(-35 ${padL + yi * cell + cell / 2} ${padT - 10})" font-size="11.5" fill="#111110" class="mono">${esc(shortLayer(rn))}</text>`);
-    names.forEach((cn, xi) => {
-      const v = matrix[rn]?.[cn];
-      const x = padL + xi * cell;
-      if (!Number.isFinite(v)) {
-        cellsHtml.push(`<rect x="${x}" y="${y}" width="${cell - 2}" height="${cell - 2}" rx="4" fill="#f3f2ee"/>`);
-        return;
+  }
+  $('findings').innerHTML = findings.reverse().slice(0,2).join('');
+}
+function compareRows(a,b) {
+  if (a.is_baseline !== b.is_baseline) return a.is_baseline ? -1 : 1;
+  if (sortField) {
+    const x = sortValues[sortField](a), y = sortValues[sortField](b);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return Number.isFinite(y) - Number.isFinite(x);
+    return (x-y)*sortDir;
+  }
+  const order = ['pass','insufficient','fail','invalid'];
+  const x = gateFor(a), y = gateFor(b);
+  return order.indexOf(x.status) - order.indexOf(y.status) ||
+    (x.ucb ?? Infinity) - (y.ucb ?? Infinity) || b.sr - a.sr;
+}
+function boardTable(headers, rows) {
+  $('scores').classList.remove('is-expanded');
+  $('scores').tHead.innerHTML = `<tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr>`;
+  $('scores').tBodies[0].innerHTML = rows || `<tr><td colspan="${headers.length}">暂无匹配数据。<a href="#assets">提交结果 →</a></td></tr>`;
+}
+function renderRanking(models) {
+  const entries = models.flatMap(m => rowsFor(m.report_id)).filter(rowMatchesFilters);
+  const categories = new Map();
+  for (const r of entries) {
+    for (const [key,rate] of Object.entries(r.perturbation_rates || {})) categories.set(key,rate.label);
+  }
+  $('perturb-toggle').hidden = !categories.size;
+  $('perturb-toggle').textContent = `${expanded ? '收起' : '展开'} ${categories.size} 类扰动列`;
+  $('perturb-toggle').setAttribute('aria-expanded',String(expanded));
+  const cols = expanded ? [...categories] : [];
+  const sort = (k,label) => `<button data-field="${k}">${label} ${sortField === k ? (sortDir > 0 ? '↑' : '↓') : '↕'}</button>`;
+  const headers = ['#','基座模型','量化方案',sort('sr','成功率'),sort('delta','相对 FP16'),sort('lost','退化局数'),'结论',
+    ...cols.map(([key,label]) => `<span class="pert-col" title="${esc(label)}">${esc(shortPerturb(key,label))}</span>`),
+    sort('peak_vram','峰值显存'),sort('kernel_p95','每步延迟 P95'),'详情'];
+  const html = models.map(m => {
+    const group = entries.filter(r => r.report_id === m.report_id).sort(compareRows);
+    const hardware = m.hardware?.replace(/^NVIDIA /,'').split('-')[0];
+    const info = [m.seed != null && `seed ${m.seed}`,hardware].filter(Boolean).join(' · ');
+    let rank = 0;
+    return `<tr class="group-row"><th colspan="${headers.length}">${esc(m.model)} · ${m.n} 局同初态 ${info ? `（${esc(info)}）` : ''}${m.n < 50 ? ' · 样本较少，仅供预览' : ''}</th></tr>` +
+      group.map(r => {
+        const g = gateFor(r), p = r.paired;
+        const mem = costs.peak_vram(r), lat = costs.kernel_p95(r);
+        return `<tr class="clickable-row ${r.is_baseline ? 'baseline-row' : ''}">
+          <td>${r.is_baseline ? '—' : ++rank}</td>
+          <td><i class="model-dot m${bench.models.indexOf(m)%3}"></i> ${esc(r.model)}</td>
+          <td><a href="${methodUrl(r)}">${esc(methodName(r))}</a> ${r.is_baseline ? '' : `<small>${esc(r.precision)}</small>`}${r.provenance?.source === 'local' ? ' · 本地导入' : ''}</td>
+          <td title="${r.success} / ${r.n} 局"><strong>${pct(r.sr)}</strong>${showCi && r.ci95 ? `<small>${r.ci95.map(v => pct(v)).join(' – ')}</small>` : ''}</td>
+          <td>${r.is_baseline || r.delta_sr == null ? '—' : signedPp(r.delta_sr)+' pp'}</td>
+          <td title="${esc(g.tip)}">${r.is_baseline || !p || g.status === 'invalid' ? '—' : `${pairedBar(p)} 退化 ${p.n10} / ${g.nFpOk}`}</td>
+          <td>${conclusion(r)}</td>
+          ${cols.map(([key]) => {
+            const v = r.perturbation_rates?.[key];
+            return v ? `<td class="pert-col" title="${esc(v.label)} · 成功 ${v.success}/${v.n} · 退化 ${v.n10}/${v.fp_ok}">${pct(v.sr)}</td>` : '<td class="pert-col">—</td>';
+          }).join('')}
+          <td>${Number.isFinite(mem) ? num(mem,2)+' GiB'+shared(r) : '—'}</td>
+          <td>${lat != null ? num(lat,0)+' ms'+shared(r) : '—'}</td>
+          <td><a href="${methodUrl(r)}" aria-label="${esc(methodName(r))} 详情">详情 →</a></td>
+        </tr>`;
+      }).join('');
+  }).join('');
+  boardTable(headers,html);
+  $('scores').classList.toggle('is-expanded', cols.length > 0);
+  $('count').textContent = `共 ${entries.length} 条记录`;
+  $('shared-note').hidden = !entries.some(shared);
+}
+function renderMatrix() {
+  const matrix = boardData.cross_model_matrix.find(x => x.benchmark_id === bench.benchmark_id);
+  const rows = new Map(boardData.entries.map(e => [e.id,e]));
+  const missing = '<td class="unmeasured">未测 <a href="#assets">提交 →</a></td>';
+  boardTable(['量化方案',...matrix.models.map(esc),'其他模型（欢迎提交）'],matrix.rows.map(row => {
+    const cells = matrix.models.map(name => rows.get(row.cells[name]?.id));
+    if (cells.some(Boolean) && !cells.some(r => r && rowMatchesFilters(r))) return '';
+    return `<tr><td>${esc(row.label)}</td>${cells.map(e => {
+      if (!e) return missing;
+      if (!rowMatchesFilters(e)) return '<td>已筛除</td>';
+      const g = gateFor(e);
+      return `<td><a class="matrix-link" href="${methodUrl(e)}">${conclusion(e,true)} ${pct(e.sr)} <span>${e.is_baseline ? e.n+' 局' : g.status === 'invalid' ? '未配对' : `退化 ${e.paired.n10}/${g.nFpOk}`}</span></a></td>`;
+    }).join('')}${missing}</tr>`;
+  }).join(''));
+  $('count').textContent = '同一方案按基座模型并排展示，点击实测值查看详情。';
+}
+function renderShift(models) {
+  const pairs = boardData.clean_to_perturbed.filter(p => models.some(m => m.model === p.model));
+  boardTable(['基座模型','量化方案','LIBERO-Long · 干净环境','成功率变化','LIBERO-Plus · 6 类扰动'],
+    pairs.map(pair => [...pair.rows].sort((a,b) => b.drop_pp-a.drop_pp).map(r => {
+      const entry = side => rowsFor(pair[side+'_report_id']).find(e => e.method_id === r[side+'_method_id']);
+      if (!rowMatchesFilters(entry('clean'))) return '';
+      function cell(side) {
+        const lost = r[side+'_n10'];
+        return `<td><a class="cell-link" href="${methodUrl(entry(side))}"><strong>${pct(r[side+'_sr'])}</strong><span class="muted-sub">${r.is_baseline || lost == null ? '基线' : `退化 ${lost}/${r[side+'_fp_ok']}`}</span></a></td>`;
       }
-      const darkText = Math.abs(v) < maxAbs * 0.58;
-      cellsHtml.push(`<g>
-        <title>${esc(rn)} × ${esc(cn)}\n二阶交互项 I_ij = ${v.toPrecision(4)}\n${v > 0 ? '正值：同时压低比特会叠加放大动作误差' : '负值：同时量化误差相互抵消'}</title>
-        <rect x="${x}" y="${y}" width="${cell - 2}" height="${cell - 2}" rx="4" fill="${lerpColor(v)}"/>
-        <text x="${x + (cell - 2) / 2}" y="${y + (cell - 2) / 2 + 4}" text-anchor="middle" font-size="10.5" fill="${darkText ? '#111110' : '#ffffff'}" class="tnum">${Number(v.toPrecision(2))}</text>
-      </g>`);
-    });
-  });
-
-  return `
-    <p class="heat-note">红色正值（I<sub>ij</sub> &gt; 0）代表两层同时量化会产生误差协同放大，应避免同时压低比特；蓝色负值（I<sub>ij</sub> &lt; 0）代表误差相互抵消。</p>
-    <div class="heat-scroll"><svg class="heat-svg" viewBox="0 0 ${W} ${H}">${cellsHtml.join('')}</svg></div>
-  `;
+      const y = v => 29 - v*26;
+      const down = r.drop_pp > 0, color = down ? groups.n10[1] : groups.n01[1];
+      return `<tr><td>${esc(pair.model)}</td><td>${esc(r.label)}</td>${cell('clean')}
+        <td><span class="shift-cell"><svg class="shift" width="96" height="32" aria-hidden="true">
+        <circle cx="6" cy="${y(r.clean_sr)}" r="3" fill="#fff" stroke="#111110" stroke-width="1.5"/>
+        <path d="M10 ${y(r.clean_sr)} L86 ${y(r.perturbed_sr)}" fill="none" stroke="${color}" stroke-width="1.75" stroke-linecap="round"/>
+        <circle cx="90" cy="${y(r.perturbed_sr)}" r="3.5" fill="${color}"/></svg>
+        <span class="shift-pp ${down ? 'down' : 'up'}">${signedPp(-r.drop_pp/100)} pp</span></span></td>${cell('perturbed')}</tr>`;
+    }).join('')).join(''));
+  $('count').textContent = '按成功率降幅排序。两套基准的任务和局数不同，退化分别相对各自的 FP16 计算。';
+}
+function renderBoard() {
+  const models = bench.models.filter(m => !model || m.report_id === model);
+  const pills = bench.models.map(m => `<button data-model="${esc(m.report_id)}">${esc(m.model)}</button>`).join('');
+  $('context-tabs').innerHTML = boardData.benchmarks.map(b =>
+    `<button class="ctx-tab" data-bench="${esc(b.benchmark_id)}">${esc(b.benchmark)} <small><span>${esc(b.subtitle)}</span>${b.models.length > 1 ? ` · <span>${b.models.length} 个基座模型</span>` : ''}</small></button>`).join('');
+  $('model-pills').innerHTML = '<button data-model="">全部</button>'+pills;
+  $('model-filter').hidden = view === 'matrix';
+  $('analysis-pills').innerHTML = pills;
+  $('analysis-model').hidden = models.length < 2;
+  for (const [id,key,value] of [['context-tabs','bench',bench.benchmark_id],['view-pills','view',view],
+    ['model-pills','model',model],['analysis-pills','model',activeReportId],['bit-pills','bits',filterBits],
+    ['calib-pills','calib',filterCalib],['gate-pills','limit',riskLimit]]) activate('#'+id+' button',key,value);
+  $('perturb-toggle').hidden = $('shared-note').hidden = true;
+  $('toggle-ci').parentElement.hidden = document.querySelector('.board-foot .legend-inline').hidden = view !== 'table';
+  if (view === 'matrix') renderMatrix();
+  else if (view === 'shift') renderShift(models);
+  else renderRanking(models);
+  const layer = rowsFor(activeReportId).find(r => r.canonical_id === 'rtn_fine_5pct') || rowsFor(activeReportId)[0];
+  if (layer) $('jump-layers').href = methodUrl(layer,{focus:'layers'});
+  $('jump-matrix').href = link('leaderboard',{bench:bench.benchmark_id,view:'matrix',tol:riskLimit,focus:'matrix'});
+  syncLeaderboardUrl();
 }
 
-function renderDriftDumbbellSvg(sel) {
-  if (!sel?.fp_drift) return empty('当前扫描文件未采集闭环激活量程漂移数据。');
-  let rows = [];
-  let sceneTitle = '';
-  for (const [m, item] of Object.entries(sel.methods || {})) {
-    for (const [sc, qMap] of Object.entries(item.drift || {})) {
-      const fp = sel.fp_drift[sc] || Object.values(sel.fp_drift)[0];
-      if (!fp) continue;
-      rows = Object.entries(qMap)
-        .map(([name, v]) => ({name, fp: fp[name]?.max_ratio, quant: v?.max_ratio}))
-        .filter(r => Number.isFinite(r.fp) && Number.isFinite(r.quant))
-        .sort((a, b) => b.quant - a.quant)
-        .slice(0, 12);
-      if (rows.length) {
-        sceneTitle = `${prettyMethod(m)} · ${prettyScene(sc)}`;
-        break;
-      }
-    }
-    if (rows.length) break;
+
+/* The table may span reports. Every chart below uses just one manifest. */
+function renderHeadToHead(rep) {
+  const entries = rep.entries, fp = entries.find(e => e.is_baseline) || entries[0];
+  const options = entries.map(e => `<option value="${esc(e.method_id)}">${esc(shortMethod(e))}</option>`).join('');
+  for (const [id,val] of [['h2h-a',h2hA],['h2h-b',h2hB]]) {
+    byId(id).innerHTML = options;
+    byId(id).value = val;
   }
-  if (!rows.length) return empty('暂无可配对的闭环激活漂移记录。');
+  $('h2h-presets').innerHTML = entries.filter(e => e !== fp).map(e =>
+    `<button class="quick-chip ${h2hA === fp.method_id && h2hB === e.method_id ? 'active' : ''}" data-pair="${esc(e.method_id)}">FP16 / ${esc(methodName(e))}</button>`).join('');
+  const c = compareMethodsLocal(rep,h2hA,h2hB);
+  const host = $('h2h-card');
+  if (!c?.n) {
+    $('comparison-title').textContent = '这两种方案缺少逐局配对记录。';
+    host.innerHTML = empty('请选择有配对数据的方案。仅有汇总时可与 FP16 对比。');
+    return;
+  }
+  const delta = (c.bOk-c.aOk)/c.n;
+  $('comparison-title').textContent = delta > 0 && c.n10
+    ? `总成功率高 ${num(delta*100)} 个百分点，但仍退化了 ${c.n10} 局。`
+    : `成功率${delta ? '差 '+num(Math.abs(delta)*100)+' 个百分点' : '相同'}，背后是 ${c.n10} 局退化与 ${c.n01} 局新增成功。`;
+  const p = c.pValue ?? exactMcnemarP(c.n10,c.n01);
+  const status = !c.exact ? '仅有汇总数据' : c.n === rep.episodes_manifest.length
+    ? `${c.n} 局初始状态一致` : `仅 ${c.n}/${rep.episodes_manifest.length} 局能配对`;
+  const list = c.buckets[h2hBucket];
+  host.innerHTML = `<div class="h2h-bar-wrap">
+    <div class="pair-rates"><span><b>A</b>${esc(shortMethod(c.ea))}<strong>${pct(c.aOk/c.n)}</strong>${c.aOk}/${c.n}</span>
+    <span><b>B</b>${esc(shortMethod(c.eb))}<strong>${pct(c.bOk/c.n)}</strong>${c.bOk}/${c.n}</span></div>
+    ${pairedBar(c,true)}
+    <div class="buckets">${['n10','n01','n00','n11'].map(k =>
+      `<button data-bucket="${k}" aria-pressed="${k===h2hBucket}"><i class="sq sq-${({n10:'lost',n01:'gain',n00:'none',n11:'both'})[k]}"></i>
+       ${groups[k][0]} <strong>${c[k]} 局</strong></button>`).join('')}</div>
+    <p>McNemar 检验 p ${p < 0.001 ? '< 0.001' : '= '+num(p,3)}，差异${p < .05 ? '显著' : '不显著'} · ${status} · 退化指 A 成功而 B 失败</p>
+    </div><div class="pair-episodes">${list.map(ep => {
+      const v = findEpisodeVideos(rep,h2hA,h2hB,ep.task_id,ep.episode_idx);
+      const square = method => `<i class="sq ${rep.method_outcomes[method][ep.sample_id].ok ? 'sq-both' : 'sq-none'}"></i>`;
+      return `<a href="${replayUrl(rep,ep.sample_id,h2hA,h2hB,h2hBucket)}"><strong>任务 ${ep.task_id} · 第 ${ep.episode_idx} 局</strong>
+        <span>${esc(ep.task_description)}</span><span>A ${square(h2hA)} <span class="nowrap">B ${square(h2hB)}</span></span>
+        <span>${v.videoA && v.videoB ? '▶ 对比视频' : '查看详情 →'}</span></a>`;
+    }).join('') || empty(c.exact ? '这一组没有记录。' : '报告未附逐局明细。')}</div>`;
+}
 
-  const maxV = Math.max(...rows.flatMap(r => [r.fp, r.quant]), 1.2) * 1.08;
-  const minV = Math.min(...rows.flatMap(r => [r.fp, r.quant]), 0.9) * 0.94;
-  const W = 680, rowH = 30, padL = 115, padR = 115, padT = 30;
-  const H = padT + rows.length * rowH + 20;
-  const sx = v => padL + ((v - minV) / (maxV - minV || 1)) * (W - padL - padR);
+function niceTicks(min, max, count = 5) {
+  const step = (max-min)/count;
+  const unit = 10 ** Math.floor(Math.log10(step || 1));
+  const gap = [1,2,5,10].map(v => v*unit).find(v => v >= step);
+  const first = Math.floor(min/gap);
+  return Array.from({length: Math.ceil(max/gap)-first+1},(_,i) => +((i+first)*gap).toPrecision(10));
+}
+function renderCostPareto(rep) {
+  activate('#pareto-axis button','axis',paretoAxis);
+  const cost = costs[paretoAxis], rows = rep.entries.filter(e => Number.isFinite(cost(e)));
+  const host = $('pareto-svg-host'), note = $('pareto-unmeasured');
+  note.hidden = true;
+  if (!rows.length) {
+    host.innerHTML = empty('这个模型还没有该项实测数据。');
+    return;
+  }
+  const ticks = niceTicks(0,Math.max(...rows.map(cost)) || 1);
+  const yTicks = niceTicks(Math.max(0,Math.min(...rows.map(e => e.sr*100))-4),100);
+  const X = e => 55 + cost(e)/ticks.at(-1)*716;
+  const Y = v => 30+(100-v)/(100-yTicks[0])*275;
+  const fp = rows.find(e => e.is_baseline);
+  const frontier = [];
+  for (const r of [...rows].sort((a,b) => cost(a)-cost(b) || b.sr-a.sr)) {
+    if (gateFor(r).status === 'pass' && r.sr > (frontier.at(-1)?.sr ?? -1)) frontier.push(r);
+  }
+  // Equal costs often share a single kernel. Reserve a separate label lane for each cost.
+  const sets = unique(rows.map(cost)).map(x => rows.filter(e => cost(e) === x))
+    .sort((a,b) => Y(a[0].sr*100)-Y(b[0].sr*100));
+  const height = Math.max(372,sets.length*44+80);
+  const unit = ['weights','peak_vram'].includes(paretoAxis) ? 'GiB' : 'ms';
+  const axisTitle = {peak_vram:'峰值显存 (GiB)',kernel_p95:'每步延迟 P95 (ms)',weights:'静态权重体积 (GiB)',query_p50:'闭环查询耗时 P50 (ms)'}[paretoAxis];
+  const missing = rep.entries.filter(e => !rows.includes(e)).map(methodName);
+  const references = rows.filter(r => shared(r) && ['peak_vram','kernel_p95'].includes(paretoAxis));
+  note.hidden = !missing.length && !references.length;
+  note.textContent = [missing.length ? '未实测：'+missing.join('、') : '', references.length ? '† 与同模型 RTN W4 共用 TinyGEMM 算子实测：'+references.map(methodName).join('、') : ''].filter(Boolean).join('　');
+  host.innerHTML = `<svg class="story-svg" viewBox="0 0 1080 ${height}" role="img" aria-label="成本与成功率">
+    ${yTicks.filter(t => t<=100).map(t => `<path d="M55 ${Y(t)}h716" stroke="#efeee9"/><text class="ax" x="45" y="${Y(t)+4}" text-anchor="end">${t}%</text>`).join('')}
+    <path d="M55 305.5h716" stroke="#d2d0c8"/>
+    ${ticks.map(t => `<path d="M${55+716*t/ticks.at(-1)} 305v5" stroke="#d2d0c8"/><text class="ax" x="${55+716*t/ticks.at(-1)}" y="326" text-anchor="middle">${t}</text>`).join('')}
+    <text class="ax" x="771" y="350" text-anchor="end">${axisTitle} →</text>
+    <text class="ax" x="55" y="16">成功率 ↑</text>
+    ${fp ? `<path d="M55 ${Y(fp.sr*100)}h716" stroke="#85837c" stroke-dasharray="5 4"/>
+      <text x="765" y="${Y(fp.sr*100)-9}" text-anchor="end" class="baseline-label">FP16 ${pct(fp.sr)}</text>` : ''}
+    ${frontier.length ? `<path d="M${X(frontier[0])} ${Y(frontier[0].sr*100)}${frontier.slice(1).map(e => ` H${X(e)} V${Y(e.sr*100)}`).join('')}" stroke="#8a8983" fill="none" stroke-width="1.5"/>` : ''}
+    ${sets.map((set,i) => {
+      const e = set[0], rowY = 55+i*Math.max(44,235/sets.length);
+      const name = set.length === 1 ? methodName(e) : `${set.length} 个${set.every(r => r.weight_bits===4) ? ' W4 ' : ''}方案${set.some(shared) ? ' †' : ''}`;
+      const rates = set.map(r => r.sr);
+      const range = Math.min(...rates) === Math.max(...rates) ? pct(e.sr) : `${pct(Math.min(...rates))} – ${pct(Math.max(...rates))}`;
+      return `<path d="M${X(e)} ${Y(e.sr*100)} H780 L823 ${rowY-4}" fill="none" stroke="#e2e0d9"/>
+        <text class="lab" x="830" y="${rowY}">${esc(name)}</text><text class="sub" x="830" y="${rowY+16}">${num(cost(e),2)} ${unit} · ${range}</text>`;
+    }).join('')}
+    ${rows.map(e => `<a href="${methodUrl(e)}"><circle cx="${X(e)}" cy="${Y(e.sr*100)}" r="5.5" fill="${tones[gateFor(e).status]}" stroke="#fff" stroke-width="1.5"><title>${esc(shortMethod(e))} · ${pct(e.sr)} · ${gateFor(e).label}</title></circle></a>`).join('')}
+    </svg><div class="legend-inline">${[['baseline','FP16'],['pass','通过'],['insufficient','样本不够'],['fail','退化超标']].map(([k,v]) =>
+      `<span class="decision ${k}"><i></i>${v}</span>`).join('')}</div>`;
+}
+function renderFragility(rep) {
+  const rows = [...rep.task_breakdown || []].filter(t => t.methods[h2hB] && t.fp_sr != null);
+  const lost = t => t.methods[h2hB].n10;
+  rows.sort((a,b) => fragilitySort === 'fp' ? a.fp_sr-b.fp_sr : lost(b)-lost(a));
+  const host = $('fragility-host');
+  $('fragility-title').textContent = bench.is_perturbed ? '哪类环境扰动影响最大。' : '哪些任务最先退化。';
+  $('fragility-sub').innerHTML = `<span class="chart-legend"><span class="lg"><i class="lg-ring"></i>FP16</span>
+    <span class="lg"><i class="lg-dot"></i>${esc(shortMethod(rep.entries.find(e => e.method_id === h2hB)))}</span>
+    <span class="lg"><i class="lg-tick"></i>其他方案</span><span>点 ▶ 查看退化的局</span></span>`;
+  activate('#fragility-sort button','sort',fragilitySort);
+  const base = rep.entries.find(e => e.is_baseline);
+  if (!rows.length || !base) {
+    host.innerHTML = empty('暂无逐局配对记录。');
+    return;
+  }
+  const ticks = [0,25,50,75,100];
+  host.innerHTML = `<div class="frag-row"><strong>${bench.is_perturbed ? '环境扰动' : '任务'}</strong>
+    <div class="axis-labels">${ticks.map(x => `<span>${x}%</span>`).join('')}</div><span>FP16 · 退化</span></div>`+
+    rows.map(t => {
+      const r = t.methods[h2hB], x = 100*t.fp_sr+'%', y = 100*r.sr+'%';
+      const same = Math.abs(r.sr - t.fp_sr) < 1e-9;
+      const color = same ? '#52514c' : r.sr < t.fp_sr ? groups.n10[1] : groups.n01[1];
+      const sid = r.n10_sample_ids?.[0];
+      return `<div class="frag-row"><div>${esc(t.label)} <small>${esc(t.subtitle || '')}</small></div>
+        <svg width="100%" height="44" overflow="visible">
+        ${ticks.map(tick => `<line x1="${tick}%" x2="${tick}%" y1="2" y2="42" stroke="${tick === 0 ? '#e2e0d9' : '#f1f0eb'}"/>`).join('')}
+        ${Object.entries(t.methods).filter(([id]) => id!==h2hB && id!==base.method_id).map(([id,m]) =>
+          `<rect x="${100*m.sr}%" y="17" width="1.5" height="10" fill="#c9c7bf"><title>${esc(prettyMethod(id))} ${pct(m.sr)}</title></rect>`).join('')}
+        <line x1="${x}" x2="${y}" y1="22" y2="22" stroke-width="2.5" stroke="${color}" stroke-opacity=".55"/>
+        <circle cx="${y}" cy="22" r="5" fill="${color}" stroke="#fff" stroke-width="1.25"><title>${pct(r.sr)}</title></circle>
+        <circle cx="${x}" cy="22" r="5" stroke="#111110" stroke-width="1.75" fill="${same ? 'none' : '#fff'}"><title>FP16 ${pct(t.fp_sr)}${same ? ' · 与方案 B 相同' : ''}</title></circle>
+        ${same ? `<circle cx="${x}" cy="22" r="2.25" fill="${color}"/>` : ''}</svg>
+        <span title="FP16 成功 ${t.fp_ok} 局，量化后其中 ${r.n10} 局失败">FP16 ${pct(t.fp_sr,0)} · 退化 ${r.n10}/${t.fp_ok}</span>
+        <span>${sid ? `<a title="查看退化" href="${replayUrl(rep,sid,base.method_id,h2hB,'n10')}">▶</a>` : ''}</span></div>`;
+    }).join('');
+}
 
-  return `
-    <div class="chart-legend-bar">
-      <span>对照场景：<strong>${esc(sceneTitle)}</strong>（相对离线校准极值的闭环激活溢出倍率）</span>
-      <span>● FP16 自然轨迹漂移 　● 量化后闭环漂移</span>
-    </div>
-    <svg viewBox="0 0 ${W} ${H}">
-      ${rows.map((r, i) => {
-        const y = padT + i * rowH + 10;
-        const x1 = sx(r.fp), x2 = sx(r.quant);
-        return `<g>
-          <title>${esc(r.name)}\nFP16 自然漂移: ${num(r.fp, 3)}×\n量化后闭环漂移: ${num(r.quant, 3)}×</title>
-          <text x="${padL - 10}" y="${y + 4}" text-anchor="end" font-size="12" fill="#111110" class="mono">${esc(shortLayer(r.name))}</text>
-          <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#f0efe9" stroke-width="1"/>
-          <line x1="${x1.toFixed(1)}" y1="${y}" x2="${x2.toFixed(1)}" y2="${y}" stroke="#b8b5ab" stroke-width="2.2"/>
-          <circle cx="${x1.toFixed(1)}" cy="${y}" r="4.5" fill="#52514c"/>
-          <circle cx="${x2.toFixed(1)}" cy="${y}" r="4.8" fill="#e66432"/>
-          <text x="${W - padR + 10}" y="${y + 4}" font-size="12" fill="#52514c" class="tnum">${num(r.fp, 2)}× → <tspan fill="#111110" font-weight="600">${num(r.quant, 2)}×</tspan></text>
-        </g>`;
-      }).join('')}
-    </svg>
-  `;
+function renderKernelBreakdown() {
+  const kernels = boardData.kernels.filter(k => k.batch_size === 1);
+  const models = new Map(kernels.map(k => [k.model_family,k.model]));
+  $('kernel-model-tabs').innerHTML = [...models].map(([k,name]) => `<button data-kernel="${esc(k)}">${esc(name)}</button>`).join('');
+  activate('#kernel-model-tabs button','kernel',kernelModelFamily);
+  const rows = kernels.filter(k => k.model_family === kernelModelFamily);
+  const base = rows.find(k => k.kernel_id === 'fp16');
+  const host = $('kernel-host');
+  if (!base) {
+    $('kernel-sub').textContent = '';
+    host.innerHTML = empty('当前模型没有可比较的单帧实测。');
+    return;
+  }
+  const faster = rows.filter(k => k.p50_ms < base.p50_ms);
+  $('kernel-sub').textContent = `${base.device} · 机器人每步只处理一帧图像，反量化开销可能抵消省下的访存。`+
+    (faster.length ? `有 ${faster.length} 个低比特算子的 P50 快于 FP16。` : '实测的低比特算子都没有快过 FP16。');
+  const ms = niceTicks(0,Math.max(...rows.map(r => r.p95_ms)));
+  const mem = niceTicks(0,Math.max(...rows.map(r => r.peak_vram_mib))/1024);
+  const axis = (x,ticks,label) => `<text class="ttl" x="${x}" y="21">${label}</text>${ticks.map(t =>
+    `<text class="ax" x="${x+t/ticks.at(-1)*265}" y="49" text-anchor="middle">${t}</text>
+     <path d="M${x+t/ticks.at(-1)*265} 58 v${rows.length*53}" stroke="${t ? '#f1f0eb' : '#d2d0c8'}"/>`).join('')}`;
+  const w = n => 265*n/ms.at(-1), g = n => 265*n/1024/mem.at(-1);
+  host.innerHTML = `<svg class="story-svg" viewBox="0 0 1100 ${rows.length*53+76}" role="img" aria-label="每步延迟与显存">
+    ${axis(160,ms,'每步延迟 (ms)')}${axis(695,mem,'峰值显存 (GiB)')}
+    ${rows.map((k,i) => {
+      const ratio = k.p50_ms/base.p50_ms;
+      const y = i*53+83;
+      const label = ratio === 1 ? '' : `　${ratio>1?'慢':'快'} ${num(Math.max(ratio,1/ratio),2)}×`;
+      return `<g transform="translate(0 ${y})"><text class="lab" y="4">${esc(prettyMethod(k.kernel_id))}</text>
+        <rect x="160" width="${w(k.p50_ms)}" y="-6" height="12" rx="2" fill="#5c5b56"/>
+        <path d="M${160+w(k.p50_ms)} 0 H${160+w(k.p95_ms)} M${160+w(k.p95_ms)} -5 v10" stroke="#111110" stroke-width="1.25"><title>P95 ${num(k.p95_ms)} ms</title></path>
+        <text class="lab" x="443" y="4">${num(k.p50_ms,0)} ms<tspan fill="${ratio>1?'#e66432':'#138a52'}">${label}</tspan></text>
+        <rect x="695" y="-6" width="${g(k.peak_vram_mib)}" height="12" rx="2" fill="#dedcd5"/>
+        <rect x="695" y="-6" width="${g(k.weights_mib)}" height="12" rx="2" fill="#5c5b56"><title>权重 ${num(k.weights_mib/1024,2)} GiB</title></rect>
+        <text class="lab" x="978" y="4">${num(k.peak_vram_mib/1024,2)} GiB</text></g>`;
+    }).join('')}
+    <path d="M${160+w(base.p50_ms)} 58 v${rows.length*53}" stroke="#111110" stroke-dasharray="4 3"/>
+    </svg><p>实心条是 P50，细线延伸到 P95，虚线是 FP16 的 P50；快慢倍数都相对 FP16 的 P50。显存条中深色是权重，浅色是运行时的其他占用。</p>`;
+}
+
+
+function drawAnalysis() {
+  if (!analysisReport) return;
+  renderHeadToHead(analysisReport);
+  renderFragility(analysisReport);
+  renderCostPareto(analysisReport);
+  renderKernelBreakdown();
+  syncLeaderboardUrl();
+}
+async function selectReport(id, query = new URLSearchParams()) {
+  activeReportId = id;
+  analysisReport = null;
+  const rep = await getReportDetail(id);
+  if (id !== activeReportId || $('leaderboard').hidden) return;
+  const pick = key => rep.entries.find(e => e.method_id === query.get(key))?.method_id;
+  h2hA = pick('a') || rep.entries.find(e => e.is_baseline)?.method_id || rep.entries[0]?.method_id;
+  h2hB = pick('b') || rep.entries.find(e => e.canonical_id === 'rtn_uniform')?.method_id;
+  if (!h2hB || h2hA === h2hB) h2hB = rep.entries.find(e => e.method_id !== h2hA)?.method_id || '';
+  h2hBucket = Object.hasOwn(groups,query.get('bucket')) ? query.get('bucket') : 'n10';
+  kernelModelFamily = rep.entries[0]?.model_family;
+  analysisReport = rep;
+  renderBoard();
+  drawAnalysis();
+}
+async function loadLeaderboardView(query, rev) {
+  boardData = await api('leaderboard');
+  if (rev !== routeRevision) return;
+  const benchmarks = boardData.benchmarks;
+  for (const el of all('#leaderboard > :not(.hero), .jump-links')) el.hidden = !benchmarks.length;
+  if (!benchmarks.length) {
+    $('scale').textContent = '还没有评测记录。';
+    $('findings').innerHTML = '<a href="#assets">提交结果 →</a>';
+    return;
+  }
+  const context = boardData.contexts.find(c => c.context_id === query.get('ctx') || c.model_family+'__'+c.benchmark.toLowerCase().replaceAll('-','_') === query.get('ctx'));
+  const reportId = query.get('report') || context?.report_id;
+  bench = benchmarks.find(b => b.benchmark_id === query.get('bench')) ||
+    benchmarks.find(b => b.models.some(m => m.report_id === reportId)) || benchmarks[0];
+  view = ['matrix','shift'].includes(query.get('view')) ? query.get('view') : 'table';
+  model = bench.models.find(m => [m.report_id,m.model_family,m.model].includes(query.get('models')))?.report_id || '';
+  const id = model || bench.models.find(m => m.report_id === reportId)?.report_id || bench.models[0].report_id;
+  filterBits = query.get('bits') || '';
+  filterCalib = query.get('calib') || '';
+  filterMaxVramGib = Number(query.get('vram')) || null;
+  filterMaxLatMs = Number(query.get('lat')) || null;
+  $('filter-vram-gib').value = filterMaxVramGib ?? '';
+  $('filter-lat-ms').value = filterMaxLatMs ?? '';
+  sortField = Object.hasOwn(sortValues,query.get('sort')) ? query.get('sort') : '';
+  sortDir = Number(query.get('dir')) === 1 ? 1 : -1;
+  expanded = query.get('expanded') === '1';
+  paretoAxis = Object.hasOwn(costs,query.get('axis')) ? query.get('axis') : 'peak_vram';
+  renderIntro();
+  activeReportId = id;
+  renderBoard();
+  await selectReport(id,query);
+  const focus = query.get('focus');
+  if (rev === routeRevision && focus) (focus === 'matrix' ? $('context-tabs') : byId(focus+'-section'))?.scrollIntoView();
+}
+$('leaderboard').addEventListener('click', event => {
+  const target = event.target;
+  const anchor = target.closest('.jump-links a');
+  if (anchor?.hash.endsWith('-section')) {
+    event.preventDefault();
+    byId(anchor.hash.slice(1))?.scrollIntoView({behavior:'smooth'});
+    return;
+  }
+  const row = target.closest('.clickable-row');
+  if (row && !target.closest('a')) location.hash = row.querySelector('a').hash;
+  const button = target.closest('button');
+  if (!button) return;
+  const d = button.dataset;
+  let next;
+  if (d.bench) {
+    bench = boardData.benchmarks.find(b => b.benchmark_id === d.bench);
+    model = '';
+    expanded = false;
+    next = bench.models[0].report_id;
+  } else if ('model' in d) {
+    if (button.closest('#model-pills')) model = d.model;
+    next = d.model || activeReportId;
+  } else if (d.view) {
+    view = d.view;
+    if (view === 'matrix') model = '';
+  } else if ('bits' in d) filterBits = d.bits;
+  else if ('calib' in d) filterCalib = d.calib;
+  else if (d.limit) riskLimit = Number(d.limit);
+  else if (button.id === 'perturb-toggle') expanded = !expanded;
+  else if (d.field) {
+    sortDir = sortField === d.field ? -sortDir : ['sr','delta'].includes(d.field) ? -1 : 1;
+    sortField = d.field;
+  } else if (d.axis) paretoAxis = d.axis;
+  else if (d.sort) fragilitySort = d.sort;
+  else if (d.kernel) kernelModelFamily = d.kernel;
+  else if (d.bucket) h2hBucket = d.bucket;
+  else if (d.pair) {
+    h2hA = analysisReport.entries.find(e => e.is_baseline)?.method_id || analysisReport.entries[0].method_id;
+    h2hB = d.pair;
+    h2hBucket = 'n10';
+  } else if (button.id === 'h2h-swap') [h2hA,h2hB] = [h2hB,h2hA];
+  else return;
+  if (next) selectReport(next).catch(e => notice(e.message));
+  else {
+    renderBoard();
+    if (d.limit) renderIntro();
+    if (button.closest('.story-section') || d.limit) drawAnalysis();
+  }
+});
+$('h2h-a').onchange = $('h2h-b').onchange = e => {
+  if ($('h2h-a').value === $('h2h-b').value) [h2hA,h2hB] = [h2hB,h2hA];
+  else if (e.target.id === 'h2h-a') h2hA = e.target.value;
+  else h2hB = e.target.value;
+  h2hBucket = 'n10';
+  drawAnalysis();
+};
+function updateBudgetFilter() {
+  filterMaxVramGib = Number($('filter-vram-gib').value) || null;
+  filterMaxLatMs = Number($('filter-lat-ms').value) || null;
+  renderBoard();
+}
+$('filter-vram-gib').oninput = $('filter-lat-ms').oninput = updateBudgetFilter;
+$('budget-clear').onclick = () => {
+  $('filter-vram-gib').value = $('filter-lat-ms').value = '';
+  updateBudgetFilter();
+};
+$('toggle-ci').onchange = e => {showCi = e.target.checked; renderBoard();};
+$('export-csv').onclick = () => {
+  const csv = all('tr',$('scores')).map(row => [...row.cells].map(cell => {
+    const value = cell.innerText.trim().replace(/[↑↓↕]/g,'').replaceAll('"','""');
+    return '"' + (/^[=+@-]/.test(value) ? "'" : '') + value + '"';
+  }).join(',')).join('\r\n');
+  downloadTextFile('embodiq-'+bench.benchmark_id+'.csv','\ufeff'+csv,'text/csv');
+};
+
+
+/* Method diagnostics */
+function renderRankSlopeSvg(isoRank,resRank) {
+  const names = unique([...isoRank.keys(),...resRank.keys()]);
+  if (!names.length) return empty('暂无排名记录。');
+  const y = rank => 34+rank*22;
+  const shift = n => (resRank.get(n) ?? isoRank.get(n)) - (isoRank.get(n) ?? resRank.get(n));
+  const height = y(Math.max(...isoRank.values(),...resRank.values()))+22;
+  return `<div class="table-wrap"><svg class="layer-svg" width="820" height="${height}" viewBox="0 0 820 ${height}" role="img" aria-label="单层排名与恢复收益排名对比">
+    <text class="ttl" x="250" y="18" text-anchor="end">单层量化误差排名</text><text class="ttl" x="570" y="18">全部量化后的恢复收益排名</text>
+    ${names.sort((a,b) => Math.abs(shift(a))-Math.abs(shift(b))).map(n => {
+      const ir = isoRank.get(n), rr = resRank.get(n), d = shift(n);
+      const major = Math.abs(d)>=6, color = major ? (d>0 ? '#e66432' : '#2874d4') : '#dcdad3';
+      return `<g><title>${esc(n)} · #${ir ?? '—'} → #${rr ?? '—'}</title>
+        ${ir && rr ? `<line x1="262" x2="558" y1="${y(ir)}" y2="${y(rr)}" stroke="${color}" stroke-width="${major?2:1}" stroke-linecap="round"/>` : ''}
+        ${ir ? `<text x="250" y="${y(ir)+4}" text-anchor="end"${major ? ' class="lab"' : ''}>${esc(shortLayer(n))}<tspan class="ax" dx="8">#${ir}</tspan></text>` : ''}
+        ${rr ? `<text x="570" y="${y(rr)+4}"${major ? ' class="lab"' : ''}><tspan class="ax">#${rr}</tspan><tspan dx="8">${esc(shortLayer(n))}</tspan>${major ? `<tspan dx="6" fill="${color}" font-weight="600">${d>0?'↓':'↑'}${Math.abs(d)}</tspan>` : ''}</text>` : ''}</g>`;
+    }).join('')}</svg></div><p class="chart-legend"><span class="lg"><span class="dot-q">●</span>被高估，可以量化</span><span class="lg"><span class="dot-fp">●</span>被低估，建议保留</span><span class="lg">灰线：排名变化不到 6 位</span></p>`;
+}
+function renderInteractionHeatmapSvg(sel) {
+  const matrix = Object.values(sel.diagnostics?.scenes || {})[0]?.interactions || {};
+  const names = sel.diagnostics?.top_k || Object.keys(matrix);
+  const cells = [];
+  names.forEach((a,i) => names.slice(0,i).forEach((b,j) => {
+    const value = matrix[a]?.[b] ?? matrix[b]?.[a];
+    if (Number.isFinite(value)) cells.push({i,j,value});
+  }));
+  if (!cells.length) return empty('暂无交互记录。');
+  const max = Math.max(...cells.map(c => Math.abs(c.value)));
+  const neg = cells.filter(c => c.value<0).length, pos = cells.filter(c => c.value>0).length;
+  const caption = neg === cells.length && neg === names.length*(names.length-1)/2
+    ? `Top-${names.length} 高敏层两两之间都是负交互（蓝色）：一起量化时，误差会部分抵消。`
+    : `实测 ${cells.length} 对层：${neg} 对负交互（蓝色），${pos} 对正交互（橙色），${cells.length-neg-pos} 对为零。`;
+  const size = 60*names.length+132;
+  return `<div class="table-wrap"><svg class="layer-svg heatmap" width="${size+48}" height="${size+50}" viewBox="0 0 ${size+48} ${size+50}" role="img" aria-label="跨层交互热力图">
+    <defs><linearGradient id="heat-scale"><stop stop-color="#2874d4"/><stop offset=".5" stop-color="#f2f1ed"/><stop offset="1" stop-color="#e66432"/></linearGradient></defs>
+    ${names.map((n,i) => `<text x="101" y="${127+i*60}" text-anchor="end">${esc(shortLayer(n))}</text>
+      <text class="ax" transform="translate(${138+i*60} 86) rotate(-45)">${esc(shortLayer(n))}</text>
+      <rect x="${111+i*60}" y="${94+i*60}" width="58" height="58" rx="4" fill="none" stroke="#e6e4dd" stroke-dasharray="3 3"/>`).join('')}
+    ${cells.map(({i,j,value}) => {
+      const t = Math.abs(value)/(max || 1);
+      return `<g transform="translate(${111+j*60} ${94+i*60})">
+        <rect width="58" height="58" rx="4" fill="#f2f1ed"/>
+        <rect width="58" height="58" rx="4" fill="${value<0?'#2874d4':'#e66432'}" opacity="${t}"/>
+        <text x="29" y="33" text-anchor="middle" fill="${t>.6?'#fff':'#111110'}" font-weight="500">${num(value,2)}</text></g>`;
+    }).join('')}
+    <g transform="translate(${size/2-80} ${size-10})"><rect width="160" height="8" rx="4" fill="url(#heat-scale)"/>
+      <text class="ax" y="26">−${num(max,2)}</text><text class="ax" x="80" y="26" text-anchor="middle">0</text><text class="ax" x="160" y="26" text-anchor="end">+${num(max,2)}</text></g>
+    </svg></div><p>${caption}</p>`;
+}
+function renderDriftDumbbellSvg(sel) {
+  for (const [method,data] of Object.entries(sel.methods || {})) {
+    for (const [scene,values] of Object.entries(data.drift || {})) {
+      const fp = sel.fp_drift?.[scene] || sel.fp_drift?.[scene.replace(method+'_','fp_')];
+      if (!fp) continue;
+      const rows = Object.entries(values).map(([name,v]) => ({name,fp:fp[name]?.max_ratio,q:v.max_ratio}))
+        .filter(r => Number.isFinite(r.fp) && Number.isFinite(r.q))
+        .sort((a,b) => Math.max(b.fp,b.q)-Math.max(a.fp,a.q)).slice(0,12);
+      if (!rows.length) continue;
+      const ticks = niceTicks(0,Math.max(1,...rows.map(r => Math.max(r.fp,r.q))));
+      const X = v => 150+v/ticks.at(-1)*420;
+      const high = rows.find(r => r.fp>=r.q && r.fp>1);
+      const qName = prettyMethod(method);
+      const h = 56+rows.length*30;
+      return `<h3>${rows.some(r => r.fp>1) ? 'FP16 本身也会超出校准范围。' : '闭环激活范围'}</h3>
+        <p>闭环运行时的激活最大值 ÷ 校准集最大值 · ${esc(prettyScene(scene))}</p>
+        <p class="chart-legend"><span class="lg"><i class="lg-ring"></i>FP16</span><span class="lg"><i class="lg-dot ink"></i>${esc(qName)} 量化后</span><span class="lg"><i class="lg-dash"></i>1.0× = 校准集最大值</span></p>
+        <div class="table-wrap"><svg class="layer-svg" width="820" height="${h}" viewBox="0 0 820 ${h}" role="img" aria-label="闭环激活范围">
+        ${ticks.map(t => `<text class="ax" x="${X(t)}" y="18" text-anchor="middle">${num(t)}×</text><path d="M${X(t)} 28 v${rows.length*30}" stroke="#f1f0eb"/>`).join('')}
+        <text class="ttl" x="680" y="18" text-anchor="end">FP16</text><text class="ttl" x="800" y="18" text-anchor="end">量化后</text>
+        <path d="M${X(1)} 28 v${rows.length*30}" stroke="#85837c" stroke-dasharray="4 3"/>
+        ${rows.map((r,i) => `<g transform="translate(0 ${46+i*30})"><title>${esc(r.name)}</title>
+          <text y="4">${esc(shortLayer(r.name))}</text>
+          <line x1="${X(r.fp)}" x2="${X(r.q)}" stroke="#cfcdc5" stroke-width="2"/>
+          <circle cx="${X(r.q)}" r="4.5" fill="#52514c"/><circle cx="${X(r.fp)}" r="4.5" fill="#fff" stroke="#111110" stroke-width="1.75"/>
+          <text x="680" y="4" text-anchor="end"${r.fp>=r.q ? ' class="lab" font-weight="600"' : ''}>${num(r.fp,2)}×</text>
+          <text x="800" y="4" text-anchor="end"${r.q>r.fp ? ' class="lab" font-weight="600"' : ''}>${num(r.q,2)}×</text></g>`).join('')}
+        </svg></div>${high ? `<p>${esc(shortLayer(high.name))} 的 FP16 本身就达到校准最大值的 ${num(high.fp,2)}×，量化后并没有更高。</p>` : ''}`;
+    }
+  }
+  return empty('暂无同一场景的闭环激活记录。');
 }
 
 async function loadMethodView(query, rev) {
@@ -1494,7 +1036,7 @@ async function loadMethodView(query, rev) {
   const tolParam = Number(query.get('tol'));
   if ([0.02, 0.05, 0.10].includes(tolParam)) riskLimit = tolParam;
 
-  const [rep, doc] = await Promise.all([getReportDetail(reportId), getDoctor(reportId)]);
+  const [rep, doc] = await Promise.all([getReportDetail(reportId), getDoctor(reportId).catch(() => null)]);
   if (rev !== routeRevision) return;
   if (!rep || !rep.entries?.length) {
     $('method-detail-root').innerHTML = empty('未找到对应实验报告。');
@@ -1508,18 +1050,20 @@ async function loadMethodView(query, rev) {
   const prevEntry = entries[(entryIdx - 1 + entries.length) % entries.length];
   const nextEntry = entries[(entryIdx + 1) % entries.length];
 
-  let vsMethod = query.get('vs') || (entry.is_baseline ? (entries.find(e => !e.is_baseline)?.method_id || 'fp16') : 'fp16');
-  if (vsMethod === entry.method_id && entries.length > 1) {
-    vsMethod = entries.find(e => e.method_id !== entry.method_id).method_id;
-  }
+  const alternatives = entries.filter(e => e !== entry);
+  let vsMethod = (alternatives.find(e => e.method_id === query.get('vs')) ||
+    alternatives.find(e => e.is_baseline) || alternatives[0] || entry).method_id;
   let sqFilter = query.get('sq') || 'all';
   let layerTab = query.get('ltab') || 'slope';
-  let showAllLayers = false;
+  let showAllLayers = false, recipeState;
 
   const gate = evaluateGate(entry, riskLimit);
   const passChecks = (doc?.checks || []).filter(c => c.status === 'PASS').length;
   const totalChecks = (doc?.checks || []).length;
-  const ctxId = `${entry.model_family}__${entry.benchmark.toLowerCase().replaceAll('-', '_')}`;
+  const failed = doc?.overall === 'FAIL' || doc?.checks?.some(c => c.status === 'FAIL');
+  const passed = totalChecks > 0 && passChecks === totalChecks && doc?.overall !== 'WARN';
+  const doctorLabel = failed ? '✕ 未通过' : !totalChecks ? '未检查' :
+    `${passed ? '✓' : '注意 ·'} ${passChecks}/${totalChecks} 通过`;
 
   const sel = rep.attached_selector;
   const root = $('method-detail-root');
@@ -1545,16 +1089,22 @@ async function loadMethodView(query, rev) {
     const matrixHtml = !manifest.length || !Object.keys(outCur).length
       ? empty('该报告未附带逐局明细 JSON，无法展开单局方格矩阵。')
       : `<div class="matrix-rows">
+          <div class="matrix-row matrix-index">
+            <strong>初始状态</strong>
+            <div class="matrix-cells">${Array.from({length: Math.max(...[...rowMap.values()].map(r => r.items.length))},(_,i) => `<span>${i}</span>`).join('')}</div>
+            <span class="matrix-row-rate">成功局数</span>
+          </div>
           ${[...rowMap.values()].map(r => {
             let succ = 0;
             const cells = r.items.map(ep => {
               const a = outVs[ep.sample_id], b = outCur[ep.sample_id];
               if (b?.ok) succ++;
+              if (!a || !b) return '<span class="missing-ep" title="未配对">—</span>';
               const bucket = (!a || !b) ? 'n00' : (a.ok && b.ok) ? 'n11' : (a.ok && !b.ok) ? 'n10' : (!a.ok && b.ok) ? 'n01' : 'n00';
               const sqCls = {n11: 'sq-both', n10: 'sq-lost', n01: 'sq-gain', n00: 'sq-none'}[bucket];
               const dimmed = sqFilter !== 'all' && sqFilter !== bucket ? 'dimmed' : '';
               const vids = findEpisodeVideos(rep, vsMethod, entry.method_id, ep.task_id, ep.episode_idx);
-              const hasVid = Boolean(vids.videoA || vids.videoB);
+              const hasVid = Boolean(vids.videoA && vids.videoB);
               const tip = `${ep.category ? `${ep.category_label} · ` : ''}任务 ${ep.task_id} 第 ${ep.episode_idx} 局\n${ep.task_description}\n对照 (${prettyMethod(vsMethod)}): ${a?.ok ? '成功' : '失败'}${a?.steps ? ` (${a.steps}步)` : ''}\n当前 (${shortMethod(entry)}): ${b?.ok ? '成功' : '失败'}${b?.steps ? ` (${b.steps}步)` : ''}${hasVid ? '\n[含双视频录像，点击同步对看]' : ''}`;
               return `<button type="button" class="ep-sq ${sqCls} ${dimmed} ${hasVid ? 'has-vid' : ''}" data-sample="${esc(ep.sample_id)}" data-bucket="${bucket}" title="${esc(tip)}" aria-label="${esc(tip)}"></button>`;
             }).join('');
@@ -1574,9 +1124,9 @@ async function loadMethodView(query, rev) {
     root.innerHTML = `
       <div class="breadcrumb-bar">
         <div>
-          <a href="#leaderboard?ctx=${encodeURIComponent(ctxId)}&tol=${riskLimit}">评测榜单</a>
+          <a href="#leaderboard?report=${encodeURIComponent(rep.report_id)}&tol=${riskLimit}">评测榜单</a>
           <span> › </span>
-          <a href="#leaderboard?ctx=${encodeURIComponent(ctxId)}&tol=${riskLimit}">${esc(entry.model)} · ${esc(entry.benchmark)}</a>
+          <a href="#leaderboard?report=${encodeURIComponent(rep.report_id)}&tol=${riskLimit}">${esc(entry.model)} · ${esc(entry.benchmark)}</a>
           <span> › </span>
           <strong>${esc(shortMethod(entry))}</strong>
         </div>
@@ -1591,70 +1141,62 @@ async function loadMethodView(query, rev) {
         <div>
           <h1>${esc(shortMethod(entry))}</h1>
           <div class="tag-row">
-            <span class="neutral-tag">${esc(entry.precision)}</span>
-            <span class="neutral-tag">${entry.calibration_kind === 'calibrated' ? '离线校准 (512 帧)' : '免校准'}</span>
+            <span class="neutral-tag">${esc(entry.precision)}${entry.budget_bf16 ? ` · 平均 ${num(effBits)} bit` : ''}</span>
+            <span class="neutral-tag">${entry.calibration_kind === 'calibrated' ? '需校准数据' : entry.calibration_kind === 'none' ? '无需校准' : '校准信息未提供'}</span>
             <span class="neutral-tag">${esc(entry.hardware)}</span>
             <button type="button" id="scroll-to-doctor" class="pill-btn">
-              实现体检 <span class="gate-icon ${doc?.overall === 'FAIL' ? 'fail' : 'pass'}">${doc?.overall === 'FAIL' ? '✕' : '✓'}</span> ${passChecks}/${totalChecks}
+              实现检查 <span class="gate-icon ${failed ? 'fail' : passed ? 'pass' : 'warn'}">${doctorLabel}</span>
             </button>
           </div>
         </div>
         <div class="detail-actions">
-          <button type="button" id="detail-launch-eval" class="primary-btn">以此配置新建评测</button>
+          <button type="button" id="detail-launch-eval" class="primary-btn">用这组配置跑评测</button>
         </div>
       </header>
 
       <details class="disclosure-box">
-        <summary>评测协议与溯源信息：同初态配对 (${entry.n} 局) · seed=${esc(raw.seed ?? 42)} · 来源 ${esc(entry.provenance?.file)} · 更新于 ${esc(entry.provenance?.date)}</summary>
+        <summary>评测协议与溯源信息：同初态配对 (${entry.n} 局) · seed=${esc(raw.seed)} · 来源 ${esc(entry.provenance?.file)} · 数据更新于 ${esc(entry.provenance?.date)}</summary>
         <div class="disclosure-grid">
           <div><strong>模型与基准：</strong>${esc(entry.model)} · ${esc(entry.benchmark)} (${esc(entry.task_set)})</div>
           <div><strong>方案说明：</strong>${esc(entry.protocol_note || entry.method_label)}</div>
           <div><strong>配对校验状态：</strong>${esc(entry.provenance?.validation_status)}</div>
           <div><strong>硬件级别：</strong>${esc(TIER_LABELS[entry.provenance?.hardware_tier] || entry.provenance?.hardware_tier)}</div>
-          ${sel?.checkpoint ? `<div><strong>权重路径：</strong><code>${esc(sel.checkpoint)}</code></div>` : ''}
+          ${!readOnly && sel?.checkpoint ? `<div><strong>权重路径：</strong><code>${esc(sel.checkpoint)}</code></div>` : ''}
           ${sel?.candidate_layers ? `<div><strong>量化候选范围：</strong>${sel.candidate_layers} 个线性层 (${num((sel.candidate_params || 0) / 1e9, 2)}B 参数)</div>` : ''}
         </div>
       </details>
 
       <section class="kpi-strip" aria-label="核心评测指标">
         <div class="kpi-cell">
-          <div class="kpi-label">闭环成功率</div>
-          <div class="kpi-val">${pct(entry.sr, 1)}</div>
-          <div class="kpi-sub">${entry.success} / ${entry.n} 局${entry.ci95 ? ` · CI ${pct(entry.ci95[0], 0)}~${pct(entry.ci95[1], 0)}` : ''}</div>
+          <div class="kpi-label">成功率</div><div class="kpi-val">${pct(entry.sr)}</div>
+          <div class="kpi-sub">${entry.success} / ${entry.n} 局</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">相对 FP16 净变化</div>
-          <div class="kpi-val">${entry.is_baseline ? '基线' : `${signedPp(entry.paired?.delta_sr, 1)} pp`}</div>
-          <div class="kpi-sub">${entry.is_baseline ? '原版对照基准' : `翻转新增 ${entry.paired?.n01 ?? 0} 局`}</div>
+          <div class="kpi-label">相对 FP16</div><div class="kpi-val">${entry.is_baseline || !entry.paired ? '—' : signedPp(entry.paired.delta_sr)+' pp'}</div>
+          <div class="kpi-sub">${entry.is_baseline || !entry.paired ? '' : `新增成功 ${entry.paired.n01} 局`}</div>
         </div>
-        <div class="kpi-cell click-ptr" id="kpi-filter-n10" title="点击在下方矩阵中筛选退化局">
-          <div class="kpi-label">原任务退化 (n10)</div>
-          <div class="kpi-val">${entry.is_baseline ? '0' : `${entry.paired?.n10 ?? '-'} / ${gate.nFpOk ?? '-'}`}</div>
-          <div class="kpi-sub">${entry.is_baseline ? '无退化' : `95% 单侧上界 ${pct(gate.ucb, 1)}`}</div>
+        <div class="kpi-cell click-ptr" id="kpi-filter-n10">
+          <div class="kpi-label">退化局数</div><div class="kpi-val">${entry.is_baseline || !gate.nFpOk ? '—' : `${entry.paired.n10} / ${gate.nFpOk}`}</div>
+          <div class="kpi-sub">${gate.ucb == null ? '' : '95% 上界 '+pct(gate.ucb)}</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">退化门控 (≤${Math.round(riskLimit * 100)}%)</div>
-          <div class="kpi-val"><span class="gate-icon ${gate.tone}">${gate.icon}</span> ${esc(gate.label)}</div>
-          <div class="kpi-sub">切换门限即时重算</div>
+          <div class="kpi-label">结论</div><div class="kpi-val">${conclusion(entry)}</div>
+          <div class="kpi-sub">允许退化 ≤ ${pct(riskLimit,0)}</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">核实测峰值显存</div>
-          <div class="kpi-val">${vramMib != null ? `${num(vramMib / 1024, 2)} G` : '未实测'}</div>
-          <div class="kpi-sub">${entry.kernel_match === 'reference' ? 'W4 算子参考实测' : '独占 batch=1 实测'}</div>
+          <div class="kpi-label">峰值显存</div><div class="kpi-val">${vramMib == null ? '未实测' : num(vramMib/1024,2)+' GiB'+shared(entry)}</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-label">单步核耗时 P95</div>
-          <div class="kpi-val">${p95Ms != null ? `${num(p95Ms, 0)} ms` : '未实测'}</div>
-          <div class="kpi-sub">效用等效约 ${num(effBits, 1)} bit</div>
+          <div class="kpi-label">每步延迟 P95</div><div class="kpi-val">${p95Ms == null ? '未实测' : num(p95Ms,0)+' ms'+shared(entry)}</div>
         </div>
       </section>
 
-      <!-- Every Episode, One Square -->
+      ${shared(entry) ? '<p class="muted-txt">† 与同模型 RTN W4 共用 TinyGEMM 算子实测</p>' : ''}
       <section class="story-section">
         <div class="section-head">
           <div>
-            <h2><span class="lead-muted">每一局，一个方格：</span>全样本四态配对矩阵</h2>
-            <p>点击任一方格查看该初态下双方的仿真回放与执行步数；带深色描边的方格已录制同步双视频。</p>
+            <small>每局结果</small><h2>一格一局。</h2>
+            <p>点击格子查看两边的回放和步数；带黑框的格子有对比录像。</p>
           </div>
           <div class="h2h-controls">
             <label>对照方案
@@ -1668,9 +1210,9 @@ async function loadMethodView(query, rev) {
               ${[
                 ['all', `全部 (${cmp?.n ?? entry.n})`],
                 ['n10', `退化 (${cmp?.n10 ?? 0})`],
-                ['n01', `新增 (${cmp?.n01 ?? 0})`],
-                ['n11', `同成 (${cmp?.n11 ?? 0})`],
-                ['n00', `同败 (${cmp?.n00 ?? 0})`]
+                ['n01', `新增成功 (${cmp?.n01 ?? 0})`],
+                ['n11', `都成功 (${cmp?.n11 ?? 0})`],
+                ['n00', `都失败 (${cmp?.n00 ?? 0})`]
               ].map(([k, lbl]) => `<button type="button" data-sq="${k}" class="${sqFilter === k ? 'active' : ''}">${esc(lbl)}</button>`).join('')}
             </div>
           </div>
@@ -1682,13 +1224,13 @@ async function loadMethodView(query, rev) {
       <section class="story-section" id="layer-section">
         <div class="section-head">
           <div>
-            <h2><span class="lead-muted">不是每一层都怕压低比特：</span>双向敏感度与混合精度配方台</h2>
-            <p>${sel ? `耗时 ${num(sel.selection_seconds, 1)} 秒完成 ${Object.keys(sel.params || {}).length} 个候选线性层双向扫描，区分“跨层抵消的假敏感层”与“误差叠加的真瓶颈层”。` : '当前模型报告未附带逐层敏感度扫描文件。'}</p>
+            <small>逐层分析</small><h2>单层打分会选错层。</h2>
+            <p>${sel ? `共扫描 ${Object.keys(sel.params || {}).length} 层。单独量化时误差最大的层，在其余层都量化后，未必最值得保留。` : '这份报告没有逐层分析数据。'}</p>
           </div>
           ${sel ? `<div class="seg-group" id="layer-subtabs">
             <button type="button" data-ltab="slope" class="${layerTab === 'slope' ? 'active' : ''}">双向排名与选层</button>
             <button type="button" data-ltab="interact" class="${layerTab === 'interact' ? 'active' : ''}">跨层交互热力图</button>
-            <button type="button" data-ltab="drift" class="${layerTab === 'drift' ? 'active' : ''}">闭环激活漂移</button>
+            <button type="button" data-ltab="drift" class="${layerTab === 'drift' ? 'active' : ''}">闭环激活范围</button>
           </div>` : ''}
         </div>
         <div id="layer-workbench-host"></div>
@@ -1698,21 +1240,24 @@ async function loadMethodView(query, rev) {
       <section class="story-section" id="doctor-anchor">
         <div class="section-head">
           <div>
-            <h2><span class="lead-muted">先排除工程实现缺陷，</span>再归因量化算法优劣</h2>
-            <p>自动核查死通道缩放爆炸、离线校准欠秩、模拟量化与真核偏差及闭环激活溢出。</p>
+            <small>实现检查</small><h2>先查实现，再比算法。</h2>
+            <p>检查死通道、校准样本量、模拟量化与真实算子是否一致，以及闭环激活是否超出校准范围。</p>
           </div>
         </div>
         <div class="doctor-grid">
           ${(doc?.checks || []).map(c => {
-            const st = {PASS: ['✓', 'pass', '通过'], WARN: ['?', 'warn', '需留意'], FAIL: ['✕', 'fail', '未通过'], SKIP: ['·', '', '未采集']}[c.status] || ['·', '', c.status];
+            const st = {PASS: ['✓', 'pass', '通过'], WARN: ['?', 'warn', '注意'], FAIL: ['✕', 'fail', '未通过'], SKIP: ['·', '', '未采集']}[c.status] || ['·', '', c.status];
+            const codeify = text => esc(text).replace(/([\w.\/-]+\.(?:jsonl?|py|pt|safetensors))/g, '<code>$1</code>');
             return `<article class="doctor-card">
               <div class="doctor-head">
                 <strong>${esc(String(c.title || '').replace(/^\d+\.\s*/, ''))}</strong>
-                <span class="gate-status"><span class="gate-icon ${st[1]}">${st[0]}</span>${st[2]}</span>
+                <span class="gate-status ${st[1]}"><span class="gate-icon ${st[1]}">${st[0]}</span>${esc(st[2])}</span>
               </div>
-              <p><strong>实测证据：</strong>${esc(c.evidence)}</p>
-              <p><strong>FP16 参照：</strong>${esc(c.fp16_ref)}</p>
-              <details><summary>查看处置建议</summary><p>${esc(c.recommendation)}</p></details>
+              <dl class="doctor-kv">
+                <div><dt>实测证据</dt><dd>${codeify(c.evidence)}</dd></div>
+                <div><dt>FP16 参照</dt><dd>${codeify(c.fp16_ref)}</dd></div>
+              </dl>
+              <details><summary>查看建议</summary><p>${codeify(c.recommendation)}</p></details>
             </article>`;
           }).join('')}
         </div>
@@ -1720,7 +1265,7 @@ async function loadMethodView(query, rev) {
 
       <!-- Horizontal Sibling Method Switcher -->
       <div class="sibling-bar">
-        <span class="ink2-txt">同基准其他参评方案：</span>
+        <span class="ink2-txt">同一基准的其他方案</span>
         ${entries.map(e => {
           const g = evaluateGate(e, riskLimit);
           const cur = e.method_id === entry.method_id;
@@ -1797,6 +1342,10 @@ async function loadMethodView(query, rev) {
     const isoRank = new Map(isoSorted.map((n, i) => [n, i + 1]));
     const resRank = new Map(resSorted.map((n, i) => [n, i + 1]));
 
+    for (const [name,rank] of Object.entries(raw.diagnostics?.ranks || {})) {
+      if (rank.isolated) isoRank.set(name,rank.isolated);
+      if (rank.restore) resRank.set(name,rank.restore);
+    }
     const priorityScore = name => {
       const p = params[name] || 1;
       if (fineSet.has(name)) return 1e9 + ((resMap[name] ?? density[name] ?? 0) / p);
@@ -1810,12 +1359,9 @@ async function loadMethodView(query, rev) {
       ? raw.weight_bits
       : (/^(?:fp8|w8|int8)/i.test(String(raw.format || '')) ? 8 : 4);
 
-    // Fix budget=0% truthiness bug: use ?? instead of ||
-    const defaultBudgetFrac = curEntry.method_id === 'rtn_isolated_5pct'
-      ? (raw.budget ?? 0.05)
-      : (raw.budget ?? 0.05);
+    const defaultBudgetFrac = raw.budget ?? 0.05;
     const initialSet = curEntry.method_id === 'rtn_isolated_5pct' && isoSet.size ? isoSet : fineSet;
-    const selected = new Set(initialSet);
+    const selected = recipeState?.selected ?? new Set(initialSet);
     let budgetPct = Math.round(defaultBudgetFrac * 1000) / 10;
 
     let leftContent = '';
@@ -1827,7 +1373,7 @@ async function loadMethodView(query, rev) {
       const visibleLayers = showAllLayers ? layers : layers.slice(0, 24);
       leftContent = `
         <div class="surface-card chart-card mb-16">
-          ${renderRankSlopeSvg(isoRank, resRank, fineSet, isoSet, params)}
+          ${renderRankSlopeSvg(isoRank, resRank)}
         </div>
         <div class="surface-card">
           <div class="table-wrap">
@@ -1837,7 +1383,7 @@ async function loadMethodView(query, rev) {
                   <th>保留 BF16</th>
                   <th>线性层路径</th>
                   <th class="num">参数量</th>
-                  <th class="num">孤立排名</th>
+                  <th class="num">单层排名</th>
                   <th class="num">全量化恢复排名</th>
                   <th>交互诊断</th>
                 </tr>
@@ -1845,15 +1391,15 @@ async function loadMethodView(query, rev) {
               <tbody>
                 ${visibleLayers.map(name => {
                   const ir = isoRank.get(name), rr = resRank.get(name);
-                  const promoted = fineSet.has(name) && isoSet.size && !isoSet.has(name);
-                  const dropped = isoSet.has(name) && !fineSet.has(name);
+                  const promoted = ir - rr >= 6;
+                  const dropped = rr - ir >= 6;
                   const note = promoted
-                    ? '<span class="bad-txt">跨层误差放大 · 提拔保护</span>'
+                    ? '<span class="dot-fp">被低估，建议保留</span>'
                     : dropped
-                    ? '<span class="muted-txt">跨层误差抵消 · 释放预算</span>'
+                    ? '<span class="dot-q">被高估，可以量化</span>'
                     : fineSet.has(name)
-                    ? '<span class="good-txt">核心高敏层</span>'
-                    : (rr != null ? '双向验证候选' : '<span class="muted-txt">低敏层</span>');
+                    ? '<span class="good-txt">两边都靠前</span>'
+                    : (rr != null ? '候选' : '<span class="muted-txt">低敏层</span>');
                   return `<tr>
                     <td><input type="checkbox" data-layer="${esc(name)}" ${selected.has(name) ? 'checked' : ''}></td>
                     <td><code title="${esc(name)}">${esc(shortLayer(name))}</code></td>
@@ -1878,23 +1424,26 @@ async function loadMethodView(query, rev) {
       <div class="layer-workbench">
         <div>${leftContent}</div>
         <aside class="surface-card recipe-sticky">
-          <h3>混合精度 BF16 预算配方</h3>
-          <p class="recipe-note">按目标显存连续调节保留为 BF16 的参数比例（0% 为纯 ${baseBits}-bit，100% 为全 BF16）。</p>
+          <h3>保留为 BF16 的参数比例</h3>
+          <p class="recipe-note">0% = 全部 ${baseBits}-bit，100% = 不量化</p>
           <div class="budget-readout">
-            <span class="ink2-txt">目标参数预算</span>
+            <span class="ink2-txt">目标比例</span>
             <span id="recipe-pct-out" class="budget-big tnum">${num(budgetPct, 1)}%</span>
           </div>
-          <input type="range" id="recipe-slider" min="0" max="100" step="0.5" value="${budgetPct}" aria-label="BF16 参数保留预算百分比">
-          <div class="preset-row">
-            ${[0, 5, 10, 25, 50, 100].map(p => `<button type="button" data-bpreset="${p}">${p}%</button>`).join('')}
-            <button type="button" id="recipe-restore-btn">恢复报告配方</button>
+          <input type="range" id="recipe-slider" min="0" max="100" step="0.5" value="${recipeState?.pct ?? budgetPct}" aria-label="BF16 参数保留预算百分比">
+          <div class="seg-group preset-row">
+            ${[0, 5, 10, 25, 50].map(p => `<button type="button" data-bpreset="${p}">${p}%</button>`).join('')}
+            </div>
+          <div class="recipe-links">
+            <button class="link-btn" data-bpreset="100">100%</button>
+            <button type="button" class="link-btn" id="recipe-restore-btn">恢复默认配方</button>
           </div>
           <div class="recipe-kv" id="recipe-kv-box"></div>
           <div class="recipe-actions">
-            <button type="button" id="recipe-save-run" class="primary-btn full-btn" ${readOnly ? 'disabled' : ''}>保存配方并多卡复跑</button>
+            <button type="button" id="recipe-save-run" class="primary-btn full-btn" ${readOnly ? 'disabled' : ''}>用这组配置跑评测</button>
             <button type="button" id="recipe-download" class="ghost-btn full-btn">下载 keep_bf16.json</button>
           </div>
-          <p id="recipe-msg" class="recipe-msg">${readOnly ? '离线快照可直接下载 JSON；在线模式可一键带入多卡评测。' : ''}</p>
+          <p id="recipe-msg" class="recipe-msg">${readOnly ? '可下载这组配方，在本地运行评测。' : ''}</p>
         </aside>
       </div>
     `;
@@ -1910,12 +1459,14 @@ async function loadMethodView(query, rev) {
       const effB = baseBits + (16 - baseBits) * ratio;
       const fpMib = (totalParams * 2) / (1024 * 1024);
       const qMib = (keptParams * 2 + (totalParams - keptParams) * (baseBits / 8) * 1.04) / (1024 * 1024);
+      recipeState = {selected, pct: Number(slider.value)};
+      activate('#layer-workbench-host [data-bpreset]', 'bpreset', recipeState.pct);
       pctOut.textContent = `${num(Number(slider.value), 1)}%`;
       kvBox.innerHTML = `
         <div><span>保留 BF16 层数</span><strong class="tnum">${selected.size} / ${layers.length} 层</strong></div>
         <div><span>实际保留参数占比</span><strong class="tnum">${num(ratio * 100, 2)}% (${num(keptParams / 1e6, 1)}M)</strong></div>
-        <div><span>候选层等效位宽</span><strong class="tnum">${num(effB, 2)} bit</strong></div>
-        <div><span>候选层裸权重估算</span><strong class="tnum">${num(qMib / 1024, 2)} / ${num(fpMib / 1024, 2)} GiB</strong></div>
+        <div><span>平均位宽</span><strong class="tnum">${num(effB, 2)} bit</strong></div>
+        <div><span>权重大小（量化后 / 原始）</span><strong class="tnum">${num(qMib / 1024, 2)} / ${num(fpMib / 1024, 2)} GiB</strong></div>
       `;
       for (const box of all('#layer-check-table input[data-layer]', host)) {
         box.checked = selected.has(box.dataset.layer);
@@ -2013,6 +1564,7 @@ async function loadMethodView(query, rev) {
   }
 
   renderFullMethodPage();
+  if (query.get('focus') === 'layers') byId('layer-section').scrollIntoView();
 }
 
 /* ---------- VIEW 3: SYNCED DUAL-VIDEO EPISODE REPLAY (#replay) ---------- */
@@ -2030,9 +1582,12 @@ async function loadReplayView(query, rev) {
   }
 
   const entries = rep.entries || [];
-  let mA = query.get('a') || 'fp16';
+  const baselineId = entries.find(e => e.is_baseline)?.method_id || entries[0].method_id;
+  let mA = query.get('a') || baselineId;
   let mB = query.get('b') || entries.find(e => !e.is_baseline)?.method_id || entries[0]?.method_id;
-  const bucketKey = query.get('bucket') || 'n10';
+  if (!entries.some(e => e.method_id === mA)) mA = baselineId;
+  if (mA === mB || !entries.some(e => e.method_id === mB)) mB = entries.find(e => e.method_id !== mA)?.method_id;
+  let bucketKey = query.get('bucket') || 'n10';
   const manifest = rep.episodes_manifest;
   let sampleId = query.get('sample') || manifest[0].sample_id;
 
@@ -2040,7 +1595,7 @@ async function loadReplayView(query, rev) {
     const ep = manifest.find(x => x.sample_id === sampleId) || manifest[0];
     sampleId = ep.sample_id;
     const cmp = compareMethodsLocal(rep, mA, mB);
-    const navPool = (cmp?.buckets?.[bucketKey]?.length ? cmp.buckets[bucketKey] : manifest);
+    const navPool = (cmp?.buckets?.[bucketKey]?.some(item => item.sample_id === sampleId) ? cmp.buckets[bucketKey] : manifest);
     const curIdx = Math.max(0, navPool.findIndex(x => x.sample_id === sampleId));
     const prevEp = navPool[(curIdx - 1 + navPool.length) % navPool.length];
     const nextEp = navPool[(curIdx + 1) % navPool.length];
@@ -2051,18 +1606,25 @@ async function loadReplayView(query, rev) {
     const eb = entries.find(e => e.method_id === mB);
     const {videoA, videoB} = findEpisodeVideos(rep, mA, mB, ep.task_id, ep.episode_idx);
     const hasAnyVideo = Boolean(videoA || videoB);
-    const ctxId = `${entries[0].model_family}__${entries[0].benchmark.toLowerCase().replaceAll('-', '_')}`;
-
+    const maxSteps = Math.max(1,outA?.steps || 0,outB?.steps || 0);
+    const timeline = [outA,outB].map((o,i) => {
+      const name = i ? 'B' : 'A';
+      if (o?.steps == null) return `<p>${name} 暂无步数记录</p>`;
+      const label = o.ok ? `第 ${o.steps} 步完成 ✓` : o.status === 'timeout' ? `第 ${o.steps} 步超时 ✕` : `跑到第 ${o.steps} 步仍失败 ✕`;
+      return `<div><b>${name}</b>${label}<svg width="100%" height="12">
+        <rect width="100%" y="2" height="8" rx="4" fill="#f0efe9"/>
+        <rect width="${100*o.steps/maxSteps}%" y="2" height="8" rx="4" fill="${o.ok ? '#cfe8d9' : '#e66432'}"/></svg></div>`;
+    }).join('');
     let inspTab = 'summary';
 
     root.innerHTML = `
       <div class="breadcrumb-bar">
         <div>
-          <a href="#leaderboard?ctx=${encodeURIComponent(ctxId)}&tol=${riskLimit}">评测榜单</a>
+          <a href="#leaderboard?report=${encodeURIComponent(rep.report_id)}&tol=${riskLimit}">评测榜单</a>
           <span> › </span>
           <a href="#method?report=${encodeURIComponent(rep.report_id)}&method=${encodeURIComponent(mB)}&tol=${riskLimit}">${esc(shortMethod(eb))}</a>
           <span> › </span>
-          <strong class="mono">任务 ${ep.task_id} · 第 ${ep.episode_idx} 局</strong>
+          <strong>任务 ${ep.task_id} · 第 ${ep.episode_idx} 局</strong>
         </div>
         <div class="h2h-controls">
           <button type="button" id="rep-prev" class="ghost-btn">← 上一局 (K)</button>
@@ -2077,20 +1639,20 @@ async function loadReplayView(query, rev) {
           <div class="tag-row">
             <span class="neutral-tag mono">${esc(ep.sample_id)}</span>
             ${ep.category ? `<span class="neutral-tag">${esc(ep.category_label)} (${esc(ep.category)})</span>` : ''}
-            ${ep.init_sha ? `<span class="neutral-tag mono">初态校验 ${esc(ep.init_sha)}</span>` : ''}
+            ${ep.init_sha ? `<span class="neutral-tag" title="${esc(ep.init_sha)}">初始状态 #${esc(ep.init_sha.slice(0,6))}</span>` : ''}
           </div>
         </div>
       </header>
 
       <div class="replay-switcher-row">
-        <span class="ink2-txt">同初态全部方案（单击设右窗 B，Shift+单击设左窗 A）：</span>
+        <span class="ink2-txt">同一初始状态下的其他方案</span>
         ${entries.map(e => {
           const o = rep.method_outcomes?.[e.method_id]?.[sampleId];
-          const isA = e.method_id === mA, isB = e.method_id === mB;
-          return `<button type="button" class="pill-btn method-switch-pill ${isA || isB ? 'pill-selected' : ''}" data-mid="${esc(e.method_id)}">
-            <i class="sq ${o?.ok ? 'sq-both' : 'sq-none'}"></i>
-            ${isA ? 'A · ' : isB ? 'B · ' : ''}${esc(shortMethod(e))}
-          </button>`;
+          return `<span class="replay-chip"><i class="sq ${o?.ok ? 'sq-both' : 'sq-none'}"></i>${esc(methodName(e))}
+            ${['A','B'].map(side => {
+              const on = (side === 'A' ? mA : mB) === e.method_id;
+              return `<button class="method-switch-pill" data-mid="${esc(e.method_id)}" data-side="${side}" aria-pressed="${on}" title="${on ? '当前为 '+side : '设为 '+side}" aria-label="${esc(methodName(e))} ${on ? '当前为 '+side : '设为 '+side}" ${o ? '' : 'disabled'}>${side}</button>`;
+            }).join('')}</span>`;
         }).join('')}
       </div>
 
@@ -2103,14 +1665,14 @@ async function loadReplayView(query, rev) {
                   <span>A · <strong>${esc(shortMethod(ea))}</strong></span>
                   <span>${outA?.ok ? '✓ 成功' : '✕ 失败'}${outA?.steps ? ` · ${outA.steps} 步` : ''}</span>
                 </div>
-                ${videoA ? `<video id="vid-a" playsinline preload="metadata" src="${esc(videoA)}"></video>` : `<div class="video-missing">该方案此局未单独录制视频</div>`}
+                ${videoA ? `<video id="vid-a" playsinline preload="metadata" src="${esc(videoA)}"></video>` : `<div class="video-missing">这一局没有录像。</div>`}
               </div>
               <div class="video-pane">
                 <div class="video-pane-head">
                   <span>B · <strong>${esc(shortMethod(eb))}</strong></span>
                   <span>${outB?.ok ? '✓ 成功' : '✕ 失败'}${outB?.steps ? ` · ${outB.steps} 步` : ''}</span>
                 </div>
-                ${videoB ? `<video id="vid-b" playsinline preload="metadata" src="${esc(videoB)}"></video>` : `<div class="video-missing">该方案此局未单独录制视频</div>`}
+                ${videoB ? `<video id="vid-b" playsinline preload="metadata" src="${esc(videoB)}"></video>` : `<div class="video-missing">这一局没有录像。</div>`}
               </div>
             </div>
             <div class="sync-bar">
@@ -2127,18 +1689,14 @@ async function loadReplayView(query, rev) {
             </div>
           ` : `
             <div class="video-missing">
-              <strong>本局未开启 MP4 视频录制（已完成逐局状态与步数对齐）</strong>
-              <p>
-                左窗 A（${esc(shortMethod(ea))}）：<strong>${outA?.ok ? '成功' : '失败'}</strong>（${outA?.steps ?? '-'} 仿真步）
-                　vs　
-                右窗 B（${esc(shortMethod(eb))}）：<strong>${outB?.ok ? '成功' : '失败'}</strong>（${outB?.steps ?? '-'} 仿真步）
-              </p>
-              ${rep.sample_videos?.length ? `<p>本报告已录制 5 组典型退化双视频（T0·E4、T3·E1、T3·E6、T9·E4、T9·E8）：
-                ${rep.sample_videos.map(sv => `<button type="button" class="link-btn jump-rec-sample" data-sid="${esc(`${ep.suite}:t${sv.task_id}:e${sv.episode_idx}`)}">T${sv.task_id}·E${sv.episode_idx}</button>`).join('')}
+              <strong>这一局没有录像。</strong>
+              ${rep.sample_videos?.length ? `<p>查看其他录像记录
+                ${rep.sample_videos.map(sv => `<button class="link-btn jump-rec-sample" data-sid="${esc(`${ep.suite}:t${sv.task_id}:e${sv.episode_idx}`)}">任务 ${sv.task_id} · 第 ${sv.episode_idx} 局</button>`).join(' ')}
               </p>` : ''}
               ${!readOnly ? `<button type="button" id="replay-rerun-record" class="primary-btn">开启失败录制新建评测</button>` : ''}
             </div>
           `}
+          <div class="timeline"><h3>步数</h3>${timeline}</div>
         </div>
 
         <aside class="surface-card pad-card">
@@ -2165,7 +1723,7 @@ async function loadReplayView(query, rev) {
             const o = rep.method_outcomes?.[e.method_id]?.[sampleId];
             return `<tr>
               <td><strong>${esc(shortMethod(e))}</strong></td>
-              <td><i class="sq ${o?.ok ? 'sq-both' : 'sq-none'}"></i> ${o?.ok ? '成功' : (o?.status || '失败')}</td>
+              <td><i class="sq ${o?.ok ? 'sq-both' : 'sq-none'}"></i> ${!o ? '缺失' : o.ok ? '成功' : '失败'}</td>
               <td class="num">${o?.steps ?? '-'}</td>
             </tr>`;
           }).join('')}</tbody>
@@ -2174,16 +1732,10 @@ async function loadReplayView(query, rev) {
       }
       body.innerHTML = `
         <div class="recipe-kv">
-          <div><span>任务套件与编号</span><strong class="mono">${esc(ep.suite)} · task ${ep.task_id} · ep ${ep.episode_idx}</strong></div>
-          ${ep.category ? `<div><span>环境扰动类别</span><strong>${esc(ep.category_label)}</strong></div>` : ''}
-          <div><span>参照 A (${esc(shortMethod(ea))})</span><strong>${outA?.ok ? '✓ 成功' : '✕ 失败'} (${outA?.steps ?? '-'} 步)</strong></div>
-          <div><span>对比 B (${esc(shortMethod(eb))})</span><strong>${outB?.ok ? '✓ 成功' : '✕ 失败'} (${outB?.steps ?? '-'} 步)</strong></div>
-          <div><span>配对归属分桶</span><strong>${
-            (outA?.ok && outB?.ok) ? '双方同成 (n11)'
-              : (outA?.ok && !outB?.ok) ? '原任务退化 / B 丢失 (n10)'
-              : (!outA?.ok && outB?.ok) ? '翻转新增 / B 新增 (n01)'
-              : '双方同败 (n00)'
-          }</strong></div>
+          <div><span>基准</span><strong>${esc(entries[0].benchmark)} · 任务 ${ep.task_id} · 第 ${ep.episode_idx} 局</strong></div>
+          <div><span>A · ${esc(shortMethod(ea))}</span><strong>${!outA ? '缺失' : outA.ok ? '成功' : '失败'}${outA?.steps ? ` · ${outA.steps} 步` : ''}</strong></div>
+          <div><span>B · ${esc(shortMethod(eb))}</span><strong>${!outB ? '缺失' : outB.ok ? '成功' : '失败'}${outB?.steps ? ` · ${outB.steps} 步` : ''}</strong></div>
+          <div><span>配对结果</span><strong>${!outA || !outB ? '未配对' : groups['n'+Number(outA.ok)+Number(outB.ok)][0]}</strong></div>
         </div>
       `;
     }
@@ -2198,14 +1750,17 @@ async function loadReplayView(query, rev) {
     }
 
     for (const pill of all('.method-switch-pill', root)) {
-      pill.onclick = e => {
+      pill.onclick = () => {
         const mid = pill.dataset.mid;
-        if (e.shiftKey) {
-          if (mid !== mB) mA = mid;
-        } else if (mid !== mA) {
+        if (pill.dataset.side === 'A') {
+          if (mid === mB) mB = mA;
+          mA = mid;
+        } else {
+          if (mid === mA) mA = mB;
           mB = mid;
         }
-        history.replaceState(null, '', `#replay?report=${encodeURIComponent(rep.report_id)}&sample=${encodeURIComponent(sampleId)}&a=${encodeURIComponent(mA)}&b=${encodeURIComponent(mB)}&bucket=${encodeURIComponent(bucketKey)}`);
+        bucketKey = 'all';
+        history.replaceState(null, '', replayUrl(rep,sampleId,mA,mB,bucketKey));
         renderReplay();
       };
     }
@@ -2213,9 +1768,9 @@ async function loadReplayView(query, rev) {
     for (const jb of all('.jump-rec-sample', root)) {
       jb.onclick = () => {
         sampleId = jb.dataset.sid;
-        mA = 'fp16';
-        mB = 'rtn_uniform';
-        renderReplay();
+        mA = baselineId;
+        mB = entries.find(e => e.canonical_id === 'rtn_uniform')?.method_id || mB;
+        goSample(sampleId);
       };
     }
 
@@ -2257,7 +1812,7 @@ async function loadReplayView(query, rev) {
       playBtn.onclick = async () => {
         const paused = vids.every(v => v.paused);
         if (paused) {
-          if (vids.every(v => v.currentTime >= (v.duration || maxDur) - 0.05)) {
+          if (vids.every(v => v.hidden || v.currentTime >= (v.duration || maxDur) - 0.05)) {
             vids.forEach(v => { v.currentTime = 0; });
           }
           await Promise.all(vids.map(v => v.play().catch(() => {})));
@@ -2268,9 +1823,17 @@ async function loadReplayView(query, rev) {
         }
       };
 
-      const master = va || vb;
+      for (const v of vids) {
+        v.addEventListener('error', () => {
+          v.hidden = true;
+          v.insertAdjacentHTML('afterend','<div class="video-missing">录像文件不可用，请查看下方步数。</div>');
+          if (vids.every(video => video.hidden)) playBtn.closest('.sync-bar').hidden = true;
+        });
+      }
+      for (const master of vids) {
       master.addEventListener('timeupdate', () => {
         updateMeta();
+        if (master !== vids.find(v => !v.hidden && !v.ended)) return;
         const t = master.currentTime;
         if (vb && va && !vb.paused && Math.abs(vb.currentTime - Math.min(t, vb.duration || t)) > 0.14) {
           vb.currentTime = Math.min(t, vb.duration || t);
@@ -2278,7 +1841,10 @@ async function loadReplayView(query, rev) {
         scrub.value = String(Math.min(1000, Math.round((t / maxDur) * 1000)));
         timeOut.textContent = `${num(t, 1)}s / ${num(maxDur, 1)}s`;
       });
-      master.addEventListener('ended', () => { playBtn.textContent = '▶ 重新播放'; });
+      master.addEventListener('ended', () => {
+        if (vids.every(v => v.ended || v.hidden)) playBtn.textContent = '▶ 重新播放';
+      });
+      }
 
       scrub.oninput = () => {
         updateMeta();
@@ -2371,7 +1937,6 @@ async function loadRunsView(_query, rev) {
               <tbody>
                 ${list.map(r => {
                   const confirming = pendingDelete === `rep:${r.report_id}`;
-                  const ctxId = `${r.model_family}__${r.benchmark.toLowerCase().replaceAll('-', '_')}`;
                   return `<tr>
                     <td>
                       <strong>${esc(r.benchmark)}</strong>
@@ -2382,7 +1947,7 @@ async function loadRunsView(_query, rev) {
                     <td>${r.has_selector ? '<span class="gate-icon pass">✓</span> 含双向敏感度与配方' : '<span class="muted-txt">仅闭环结果</span>'}</td>
                     <td class="mono">${esc(r.date)}</td>
                     <td class="num">
-                      <a class="watch-pill" href="#leaderboard?ctx=${encodeURIComponent(ctxId)}">查看榜单</a>
+                      <a class="watch-pill" href="#leaderboard?report=${encodeURIComponent(r.report_id)}">查看榜单</a>
                       <a class="watch-pill" href="#method?report=${encodeURIComponent(r.report_id)}&tol=${riskLimit}">逐局矩阵与配方</a>
                       ${!readOnly ? (
                         confirming
@@ -2550,7 +2115,7 @@ class MyCustomVLAPolicy(Policy):
       device: 'NVIDIA Jetson AGX Orin 64GB',
       seed: 42,
       groups: {
-        fp16: {label: 'FP16 基线', n: 100, success: 90, sr: 0.90, query_p50_ms: 120.0, peak_vram_mib: 14200.0},
+        fp16: {label: 'FP16（基线）', n: 100, success: 90, sr: 0.90, query_p50_ms: 120.0, peak_vram_mib: 14200.0},
         my_custom_w4: {label: 'MyCustom W4', n: 100, success: 88, sr: 0.88, query_p50_ms: 78.5, peak_vram_mib: 4600.0}
       },
       paired_comparisons: {
@@ -2567,7 +2132,7 @@ class MyCustomVLAPolicy(Policy):
     JSON.stringify({
       schema: 'embodiq/keep_bf16/1',
       budget: 0.05,
-      checkpoint: '/workspace/emb_env/checkpoints/LIBERO-Long-Pro',
+      checkpoint: '/workspace/emb_env/checkpoints/VLA-Adapter',
       keep_bf16: [
         'language_model.model.layers.31.self_attn.o_proj',
         'language_model.model.layers.30.mlp.down_proj',
@@ -2583,11 +2148,11 @@ const CONTRACT_SPECS = {
     {file: 'preprocessor_config.json', tag: '必需', desc: '相机输入分辨率（如 224×224）与双视觉主干通道归一化均值/方差。', filename: 'preprocessor_config.json', code: '{\n  "image_resize_strategy": "resize-naive",\n  "input_sizes": [[3, 224, 224]]\n}\n'},
     {file: 'tokenizer.model / tokenizer.json', tag: '必需', desc: '自然语言任务指令分词器词表及特殊控制符映射。', filename: 'tokenizer_config.json', code: '{\n  "tokenizer_class": "LlamaTokenizer",\n  "model_max_length": 2048\n}\n'},
     {file: 'dataset_statistics.json', tag: '必需', desc: '7-DoF 末端执行器动作反归一化 q01/q99 分位数与均值；缺失会导致机械臂动作幅度失真。', filename: 'dataset_statistics.json', code: '{\n  "libero_10": {\n    "action": {\n      "q01": [-0.74, -0.82, -0.93, -0.12, -0.16, -0.24, 0.0],\n      "q99": [0.93, 0.88, 0.92, 0.13, 0.17, 0.22, 1.0]\n    }\n  }\n}\n'},
-    {file: '*.safetensors / *.pt', tag: '必需', desc: '视觉编码器、语言主干与动作头权重分片（支持多文件分片自动拼装）。', filename: 'directory_tree.txt', code: 'LIBERO-Long-Pro/\n├── config.json\n├── preprocessor_config.json\n├── tokenizer.model\n├── tokenizer_config.json\n├── dataset_statistics.json\n├── model-00001-of-00004.safetensors\n└── model-00004-of-00004.safetensors\n'}
+    {file: '*.safetensors / *.pt', tag: '必需', desc: '视觉编码器、语言主干与动作头权重分片（支持多文件分片自动拼装）。', filename: 'directory_tree.txt', code: 'VLA-Adapter/\n├── config.json\n├── preprocessor_config.json\n├── tokenizer.model\n├── tokenizer_config.json\n├── dataset_statistics.json\n├── model-00001-of-00004.safetensors\n└── model-00004-of-00004.safetensors\n'}
   ],
   quant: [
     {file: '@register_method(...)', tag: '核心入口', desc: '声明量化方法唯一 ID、目标权重位宽 w_bit 与存储格式，上传后立即可在新建评测中勾选。', filename: TEMPLATES.quant[0], code: TEMPLATES.quant[1]},
-    {file: 'QuantSpec 参数约定', tag: '接口契约', desc: '统一传入 group_size、keep_bf16 高精度保留层集合与自定义扩展参数。', filename: 'quant_spec_doc.py', code: '# spec 字段结构：\n# spec.group_size: int = 128\n# spec.keep_bf16: set[str]  # 命中集合的层自动跳过低比特替换，保留原 BF16\n# calib_inputs: Tensor | None  # 512 帧校准激活输入（免校准方法为 None）\n'},
+    {file: 'QuantSpec 参数约定', tag: '接口契约', desc: '统一传入 group_size、keep_bf16 高精度保留层集合与自定义扩展参数。', filename: 'quant_spec_doc.py', code: '# spec 字段结构：\n# spec.group_size: int = 128\n# spec.keep_bf16: set[str]  # 命中集合的层自动跳过低比特替换，保留原 BF16\n# calib_inputs: Tensor | None  # 512 帧校准激活输入（无需校准方法为 None）\n'},
     {file: 'forward() 数值契约', tag: 'Doctor 校验', desc: '输出张量 dtype 与 shape 须与原 nn.Linear 一致，体检模块将自动校验真核与模拟量化 MAE。', filename: TEMPLATES.quant[0], code: TEMPLATES.quant[1]}
   ],
   adapter: [
@@ -2597,7 +2162,9 @@ const CONTRACT_SPECS = {
   ],
   report: [
     {file: 'closed_loop_v1 顶层与 groups', tag: '必需', desc: '声明模型、基准、硬件设备、seed 以及各精度方案的样本数 n、成功数与耗时显存。', filename: TEMPLATES.report[0], code: TEMPLATES.report[1]},
-    {file: 'paired_comparisons 四格计数', tag: '必需', desc: '提供同初态 n11 / n10 / n01 / n00 计数（四项之和须严格等于 n），自动触发 95% 二项门控。', filename: TEMPLATES.report[0], code: TEMPLATES.report[1]}
+    {file: 'paired_comparisons 四格计数', tag: '必需', desc: '提供都成功、退化、新增成功和都失败的局数（四项之和须严格等于 n），计算退化率的 95% 单侧上界。', filename: TEMPLATES.report[0], code: TEMPLATES.report[1]}
+    ,{file: '逐局记录 (.jsonl)', tag: '可选', desc: '每行一个方法的一局。首行包含报告信息，任务、局号和初始状态哈希应逐局一致。', filename: 'episodes.jsonl',
+      code: ['fp16','rtn_uniform'].map(method => JSON.stringify({model:'MyVLA',benchmark:'LIBERO-Long',task_suite:'libero_10',device:'A800',seed:42,method,task_id:0,episode_idx:0,init_sha:'example-state-0',success:method==='fp16',steps:230})).join('\n')}
   ],
   recipe: [
     {file: 'embodiq/keep_bf16/1', tag: '必需', desc: '指定保留为 BF16 高精度的线性层模块全路径列表，可在方法详情页滑杆实时生成。', filename: TEMPLATES.recipe[0], code: TEMPLATES.recipe[1]}
@@ -2651,11 +2218,7 @@ function renderContractExplorer() {
   const previewText = (integrateMode === 'checkpoint' && liveTree && activeContractIdx === 4) ? liveTree : cur.code;
   $('contract-code').textContent = previewText;
 
-  $('contract-copy').onclick = async () => {
-    await navigator.clipboard?.writeText(previewText);
-    $('contract-copy').textContent = '✓ 已复制';
-    setTimeout(() => { $('contract-copy').textContent = '复制内容'; }, 1200);
-  };
+  $('contract-copy').onclick = () => copyText($('contract-copy'),previewText);
   $('contract-download').onclick = () => downloadTextFile(cur.filename, cur.code);
 
   for (const btn of all('#contract-list .contract-item')) {
@@ -2670,14 +2233,6 @@ function setIntegrateMode(mode) {
   integrateMode = mode;
   activeContractIdx = 0;
   for (const b of all('#integrate-tabs button')) b.classList.toggle('active', b.dataset.mode === mode);
-  const isCkpt = mode === 'checkpoint';
-  $('integrate-checkpoint-pane').hidden = !isCkpt;
-  $('upload').hidden = isCkpt;
-  if (!isCkpt) {
-    const kindMap = {quant: 'method', adapter: 'model', report: 'report', recipe: 'recipe'};
-    $('kind').value = kindMap[mode] || 'method';
-    syncUploadAccept();
-  }
   renderContractExplorer();
 }
 
@@ -2702,7 +2257,7 @@ async function scanLocalModels() {
       return;
     }
     host.innerHTML = `<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>目录名（点击右侧预览结构）</th><th>识别架构</th><th class="num">权重体积</th><th>契约校验详情</th><th class="num">操作</th></tr></thead>
+      <thead><tr><th>目录名（点击右侧预览结构）</th><th>识别架构</th><th class="num">权重体积</th><th>文件检查</th><th class="num">操作</th></tr></thead>
       <tbody>${items.map((it, idx) => `<tr data-preview-scan="${idx}" class="click-ptr">
         <td><code>${esc(it.name)}</code></td>
         <td><span class="neutral-tag">${esc(it.family)}</span></td>
@@ -2712,7 +2267,7 @@ async function scanLocalModels() {
           it.registered
             ? '<span class="good-txt">✓ 已注册</span>'
             : it.ready
-              ? `<button type="button" class="primary-btn" data-reg-idx="${idx}">零拷贝注册</button>`
+              ? `<button type="button" class="primary-btn" data-reg-idx="${idx}">添加</button>`
               : '<span class="muted-txt">待补齐文件</span>'
         }</td>
       </tr>`).join('')}</tbody>
@@ -2799,61 +2354,186 @@ folderBtn.onclick = async () => {
   }
 };
 
-/* Plugin / Report / Recipe Upload (P0 bug fixed: explicit $('upload-submit') selector!) */
-const uploadForm = $('upload'), fileInput = $('file'), uploadSubmit = $('upload-submit');
-function syncUploadAccept() {
-  const k = $('kind').value;
-  fileInput.accept = k === 'report' ? '.json,.jsonl' : k === 'recipe' ? '.json' : '.py';
-  fileInput.value = '';
-  uploadSubmit.disabled = true;
-  $('upload-status').textContent = '';
+
+/* Browser-only submission preparation. No requests are made on file selection. */
+const fileInput = $('file'), uploadSubmit = $('upload-submit');
+let prepared, fileRevision = 0;
+const validCount = n => Number.isSafeInteger(n) && n >= 0;
+function requireField(ok,message) {
+  if (!ok) throw new Error(message);
 }
-$('kind').onchange = syncUploadAccept;
-fileInput.onchange = () => {
-  const f = fileInput.files?.[0];
-  const exts = fileInput.accept.split(',');
-  const ok = Boolean(f && exts.some(ext => f.name.toLowerCase().endsWith(ext)));
-  $('upload-status').textContent = f && !ok ? `请选择 ${fileInput.accept} 格式文件` : '';
-  uploadSubmit.disabled = readOnly || !ok;
-};
-uploadForm.onsubmit = async e => {
-  e.preventDefault();
-  if (readOnly || uploadSubmit.disabled) return;
-  const f = fileInput.files?.[0];
-  if (!f) return;
+function reportFromEpisodes(rows, metadata = rows[0]) {
+  requireField(Array.isArray(rows) && rows.length,'缺少逐局记录');
+  const {model,benchmark,device,seed,task_suite} = metadata;
+  const maps = new Map();
+  for (const [index,r] of rows.entries()) {
+    const prefix = `第 ${index+1} 条记录`;
+    for (const key of ['model','benchmark','device','seed','task_suite']) {
+      requireField(r[key] == null || r[key] === metadata[key],prefix+' 的 '+key+' 不一致');
+    }
+    requireField(typeof r.method === 'string' && r.method.trim() && validCount(r.task_id) && validCount(r.episode_idx),prefix+' 缺少方法、任务编号或局号');
+    requireField(typeof r.init_sha === 'string' && r.init_sha.trim() && typeof r.success === 'boolean',prefix+' 需要初始状态哈希和布尔值 success');
+    requireField((r.steps == null || validCount(r.steps)) && (!r.status || (r.status === 'success') === r.success),prefix+' 步数或成败记录不一致');
+    if (!maps.has(r.method)) maps.set(r.method,new Map());
+    const samples = maps.get(r.method), key = r.task_id+'/'+r.episode_idx;
+    requireField(!samples.has(key),prefix+' 重复');
+    samples.set(key,r);
+  }
+  const fp = maps.get('fp16') || maps.get('fp_fp');
+  requireField(fp,'缺少 FP16 逐局记录');
+  const n = fp.size, groups = Object.create(null), paired_comparisons = Object.create(null);
+  for (const [method,samples] of maps) {
+    requireField(samples.size===n,method+' 与 FP16 局数不同');
+    const p = {n,n11:0,n10:0,n01:0,n00:0};
+    for (const [key,a] of fp) {
+      const b = samples.get(key);
+      requireField(a.init_sha === b?.init_sha && a.category === b?.category,method+' 与 FP16 的初始状态或扰动不匹配，任务/局号 '+key);
+      p['n'+Number(a.success)+Number(b.success)]++;
+    }
+    groups[method] = {n,success:p.n11+p.n01,sr:(p.n11+p.n01)/n};
+    if (samples !== fp) paired_comparisons[method] = p;
+  }
+  return {schema:'closed_loop_v1',model,benchmark,task_suite,device,seed,groups,paired_comparisons,episode_rows:rows};
+}
+function validateReport(data) {
+  requireField(data?.schema === 'closed_loop_v1','报告格式应为 closed_loop_v1');
+  requireField([data.model,data.benchmark,data.device || data.hardware].every(v => typeof v === 'string' && v.trim()) && validCount(data.seed),'请填写模型、基准、设备和随机种子');
+  const groups = data.groups, pairs = data.paired_comparisons;
+  const fp = groups?.fp16 || groups?.fp_fp;
+  requireField(fp && !(groups.fp16 && groups.fp_fp) && Object.keys(groups).length>1 && pairs,'需要一份 FP16（基线）、量化结果和配对计数');
+  const measured = data.episode_rows && reportFromEpisodes(data.episode_rows,data);
+  requireField(!measured || Object.keys(measured.groups).length===Object.keys(groups).length,'逐局记录与汇总的方法数不同');
+  const entries = [];
+  for (const [id,g] of Object.entries(groups)) {
+    requireField(id.trim() && !Object.hasOwn(Object.prototype,id) && !['bf16','baseline','fp32'].includes(id),'方案 ID 无效');
+    const {n,success,sr} = g;
+    requireField(validCount(n) && n>0 && n===fp.n && validCount(success) && success<=n &&
+      Number.isFinite(sr) && sr>=0 && sr<=1 && Math.abs(sr-success/n) <= .000051,id+' 的局数、成功局数或成功率不一致');
+    requireField(!measured || (measured.groups[id]?.success === success && measured.groups[id].n === n),id+' 的逐局记录与汇总不符');
+    g.sr = +(success/n).toFixed(4);
+    const base = g === fp, p = pairs[id];
+    if (!base) {
+      requireField(p && p.validation?.status !== 'INVALID',id+' 缺少有效的配对计数');
+      const {n11,n10,n01,n00} = p;
+      requireField((p.n ?? n)===n && [n11,n10,n01,n00].every(validCount) && n11+n10+n01+n00 === n &&
+        n11+n10 === fp.success && n11+n01 === success,id+' 的配对计数与成功局数不符');
+      requireField(!measured || Object.keys(measured.paired_comparisons[id]).every(k => k==='n' || measured.paired_comparisons[id][k] === p[k]),id+' 的逐局配对与汇总不符');
+      Object.assign(p,{n,delta_sr:+((n01-n10)/n).toFixed(4),p_value:+exactMcnemarP(n10,n01).toFixed(5),
+        delta_ci95:pairedDeltaCi95(n10,n01,n),validation:{status:measured?'VALID':'SUMMARY_ONLY'}});
+      delete p.gate;
+      delete p.gates_by_limit;
+    }
+    entries.push({method_id:id, is_baseline:base, n, success, sr:g.sr, paired:p,
+      name: base ? 'FP16（基线）' : METHOD_NAMES[id] || g.label || id});
+  }
+  data.source = 'local';
+  return entries.sort((a,b) => compareRows({...a,delta_sr:a.paired?.delta_sr},{...b,delta_sr:b.paired?.delta_sr}));
+}
+function previewReport(data) {
+  const entries = validateReport(data);
+  $('submission-preview').innerHTML = `<table class="data-table">
+    <thead><tr><th>基座模型</th><th>量化方案</th><th>成功率</th><th>相对 FP16</th><th>退化局数</th>
+    <th>Clopper-Pearson 95% 上界</th><th>结论（允许退化 ≤ ${pct(riskLimit,0)}）</th></tr></thead>
+    <tbody>${entries.map(r => {
+      const g = gateFor(r);
+      return `<tr><td>${esc(data.model)}</td><td>${esc(r.name)}</td><td>${pct(r.sr)} · ${r.success}/${r.n}</td>
+      <td>${r.is_baseline ? '—' : signedPp(r.paired.delta_sr)+' pp'}</td>
+      <td>${r.is_baseline ? '—' : `${pairedBar(r.paired)} 退化 ${r.paired.n10} / ${g.nFpOk}`}</td>
+      <td>${g.ucb == null ? '—' : pct(g.ucb,2)}</td><td>${conclusion(r)}</td></tr>`;
+    }).join('')}</tbody></table>`;
+}
+async function prepareFile(file) {
+  const rev = ++fileRevision, status = $('upload-status');
+  prepared = null;
   uploadSubmit.disabled = true;
-  const st = $('upload-status');
+  $('submission-preview').replaceChildren();
+  status.textContent = file ? '正在校验…' : '';
+  if (!file) return;
   try {
-    const content = await f.text();
-    if (!content.trim()) throw new Error('文件内容为空');
-    if (/\.json$/i.test(f.name)) {
-      const parsed = JSON.parse(content);
-      if ($('kind').value === 'recipe') {
-        if (!Array.isArray(parsed.keep_bf16)) throw new Error('配方 JSON 须包含 keep_bf16 数组字段');
-        const saved = await api('recipes', {...parsed, name: f.name});
-        st.textContent = `✓ 已注册混合精度配方 ${saved.name}（保留 ${saved.n_layers} 层）`;
-        fileInput.value = '';
-        await refreshAssetsList();
-        return;
-      }
+    const content = await file.text();
+    if (rev !== fileRevision) return;
+    requireField(content.trim(),'文件内容为空');
+    const kind = $('kind').value;
+    if (!readOnly && /\.py$/i.test(file.name)) {
+      prepared = {name:file.name,content};
+      status.textContent = '插件注册时会在本地服务器执行。请只注册你信任的 Python 文件。';
+      uploadSubmit.textContent = '注册并加载插件';
+    } else if (!readOnly && kind === 'recipe') {
+      const recipe = JSON.parse(content);
+      requireField(Array.isArray(recipe.keep_bf16) && recipe.keep_bf16.every(v => typeof v === 'string'),'配方需包含 keep_bf16 层名数组');
+      prepared = {name:file.name,recipe};
+      status.textContent = `配方保留 ${recipe.keep_bf16.length} 层。`;
+      uploadSubmit.textContent = '注册配方';
+    } else {
+      requireField(/\.jsonl?$/i.test(file.name),'请选择 JSON 或 JSONL 文件');
+      const data = /\.jsonl$/i.test(file.name) ? reportFromEpisodes(content.trim().split(/\r?\n/).map((line,i) => {
+        try { return JSON.parse(line); } catch { throw new Error(`第 ${i+1} 行 JSONL 语法错误`); }
+      })) : JSON.parse(content);
+      previewReport(data);
+      status.textContent = data.episode_rows ? '初始状态和逐局计数一致 ✓' : '汇总计数一致 ✓　未附逐局记录，无法核验初始状态。';
+      prepared = {name:`submission_${Date.now()}.json`,content:JSON.stringify(data,null,2)+'\n'};
+      if (!readOnly) uploadSubmit.textContent = '注册到本地榜单';
     }
-    if (/\.jsonl$/i.test(f.name)) {
-      content.split(/\r?\n/).filter(s => s.trim()).forEach((line, idx) => {
-        try { JSON.parse(line); }
-        catch { throw new Error(`第 ${idx + 1} 行 JSONL 语法错误`); }
-      });
-    }
-    const saved = await api('plugins', {name: f.name, content});
-    fileInput.value = '';
-    st.textContent = `✓ 已注册 ${saved.path || f.name}`;
-    caps = await api('capabilities');
+    uploadSubmit.disabled = false;
+  } catch (e) {
+    status.textContent = '校验未通过。'+e.message;
+  }
+}
+fileInput.onchange = () => prepareFile(fileInput.files[0]);
+$('kind').onchange = () => {fileInput.value = ''; prepareFile(null);};
+$('drop-zone').ondragover = e => {e.preventDefault(); $('drop-zone').classList.add('dragging');};
+$('drop-zone').ondragleave = () => $('drop-zone').classList.remove('dragging');
+$('drop-zone').ondrop = e => {
+  e.preventDefault();
+  $('drop-zone').classList.remove('dragging');
+  fileInput.value = '';
+  prepareFile(e.dataTransfer.files[0]);
+};
+$('upload').onsubmit = async e => {
+  e.preventDefault();
+  if (!prepared || uploadSubmit.disabled) return;
+  if (readOnly) return downloadTextFile('submission.json',prepared.content);
+  const file = prepared;
+  uploadSubmit.disabled = true;
+  try {
+    const saved = file.recipe ? await api('recipes',{...file.recipe,name:file.name}) : await api('plugins',file);
     boardData = null;
+    reportCache.clear();
+    doctorCache.clear();
+    if (prepared === file) {
+      $('upload-status').textContent = '已注册到本地工作台 ✓　'+saved.name;
+      fileInput.value = '';
+      prepared = null;
+    }
+    caps = await api('capabilities');
     await refreshAssetsList();
   } catch (err) {
-    st.textContent = err instanceof SyntaxError ? 'JSON 语法校验未通过，请检查括号与逗号' : err.message;
-    uploadSubmit.disabled = false;
+    if (prepared === file) uploadSubmit.disabled = false;
+    $('upload-status').textContent = err.message;
   }
 };
+async function copyText(button,content) {
+  const text = button.textContent;
+  try {
+    await navigator.clipboard.writeText(content);
+    button.textContent = '✓ 已复制';
+  } catch {
+    button.textContent = '请选中内容手动复制';
+  }
+  setTimeout(() => {button.textContent = text;},1500);
+}
+$('copy-command').onclick = () => copyText($('copy-command'),$('agent-command').textContent);
+
+async function loadAssetsView(query) {
+  const mode = query.get('mode') || 'report';
+  setIntegrateMode(Object.hasOwn(CONTRACT_SPECS,mode) ? mode : 'report');
+  if (readOnly) return;
+  fileInput.accept = '.json,.jsonl,.py';
+  $('file-help').textContent = '选择 JSON、JSONL 或可信的本地 Python 插件。';
+  $('submit-help').textContent = '注册到本地工作台，公开榜单需另行提交。';
+  if (!prepared) uploadSubmit.textContent = '注册到本地榜单';
+  await refreshAssetsList();
+}
 
 async function refreshAssetsList() {
   const [{plugins: list}, assetRes, recRes] = await Promise.all([
@@ -2869,20 +2549,6 @@ async function refreshAssetsList() {
   $('plugins').innerHTML = rows.length
     ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>名称</th><th>资产类型</th><th>路径标识</th></tr></thead><tbody>${rows.map(r => `<tr><td>${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td></tr>`).join('')}</tbody></table></div>`
     : empty('当前尚未注册额外外部资产；可在上方一键扫描服务器本地权重目录或上传 Python 插件。');
-}
-
-async function loadAssetsView(query, rev) {
-  $('scan-btn').disabled = readOnly;
-  $('scan-path').disabled = readOnly;
-  folderInput.disabled = readOnly;
-  fileInput.disabled = readOnly;
-  $('kind').disabled = readOnly;
-
-  const mode = query.get('mode') || integrateMode || 'checkpoint';
-  setIntegrateMode(CONTRACT_SPECS[mode] ? mode : 'checkpoint');
-  await refreshAssetsList();
-  if (rev !== routeRevision) return;
-  if (!readOnly && !lastScannedModels.length) await scanLocalModels();
 }
 
 /* ---------- SLIDE-OVER MULTI-GPU EVALUATION DRAWER (#create) ---------- */
@@ -2903,7 +2569,7 @@ function collectDrawerSelection() {
   const gpus = fd.getAll('gpus').map(Number).filter(Number.isFinite);
   return {
     models: fd.getAll('models'),
-    methods: fd.getAll('methods'),
+    methods: unique(['fp16', ...fd.getAll('methods')]),
     suites: fd.getAll('suites'),
     profile: 'formal',
     gpus,
@@ -2976,23 +2642,26 @@ async function previewDrawerRun() {
   if (submittingRun) return;
   const body = collectDrawerSelection();
   if (CHOICE_GROUPS.some(k => !body[k].length) || !body.gpus.length) {
-    est.textContent = '请至少勾选 1 个模型、1 种量化方案、1 个任务集与 1 张计算显卡。';
+    est.textContent = '至少选择 1 个模型、1 种量化方案、1 个任务集和 1 张显卡。';
     return;
   }
   if (body.recipe && !body.methods.some(m => m.includes('mixed')) &&
       all('#methods input:enabled').some(i => i.value.includes('mixed'))) {
-    est.textContent = '指定 keep_bf16 配方时，请勾选混合精度方法（RTN · 混合精度配方）。';
+    est.textContent = '使用 keep_bf16 配方时，请同时勾选「RTN · 混合精度配方」。';
     return;
   }
-  est.textContent = '正在校验评测计划与阶段规模…';
+  est.textContent = '正在估算运行规模…';
   try {
     const plan = await api('preview', body);
     if (seq !== previewSeq) return;
     const mins = plan.estimated_seconds ? Math.max(1, Math.round(plan.estimated_seconds / 60)) : null;
-    est.innerHTML = `
-      <div>总计评测：<strong class="tnum">${num(plan.episodes, 0)} 回合</strong>（${num(plan.total_stages, 0)} 个执行阶段）</div>
-      <div class="mt-4">并行算力：<strong class="tnum">${body.gpus.length} 张 GPU</strong> 独占分片调度${mins ? ` · 预计约 ${mins} 分钟` : ''}</div>
-    `;
+    const eta = !mins ? '—' : mins >= 90 ? `约 ${num(mins / 60, 1)} 小时` : `约 ${mins} 分钟`;
+    est.innerHTML = `<dl class="estimate-kv">
+      <div><dt>评测局数</dt><dd class="tnum">${num(plan.episodes, 0)} 局</dd></div>
+      <div><dt>执行阶段</dt><dd class="tnum">${num(plan.total_stages, 0)} 个</dd></div>
+      <div><dt>并行显卡</dt><dd class="tnum">${body.gpus.length} 张</dd></div>
+      <div><dt>预计耗时</dt><dd class="tnum">${eta}</dd></div>
+    </dl>`;
     createSubmit.disabled = false;
   } catch (err) {
     if (seq === previewSeq) est.textContent = err.message;
@@ -3004,19 +2673,21 @@ async function populateCreateDrawer(prefill = null) {
   if (gpuPollTimer) { clearInterval(gpuPollTimer); gpuPollTimer = null; }
   const [{recipes}, devices] = await Promise.all([api('recipes'), api('gpus')]);
 
-  const availMethods = unique([...Object.keys(caps.methods || {}), ...(caps.quant_methods || [])]);
+  const availMethods = unique(['fp16', ...Object.keys(caps.methods || {}), ...(caps.quant_methods || [])])
+    .filter(id => id === 'fp16' || !caps.methods?.[id] || caps.methods[id] === 'ready');
   const cfgMap = {models: caps.models || [], methods: availMethods, suites: caps.suites || []};
 
   for (const key of CHOICE_GROUPS) {
     const list = cfgMap[key];
     const want = prefill?.[key.slice(0, -1)];
     byId(key).innerHTML = list.map((val, idx) => {
-      const pending = key === 'methods' && caps.methods?.[val] && caps.methods[val] !== 'ready';
-      const checked = !pending && (want ? (val === want || (key === 'methods' && val === 'fp16')) : idx === 0);
-      const label = key === 'methods' ? prettyMethod(val) : val;
+      const locked = key === 'methods' && val === 'fp16';
+      const checked = locked || (want && list.includes(want) ? val === want : idx === 0);
+      const labels = {vla_adapter:'VLA-Adapter',openvla:'OpenVLA-7B',fastwam:'FastWAM',libero_10:'LIBERO-Long',libero_plus:'LIBERO-Plus'};
+      const label = key === 'methods' ? prettyMethod(val) : labels[val] || val;
       return `<label class="choice-pill">
-        <input type="checkbox" name="${key}" value="${esc(val)}" ${pending ? 'disabled' : checked ? 'checked' : ''}>
-        <span>${esc(label)}${pending ? ' (未就绪)' : ''}</span>
+        <input type="checkbox" name="${key}" value="${esc(val)}" ${checked ? 'checked' : ''} ${locked ? 'disabled' : ''}>
+        <span>${esc(label)}</span>
       </label>`;
     }).join('');
   }
@@ -3047,22 +2718,15 @@ async function populateCreateDrawer(prefill = null) {
   await refreshDrawerGpuCards(gpuList);
   // Auto-check only verified-fit GPUs on open (or first GPU if memory monitor unavailable in CPU test fixtures)
   const reqGib = requiredDrawerGib();
-  let anyChecked = false;
   for (const box of all('#gpus input[name="gpus"]')) {
     const m = latestGpuMems.get(Number(box.value));
     if (m && m.free_gib >= reqGib) {
       box.checked = true;
-      anyChecked = true;
     }
   }
-  if (!anyChecked && gpuList.length && [...latestGpuMems.values()].every(v => v === null)) {
-    const first = $('gpus').querySelector('input[name="gpus"]');
-    if (first) first.checked = true;
-  }
-
   if (readOnly) {
     for (const el of createForm.elements) el.disabled = true;
-    $('estimate').textContent = '只读快照模式不可提交任务；在服务器启动 embodiq web 后即可运行。';
+    $('estimate').textContent = '在服务器上运行 embodiq web 后即可新建评测。';
     return;
   }
 
@@ -3137,6 +2801,10 @@ async function route() {
   const rawHash = location.hash.slice(1) || 'leaderboard';
   const [rawKey, rawSearch = ''] = rawHash.split('?');
   const query = new URLSearchParams(rawSearch);
+  if ([.02,.05,.10].includes(Number(query.get('tol')))) riskLimit = Number(query.get('tol'));
+  for (const video of all('#replay video')) video.pause();
+  if (keyNavHandler) window.removeEventListener('keydown',keyNavHandler);
+  if (['h2h-section','pareto-section','kernel-section','fragility-section'].includes(rawKey)) query.set('focus',rawKey.slice(0,-8));
 
   // Backward-compatible legacy links (#runs?report=X&tab=layers -> #method?report=X)
   if (rawKey === 'runs' && query.get('report') && query.get('tab')) {
@@ -3154,7 +2822,7 @@ async function route() {
     // Show leaderboard behind the slide-over drawer
     for (const v of all('.view')) v.hidden = v.id !== 'leaderboard';
     await loadLeaderboardView(new URLSearchParams(), rev);
-    openCreateDrawer(createPrefill);
+    if (rev === routeRevision) openCreateDrawer(createPrefill);
     return;
   }
 
@@ -3187,7 +2855,7 @@ async function route() {
 }
 
 async function boot() {
-  for (const banner of all('.snapshot, .readonly')) banner.hidden = !readOnly;
+  for (const local of all('.readonly-hide')) local.hidden = readOnly;
   caps = await api('capabilities');
   refreshTopGpuStatus();
   window.addEventListener('hashchange', route);
