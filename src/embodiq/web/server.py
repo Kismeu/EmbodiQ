@@ -1372,13 +1372,24 @@ class Handler(BaseHTTPRequestHandler):
                 if not vp.exists():
                     raise APIError(404, '视频不存在')
                 return self.stream_file(vp, 'video/mp4')
+            if not post and url.path.startswith('/replays3d/'):
+                fname = Path(url.path).name
+                if f'/replays3d/{fname}' != url.path or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', fname):
+                    raise APIError(404, '资源不存在')
+                rp = STATIC / 'replays3d' / fname
+                rmime = {'.json': 'application/json; charset=utf-8', '.bin': 'application/octet-stream',
+                         '.jpg': 'image/jpeg', '.png': 'image/png'}.get(rp.suffix.lower())
+                if not rp.is_file() or not rmime:
+                    raise APIError(404, '资源不存在')
+                return self.reply(200, rp.read_bytes(), rmime)
             if not post and url.path == '/favicon.ico':
                 return self.reply(204, b'', 'image/x-icon')
-            if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js'}:
+            if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js', '/three.min.js', '/favicon.svg'}:
                 name = 'index.html' if url.path == '/' else url.path[1:]
                 mime = {'index.html': 'text/html; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
-                        'style.css': 'text/css; charset=utf-8',
-                        'echarts.min.js': 'text/javascript; charset=utf-8'}[name]
+                        'style.css': 'text/css; charset=utf-8', 'favicon.svg': 'image/svg+xml',
+                        'echarts.min.js': 'text/javascript; charset=utf-8',
+                        'three.min.js': 'text/javascript; charset=utf-8'}[name]
                 return self.reply(200, (STATIC / name).read_bytes(), mime)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())

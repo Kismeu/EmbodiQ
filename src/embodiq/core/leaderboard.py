@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from functools import lru_cache
 import json
 import math
 import re
@@ -131,6 +132,39 @@ METHOD_ALIASES = {
 MODEL_NAMES = {'vla_adapter': 'VLA-Adapter', 'openvla': 'OpenVLA-7B', 'fastwam': 'FastWAM'}
 METHOD_REGISTRY['awq'] = {**METHOD_REGISTRY['awq_512'], 'protocol_note': '使用校准数据确定通道缩放比例'}
 METHOD_REGISTRY['rtn'] = METHOD_REGISTRY['rtn_uniform'].copy()
+METHOD_REGISTRY['rtn_mixed'] = {
+    **METHOD_REGISTRY['rtn_fine_5pct'], 'label': 'RTN-Mixed', 'short_label': 'RTN-Mixed',
+    'precision': 'W4 + 关键层 BF16', 'budget_bf16': 0.02, 'protocol_note': '关键层保留 BF16，其余候选层使用 W4G128',
+}
+
+# The catalog groups protocols for presentation. Legacy report IDs still identify exact runs.
+SUITE_METHODS = {
+    'fp16': 'FP16', 'smoothquant': 'SmoothQuant', 'fp8': 'FP8', 'rtn_mixed': 'RTN-Mixed',
+    'awq': 'AWQ', 'rtn': 'RTN', 'gptq': 'GPTQ',
+}
+LIBERO_SUITES = {
+    'libero_spatial': 'Spatial', 'libero_object': 'Object', 'libero_goal': 'Goal', 'libero_10': 'Long',
+}
+PLUS_CATEGORIES = {
+    'Camera Viewpoints': '相机视角', 'Robot Initial States': '初态偏移', 'Language Instructions': '语言改写',
+    'Light Conditions': '光照变化', 'Background Textures': '背景纹理', 'Objects Layout': '物体布局',
+    'Sensor Noise': '传感器噪声',
+}
+BASELINE_REPORTS = {f'baseline_{fam}_libero': fam for fam in ('vla_adapter', 'fastwam', 'openvla')}
+BASELINE_FILE = Path('libero_quant_v1/baseline.json')
+BUCKETS = ('n11', 'n10', 'n01', 'n00')
+LONG_TASKS = (
+    'put both the alphabet soup and the tomato sauce in the basket',
+    'put both the cream cheese box and the butter in the basket',
+    'turn on the stove and put the moka pot on it',
+    'put the black bowl in the bottom drawer of the cabinet and close it',
+    'put the white mug on the left plate and put the yellow and white mug on the right plate',
+    'pick up the book and place it in the back compartment of the caddy',
+    'put the white mug on the plate and put the chocolate pudding to the right of the plate',
+    'put both the alphabet soup and the cream cheese box in the basket',
+    'put both moka pots on the stove',
+    'put the yellow and white mug in the microwave and close it',
+)
 
 
 def classify_hardware(device_name: str | None) -> str:
@@ -164,6 +198,7 @@ def _binom_cdf(k: int, n: int, p: float) -> float:
     return min(1.0, total)
 
 
+@lru_cache(maxsize=512)
 def clopper_pearson_ucb95(k: int, n: int, alpha: float = 0.05) -> float | None:
     if n <= 0:
         return None
@@ -222,6 +257,21 @@ def _gates_by_limit(n10: int | None, n_fp_ok: int, valid: bool = True) -> dict[s
     }
 
 
+def _paired_stats(n11: int, n10: int, n01: int, n00: int, *, baseline=False, valid=True) -> dict[str, Any]:
+    n = n11 + n10 + n01 + n00
+    if baseline:
+        gates = {f'{limit:.2f}': {'status': 'baseline', 'crr': 0.0, 'ucb95': 0.0, 'n_fp_ok': n11, 'limit': limit}
+                 for limit in (0.02, 0.05, 0.10)}
+    else:
+        gates = _gates_by_limit(n10, n11 + n10, valid)
+    return {
+        'n': n, 'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
+        'delta_sr': round((n01 - n10) / n, 4) if n else None,
+        'delta_ci95': paired_delta_ci95(n10, n01, n), 'p_value': exact_mcnemar_p(n10, n01),
+        'gate': gates['0.05'], 'gates_by_limit': gates, 'n10_tasks': [],
+    }
+
+
 def _model_family(name: str) -> str:
     low = name.lower()
     if 'vla-adapter' in low or 'vla_adapter' in low:
@@ -240,15 +290,15 @@ def _clean_model(name: str, family: str | None = None) -> str:
 def _clean_benchmark(raw_bench: str | None, suite: str | None) -> tuple[str, str]:
     bench = (raw_bench or '').lower()
     ts = (suite or '').lower()
+    for name in ('simpler', 'calvin'):
+        if name == bench or name in ts:
+            return name.upper(), suite or name
     if 'plus' in bench or 'plus' in ts:
         return 'LIBERO-Plus', suite or 'libero_plus'
-    if 'spatial' in ts:
-        return 'LIBERO-Spatial', suite or 'libero_spatial'
-    if 'object' in ts:
-        return 'LIBERO-Object', suite or 'libero_object'
-    if 'goal' in ts:
-        return 'LIBERO-Goal', suite or 'libero_goal'
-    if 'libero_10' in ts or 'libero_long' in ts or bench == 'libero':
+    for key, label in LIBERO_SUITES.items():
+        if label.lower() in ts or bench.replace('_', '-') == 'libero-' + label.lower():
+            return 'LIBERO-' + label, suite or key
+    if 'libero_10' in ts or bench in ('libero', 'libero_10'):
         return 'LIBERO-Long', suite or 'libero_10'
     return raw_bench or suite or 'Unknown', suite or raw_bench or 'default'
 
@@ -353,14 +403,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
 
         pc = paired_map.get(mid) if isinstance(paired_map.get(mid), dict) else None
         if meta.get('is_baseline'):
-            base_gate = {'status': 'baseline', 'crr': 0.0, 'ucb95': 0.0, 'n_fp_ok': success, 'limit': 0.05}
-            paired = {
-                'n': n, 'n11': success, 'n10': 0, 'n01': 0, 'n00': n - success,
-                'delta_sr': 0.0, 'delta_ci95': [0.0, 0.0], 'p_value': 1.0,
-                'n10_tasks': [],
-                'gate': base_gate,
-                'gates_by_limit': {k: {**base_gate, 'limit': float(k)} for k in ('0.02', '0.05', '0.10')},
-            }
+            paired = _paired_stats(success, 0, 0, n - success, baseline=True)
             val_status = 'VALID'
         elif pc:
             n11, n10, n01, n00 = int(pc.get('n11', 0)), int(pc.get('n10', 0)), int(pc.get('n01', 0)), int(pc.get('n00', 0))
@@ -373,19 +416,15 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             val_status = raw_val if raw_val else ('VALID' if counts_ok else 'UNVALIDATED')
             if not counts_ok:
                 val_status = 'INVALID'
-            n10_tasks = [t['task_id'] for t in (pc.get('by_task') or []) if t.get('n10', 0) > 0]
-            valid_flag = val_status != 'INVALID'
-            gates = _gates_by_limit(n10, n11 + n10, valid=valid_flag)
-            paired = {
-                'n': pc_n,
-                'n11': n11, 'n10': n10, 'n01': n01, 'n00': n00,
-                'delta_sr': round(float(pc.get('delta_sr', (n01 - n10) / (n or 1))), 4),
-                'delta_ci95': [round(float(x), 4) for x in pc['delta_ci95']] if pc.get('delta_ci95') else None,
-                'p_value': round(float(pc['p_value']), 5) if pc.get('p_value') is not None else None,
-                'n10_tasks': n10_tasks,
-                'gate': gates['0.05'],
-                'gates_by_limit': gates,
-            }
+            paired = _paired_stats(n11, n10, n01, n00, valid=val_status != 'INVALID')
+            paired['n'] = pc_n
+            paired['n10_tasks'] = [t['task_id'] for t in (pc.get('by_task') or []) if t.get('n10', 0) > 0]
+            if pc.get('delta_sr') is not None:
+                paired['delta_sr'] = round(float(pc['delta_sr']), 4)
+            if pc.get('delta_ci95'):
+                paired['delta_ci95'] = [round(float(x), 4) for x in pc['delta_ci95']]
+            if pc.get('p_value') is not None:
+                paired['p_value'] = round(float(pc['p_value']), 5)
         else:
             paired = None
             val_status = 'UNPAIRED'
@@ -409,10 +448,10 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'method_label': meta['label'],
             'short_label': meta.get('short_label') or meta['label'],
             'method_family': meta['family'],
-            'precision': meta['precision'],
-            'weight_bits': meta.get('weight_bits'),
-            'calibration_kind': meta.get('calibration_kind', 'unknown'),
-            'budget_bf16': meta.get('budget_bf16'),
+            'precision': g.get('precision', meta['precision']),
+            'weight_bits': g.get('weight_bits', meta.get('weight_bits')),
+            'calibration_kind': g.get('calibration_kind', meta.get('calibration_kind', 'unknown')),
+            'budget_bf16': g.get('budget_bf16', meta.get('budget_bf16')),
             'protocol_note': meta.get('protocol_note', ''),
             'is_baseline': bool(meta.get('is_baseline')),
             'is_primary': True,
@@ -424,6 +463,7 @@ def _extract_closed_loop(path: Path, data: dict[str, Any], kernel_lookup: dict[t
             'delta_sr': round(sr - float(fp_sr), 4) if fp_sr is not None else None,
             'mean_env_steps': g.get('mean_env_steps'),
             'query_p50_ms': g.get('query_p50_ms'),
+            **({'query_p95_ms': g['query_p95_ms']} if 'query_p95_ms' in g else {}),
             'weights_mib': g.get('weights_mib'),
             'peak_vram_mib': g.get('peak_vram_mib'),
             'by_category': g.get('by_category'),
@@ -846,12 +886,13 @@ def _platform_report_to_closed_loop(run_dir: Path, doc: dict[str, Any]) -> list[
                 'success': succ,
                 'sr': sr,
                 'query_p50_ms': round(float(c['query_ms']), 2) if c.get('query_ms') is not None else None,
+                'query_p95_ms': c.get('query_p95_ms'),
                 'peak_vram_mib': round(float(nvml_gib) * 1024.0, 1) if nvml_gib is not None else None,
             }
             var_dir = run_dir / 'results' / mid / model_id
             if compare_runs and mid != 'fp16' and (fp_dir / suite).is_dir() and (var_dir / suite).is_dir():
                 try:
-                    paired[mid] = compare_runs(fp_dir, var_dir)
+                    paired[mid] = compare_runs(fp_dir / suite, var_dir / suite)
                 except Exception:
                     pass
         rid = f'run_{run_id}_{model_id}_{suite}' if len(by_pair) > 1 else f'run_{run_id}'
@@ -952,6 +993,259 @@ def _benchmark_views(contexts: list[dict[str, Any]], entries: list[dict[str, Any
         'benchmarks': benchmarks, 'cross_model_matrix': matrix, 'clean_to_perturbed': shifts,
         'scale_summary': {'n_models': len(models), 'n_benchmarks': len(benchmarks),
                           'n_methods': len(methods), 'total_paired_episodes': sum(totals.values())},
+    }
+
+
+def _canonical(entry):
+    key = entry['canonical_id']
+    return {'rtn_uniform': 'rtn', 'rtn_fine_5pct': 'rtn_mixed'}.get(key, key)
+
+
+def _selector_pair(entries):
+    by_id = {e['method_id']: e for e in entries}
+    pair = {}
+    for name, mid in [('isolated', 'rtn_isolated_5pct'), ('fine', 'rtn_fine_5pct')]:
+        if mid not in by_id:
+            return None
+        e = by_id[mid]
+        paired = e['paired'] or {}
+        pair[name] = {'method_id': mid, 'sr': e['sr'], 'n': e['n'],
+                      'n10': paired.get('n10'), 'n01': paired.get('n01')}
+    return pair
+
+
+def _combined_stats(scores, baseline):
+    return _paired_stats(*(sum(s[k] for s in scores) for k in BUCKETS), baseline=baseline,
+                         valid=all(s['gate']['status'] != 'invalid' for s in scores))
+
+
+def _baseline_report(doc, report_id, *, episodes=True):
+    """Compute paired suite and pooled counts from full state keys. Only Long needs a UI manifest."""
+    family = BASELINE_REPORTS[report_id]
+    rows = {r['method']: r for r in doc.get('rows', []) if r['model'] == family}
+    if 'fp16' not in rows:
+        return None
+    efficiency = doc['efficiency']
+    device = efficiency['hardware']['gpu']
+    resources = {r['method']: r for r in efficiency['rows'] if r['model'] == family}
+    scores, groups, comparisons, outcomes = {}, {}, {}, {}
+    manifest, breakdown = [], []
+    for suite, label in LIBERO_SUITES.items():
+        reference = rows['fp16']['suites'][suite]['episodes']
+        fp = {(t, i, sha): ok for t, i, ok, _, sha in reference}
+        fp_ok = sum(fp.values())
+        methods = {}
+        long = episodes and suite == 'libero_10'
+        if long:
+            for t, i, sha in sorted(fp):
+                manifest.append({
+                    'sample_id': f'{suite}:t{t}:e{i}', 'suite': suite, 'task_id': t, 'episode_idx': i,
+                    'row_key': f'task_{t}', 'slot_idx': i, 'init_sha': sha, 'category': None,
+                    'task_description': LONG_TASKS[t] if t < len(LONG_TASKS) else f'Task {t}',
+                })
+        for mid, row in rows.items():
+            records = row['suites'][suite]['episodes']
+            actual = {(t, i, sha): (ok, steps) for t, i, ok, steps, sha in records}
+            valid = (len(actual) == len(records) == len(fp) == len(reference) and actual.keys() == fp.keys())
+            counts = dict.fromkeys(BUCKETS, 0)
+            lost = []
+            for key, (ok, steps) in actual.items():
+                if key not in fp:
+                    continue
+                bucket = f'n{int(fp[key])}{int(ok)}'
+                counts[bucket] += 1
+                if long:
+                    sid = f'{suite}:t{key[0]}:e{key[1]}'
+                    outcomes.setdefault(mid, {})[sid] = {
+                        'ok': ok, 'steps': steps, 'status': 'success' if ok else 'timeout',
+                    }
+                    if bucket == 'n10':
+                        lost.append(sid)
+            n, success = len(records), sum(r[2] for r in records)
+            stats = _paired_stats(**counts, baseline=mid == 'fp16', valid=valid)
+            score = {**stats, 'n': n, 'success': success, 'sr': success / n, 'fp_ok': fp_ok}
+            scores.setdefault(mid, {})[suite] = score
+            methods[mid] = {**score, 'n10_sample_ids': lost}
+        breakdown.append({
+            'row_key': suite, 'group_by': 'suite', 'label': f'LIBERO-{label} ({len(fp)} 局)',
+            'subtitle': '', 'n': len(fp), 'fp_ok': fp_ok, 'fp_sr': fp_ok / len(fp),
+            'worst_delta': min(m['delta_sr'] for m in methods.values() if m['delta_sr'] is not None),
+            'methods': methods,
+        })
+
+    for mid, by_suite in scores.items():
+        cells = by_suite.values()
+        n, success = sum(s['n'] for s in cells), sum(s['success'] for s in cells)
+        res = resources[mid]
+        groups[mid] = {
+            'n': n, 'success': success, 'sr': success / n, 'query_p50_ms': res['query_ms'],
+            'query_p95_ms': res['query_p95_ms'], 'peak_vram_mib': res['steady_nvml_gib'] * 1024,
+        }
+        if mid != 'fp16':
+            stats = _combined_stats(cells, False)
+            comparisons[mid] = {k: stats[k] for k in (*BUCKETS, 'n', 'delta_sr', 'delta_ci95', 'p_value')}
+            comparisons[mid]['validation'] = {'status': 'INVALID' if stats['gate']['status'] == 'invalid' else 'VALID'}
+    raw = {'schema': 'closed_loop_v1', 'model': family, 'benchmark': 'LIBERO 四套件',
+           'task_suite': 'libero_all', 'device': device, 'seed': doc.get('seed'), 'protocol': doc.get('protocol'),
+           'groups': groups, 'paired_comparisons': comparisons}
+    entries = _extract_closed_loop(Path(f'{report_id}.json'), raw, {})
+    for e in entries:
+        mid = e['method_id']
+        e.update(method_label=SUITE_METHODS[mid], short_label=SUITE_METHODS[mid], canonical_id=mid,
+                 canonical_label=SUITE_METHODS[mid], suite_scores=scores[mid], avg_sr=e['sr'],
+                 efficiency={**resources[mid], 'hardware': device}, latency_p50_ms=e['query_p50_ms'],
+                 latency_p95_ms=e['query_p95_ms'], hardware_tier=classify_hardware(device))
+        e['provenance'].update(file=f'baselines/{BASELINE_FILE}', date=doc['frozen'][:10], source='baseline')
+        if mid == 'rtn_mixed':
+            e['budget_bf16'] = float(rows[mid]['variant'])
+            e['protocol_note'] = f"按各套件的训练帧选择敏感层，BF16 参数预算为 {e['budget_bf16']:.0%}。"
+    losses = {e['method_label']: e['paired']['n10'] for e in entries if not e['is_baseline']}
+    return {
+        'schema_version': 'report.v1', 'report_id': report_id, 'kind': 'closed_loop', 'raw': raw,
+        'entries': entries, 'task_breakdown': breakdown, 'episodes_manifest': manifest,
+        'episodes_suite': 'libero_10', 'method_outcomes': outcomes, 'sample_videos': [],
+        'attached_selector': None, 'attached_kernel': None,
+        'rescue_summary': {'mode': 'paired_only', 'total_n10': sum(losses.values()), 'n10_by_method': losses,
+                           'note': '四套件汇总。逐局对照仅含 LIBERO-Long。'},
+    }
+
+
+def _catalog_row(e, tab_id):
+    mid = _canonical(e)
+    kernel = e.get('kernel') or {}
+    if kernel.get('device') != e['hardware']:
+        kernel = {}
+    precision = {'fp16': '全精度基线', 'rtn_mixed': 'W4 + 关键层 BF16'}.get(mid, e['precision'])
+    return {
+        'row_id': f"{tab_id}:{e['model']}:{mid}", 'model': e['model'], 'model_family': e['model_family'],
+        'method_id': mid, 'canonical_id': mid, 'method_label': SUITE_METHODS.get(mid, e['short_label']),
+        'precision': precision, 'weight_bits': e['weight_bits'], 'calibration_kind': e['calibration_kind'],
+        'budget_bf16': e['budget_bf16'], 'is_baseline': e['is_baseline'], 'primary_sr': e['sr'],
+        'primary_n': e['n'], 'primary_label': '总体成功率', 'success': e['success'], 'ci95': e['ci95'],
+        'suite_scores': dict(e.get('suite_scores', {})), 'paired': e['paired'],
+        'peak_vram_mib': kernel.get('peak_vram_mib') or e['peak_vram_mib'],
+        'latency_p50_ms': kernel.get('p50_ms') or e['query_p50_ms'],
+        'latency_p95_ms': kernel.get('p95_ms') or e.get('query_p95_ms'),
+        'weights_mib': e['weights_mib'] if e['weights_mib'] is not None else kernel.get('weights_mib'),
+        'hardware': e['hardware'], 'hardware_tier': e['provenance']['hardware_tier'],
+        'efficiency': e.get('efficiency'), 'kernel_match': e['kernel_match'] if kernel else 'missing',
+        'provenance': e['provenance'],
+        'detail_report_id': e['report_id'], 'detail_method_id': e['method_id'], 'protocol_note': e['protocol_note'],
+    }
+
+
+def _suite_catalog(root, entries):
+    def tab(key, label, subtitle, columns, hint=''):
+        return {'id': key, 'benchmark_id': key, 'label': label, 'subtitle': subtitle,
+                'columns': [{'key': k, 'label': v} for k, v in columns.items()],
+                'template_hint': hint, 'rows': []}
+
+    tabs = {
+        'libero': tab('libero', 'LIBERO', 'Spatial · Object · Goal · Long 四大套件', LIBERO_SUITES),
+        'libero_plus': tab('libero_plus', 'LIBERO-Plus', '7 类环境与指令扰动鲁棒性', PLUS_CATEGORIES),
+        'simpler': tab('simpler', 'SIMPLER', 'WidowX & Google Robot Real-to-Sim',
+                       {'simpler_widowx': 'WidowX', 'simpler_google_robot': 'Google Robot'},
+                       'simpler_widowx / simpler_google_robot'),
+        'calvin': tab('calvin', 'CALVIN', '长程多步语言条件桌面操作 (ABC→D)', {}, 'calvin_abc_d'),
+    }
+    baselines_root = root.parent / 'baselines'
+    baseline_path = baselines_root / BASELINE_FILE
+    baseline = _safe_load(baseline_path) if baseline_path.is_file() else None
+    robustness = _safe_load(baselines_root / 'liberoplus_subset_v1/vla_adapter/robustness.json') or {}
+    rows, studies = {}, {}
+    total = 0
+    if baseline:
+        for rid in BASELINE_REPORTS:
+            report = _baseline_report(baseline, rid, episodes=False)
+            if not report:
+                continue
+            for e in report['entries']:
+                row = _catalog_row(e, 'libero')
+                row.update(primary_label='四套件均值', avg_sr=e['sr'], baseline_report_id=rid)
+                rows['libero', e['model'], e['method_id']] = row
+                total += e['paired']['n']
+
+    # Pick the largest primary run per suite and method, retaining unique uploaded methods.
+    selected = {}
+    for e in entries:
+        studies.setdefault(e['report_id'], []).append(e)
+        name = e['benchmark']
+        tid = {'LIBERO-Plus': 'libero_plus', 'SIMPLER': 'simpler', 'CALVIN': 'calvin'}.get(name, 'libero')
+        suite = e['task_set']
+        if tid == 'libero':
+            suite = next((k for k, v in LIBERO_SUITES.items() if name == 'LIBERO-' + v), None)
+            if not suite:
+                continue
+        key = (tid, e['model'], e['method_id'], suite)
+        rank = (e['is_primary'], e['n'], e['method_id'].endswith('_512'), e['provenance']['date'])
+        if key not in selected or rank > selected[key][0]:
+            selected[key] = (rank, e)
+
+    # Count all measured variants, including the isolated ablation, before collapsing aliases.
+    # Prefer Long as the primary score when an uploaded LIBERO set covers fewer than four suites.
+    ranked = sorted(selected.items(), key=lambda item: (item[0][-1] == 'libero_10', item[1][0]), reverse=True)
+    for (tid, name, method, suite), (_, e) in ranked:
+        if e['paired'] and e['paired']['gate']['status'] != 'invalid':
+            total += e['paired']['n']
+        if method == 'rtn_isolated_5pct':
+            continue
+        mid = _canonical(e)
+        key = (tid, name, mid)
+        if key not in rows:
+            rows[key] = _catalog_row(e, tid)
+        row = rows[key]
+        if tid == 'libero_plus':
+            if row['detail_method_id'] != method or row['detail_report_id'] != e['report_id']:
+                continue
+            row['suite_scores'] = dict(e.get('perturbation_rates') or e.get('by_category') or {})
+            ref_key = 'rtn_mixed@0.02' if mid == 'rtn_mixed' else mid
+            ref = robustness.get('methods', {}).get(ref_key)
+            if ref and e['model_family'] == robustness.get('model'):
+                row['robustness_reference'] = {'n_tasks': robustness['n_tasks'], 'method': ref_key, 'sr': ref['rate']}
+                noise = ref['by_category'].get('Sensor Noise')
+                if noise is not None:
+                    row['suite_scores'].setdefault('Sensor Noise', {'sr': noise, 'source': 'robustness.json',
+                                                                   'n_tasks': robustness['n_tasks']})
+        else:
+            paired = e['paired'] or {}
+            row['suite_scores'].setdefault(suite, {
+                **paired, 'sr': e['sr'], 'n': e['n'], 'success': e['success'],
+                'fp_ok': paired.get('gate', {}).get('n_fp_ok'), 'n10': paired.get('n10'),
+                'detail_report_id': e['report_id'], 'detail_method_id': e['method_id'],
+            })
+            if tid == 'libero' and suite == 'libero_10' and row.get('baseline_report_id') == row['detail_report_id']:
+                row.update(detail_report_id=e['report_id'], detail_method_id=e['method_id'])
+                row['protocol_note'] += f" 榜单为四套件结果，逐层与逐局详情来自 Long {e['n']} 局独立评测。"
+        if mid == 'rtn_mixed':
+            pair = _selector_pair(studies[e['report_id']])
+            if pair:
+                row['ablation_pair'] = pair
+
+    labels = SUITE_METHODS.copy()
+    names = {name for _, name, _ in rows}
+    models = [MODEL_NAMES[fam] for fam in BASELINE_REPORTS.values() if MODEL_NAMES[fam] in names]
+    models.extend(sorted(names - set(models)))
+    for (tid, name, mid), row in rows.items():
+        scores = row['suite_scores']
+        if tid == 'libero' and 'baseline_report_id' not in row:
+            row['primary_label'] = LIBERO_SUITES[next(iter(scores))] + ' 子集'
+            if len(scores) == len(LIBERO_SUITES):
+                cells = scores.values()
+                n, success = sum(s['n'] for s in cells), sum(s['success'] for s in cells)
+                paired = _combined_stats(cells, row['is_baseline']) if all('gate' in s for s in cells) else None
+                row.update(primary_label='四套件均值', primary_n=n, success=success, primary_sr=success / n,
+                           avg_sr=success / n, ci95=wilson_ci95(success, n), paired=paired)
+        labels.setdefault(mid, row['method_label'])
+        tabs[tid]['rows'].append(row)
+    order = list(labels)
+    for t in tabs.values():
+        t['rows'].sort(key=lambda r: (models.index(r['model']), order.index(r['canonical_id'])))
+        t['open_submission'] = not t['rows']
+    return {
+        'summary': {'n_models': len(models), 'n_benchmarks': len(tabs), 'n_methods': len(labels),
+                    'total_paired_episodes': total},
+        'models': models, 'tabs': list(tabs.values()),
+        'methods': [{'id': k, 'label': label} for k, label in labels.items()],
     }
 
 
@@ -1130,6 +1424,7 @@ def build_leaderboard(results_dir: str | Path) -> dict[str, Any]:
         'primary_report_id': primary_report_id,
         'contexts': contexts,
         **_benchmark_views(contexts, entries),
+        'suite_catalog': _suite_catalog(root, entries),
         'filters': filters,
         'entries': entries,
         'kernels': kernels,
@@ -1182,6 +1477,9 @@ def filter_leaderboard(
 
 def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | None:
     root = Path(results_dir)
+    if report_id in BASELINE_REPORTS:
+        doc = _safe_load(root.parent / 'baselines' / BASELINE_FILE)
+        return _baseline_report(doc, report_id) if doc else None
     path = root / f'{report_id}.json'
     data = _safe_load(path) if path.exists() else None
     plat_run_dir: Path | None = None
@@ -1241,7 +1539,7 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         'note': '当前报告已完成逐局配对退化统计（未运行 FP16 逐步接管重放；如需定位具体不可逆步，请对失败的局执行 embodiq rescue）。',
     }
 
-    return {
+    report = {
         'schema_version': 'report.v1',
         'report_id': report_id,
         'kind': kind,
@@ -1255,3 +1553,8 @@ def build_report(report_id: str, results_dir: str | Path) -> dict[str, Any] | No
         'sample_videos': sample_videos,
         'rescue_summary': rescue_summary,
     }
+    pair = _selector_pair(entries)
+    if pair:
+        pair['comparison'] = compare_report_methods(report, 'rtn_isolated_5pct', 'rtn_fine_5pct')
+        report['selector_ablation'] = pair
+    return report

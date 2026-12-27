@@ -223,3 +223,148 @@ def test_embedded_episodes_pair_against_baseline_by_full_state_and_category(tmp_
     comparison = compare_report_methods(report, 'fp_fp', 'rtn')
     assert comparison['status'] == 'PARTIAL' and comparison['n10'] == 1
     assert len(comparison['missing_b']) == 2 and not comparison['missing_a']
+
+
+def test_suite_catalog_preserves_measurement_scopes():
+    root = Path(__file__).resolve().parents[1] / 'results'
+    catalog = build_leaderboard(root)['suite_catalog']
+    assert catalog['summary'] == {
+        'n_models': 3, 'n_benchmarks': 4, 'n_methods': 7, 'total_paired_episodes': 25496,
+    }
+    assert catalog['models'] == ['VLA-Adapter', 'FastWAM', 'OpenVLA-7B']
+    clean, plus, simpler, calvin = catalog['tabs']
+    assert [t['id'] for t in catalog['tabs']] == ['libero', 'libero_plus', 'simpler', 'calvin']
+    assert all(t['open_submission'] and t['template_hint'] and not t['rows'] for t in (simpler, calvin))
+    assert [c['label'] for c in clean['columns']] == ['Spatial', 'Object', 'Goal', 'Long']
+    rows = {(r['model'], r['canonical_id']): r for r in clean['rows']}
+    assert len(rows) == len(clean['rows']) == 16
+    mixed = rows['VLA-Adapter', 'rtn_mixed']
+    assert (mixed['primary_sr'], mixed['primary_n'], mixed['paired']['n10']) == (0.9715, 2000, 42)
+    assert mixed['detail_method_id'] == 'rtn_fine_5pct' and mixed['ablation_pair']['isolated']['n10'] == 5
+    assert mixed['detail_report_id'] == 'closed_loop_vla_adapter_long_n100_v1'
+    assert rows['FastWAM', 'awq']['detail_report_id'] == 'baseline_fastwam_libero'
+    assert rows['OpenVLA-7B', 'rtn_mixed']['detail_report_id'] == 'baseline_openvla_libero'
+    assert rows['OpenVLA-7B', 'fp8']['primary_n'] == 40
+    assert ('OpenVLA-7B', 'gptq') not in rows
+    for mid in ['smoothquant', 'gptq', 'fp8']:
+        r = rows['VLA-Adapter', mid]
+        assert r['primary_n'] == 100 and list(r['suite_scores']) == ['libero_10']
+    assert [r['method_label'] for r in plus['rows']] == [
+        'FP16', 'SmoothQuant', 'FP8', 'RTN-Mixed', 'AWQ', 'RTN', 'GPTQ',
+    ]
+    for r in plus['rows']:
+        ref = r['suite_scores'].get('Sensor Noise')
+        assert bool(ref) == (r['canonical_id'] in ('fp16', 'rtn_mixed', 'awq', 'rtn'))
+        if ref:
+            assert ref['n_tasks'] == 833 and ref['source'] == 'robustness.json' and 'n10' not in ref
+        measured = [s for s in r['suite_scores'].values() if 'n10' in s]
+        assert sum(s['n'] for s in measured) == r['paired']['n'] == 72
+        assert sum(s['n10'] for s in measured) == r['paired']['n10']
+
+
+def test_virtual_baselines_pair_full_hash_and_separate_long_manifest():
+    root = Path(__file__).resolve().parents[1]
+    doc = json.loads((root / 'baselines/libero_quant_v1/baseline.json').read_text())
+    keys = ('n11', 'n10', 'n01', 'n00')
+    for fam in ('fastwam', 'vla_adapter', 'openvla'):
+        rep = build_report(f'baseline_{fam}_libero', root / 'results')
+        assert rep['schema_version'] == 'report.v1'
+        assert [e['method_id'] for e in rep['entries']] == ['fp16', 'rtn', 'rtn_mixed', 'awq']
+        assert len(rep['task_breakdown']) == 4
+        assert len(rep['episodes_manifest']) == 500
+        assert {ep['suite'] for ep in rep['episodes_manifest']} == {'libero_10'}
+        assert [ep['slot_idx'] for ep in rep['episodes_manifest']] == list(range(50)) * 10
+        rows = {r['method']: r for r in doc['rows'] if r['model'] == fam}
+        for e in rep['entries']:
+            mid = e['method_id']
+            assert e['n'] == 2000 and e['sr'] == round(rows[mid]['four_suite_mean'], 4)
+            assert e['peak_vram_mib'] == 1024 * e['efficiency']['steady_nvml_gib']
+            assert e['latency_p95_ms'] == e['efficiency']['query_p95_ms']
+            assert e['hardware'] == 'NVIDIA L40 (48 GB)'
+            for suite in rep['task_breakdown']:
+                def successes(method):
+                    records = rows[method]['suites'][suite['row_key']]['episodes']
+                    return {(task, i, sha) for task, i, ok, _, sha in records if ok}
+                a, b = successes('fp16'), successes(mid)
+                s = suite['methods'][mid]
+                assert [s[k] for k in keys] == [len(a & b), len(a - b), len(b - a), 500 - len(a | b)]
+                assert s['sr'] == len(b) / 500 and s['delta_sr'] == (len(b) - len(a)) / 500
+            p = e['paired']
+            assert all(p[k] == sum(s['methods'][mid][k] for s in rep['task_breakdown']) for k in keys)
+            assert set(p['gates_by_limit']) == {'0.02', '0.05', '0.10'}
+            if mid != 'fp16':
+                assert p['gate'] == risk_gate(p['n10'], p['n11'] + p['n10'])
+                cmp = compare_report_methods(rep, 'fp16', mid)
+                assert cmp['status'] == 'VALID' and cmp['n'] == 500
+                assert all(cmp[k] == e['suite_scores']['libero_10'][k] for k in keys)
+
+
+def test_catalog_imports_custom_suites_without_baselines(tmp_path):
+    assert build_report('baseline_fastwam_libero', tmp_path) is None
+    for suite in ('simpler_google_robot', 'calvin_abc_d', 'libero_spatial', 'libero_goal', 'libero_10', 'libero_object'):
+        doc = {'schema': 'closed_loop_v1', 'model': 'MyPolicy', 'task_suite': suite,
+               'groups': {'fp16': {'n': 4, 'sr': .75}, 'my_w4': {'n': 4, 'sr': .5}},
+               'paired_comparisons': {'my_w4': {'n11': 2, 'n10': 1, 'n01': 0, 'n00': 1}}}
+        (tmp_path / f'closed_loop_{suite}.json').write_text(json.dumps(doc))
+    catalog = build_leaderboard(tmp_path)['suite_catalog']
+    assert catalog['models'] == ['MyPolicy']
+    clean, plus, simpler, calvin = catalog['tabs']
+    for tab in (clean, simpler, calvin):
+        assert [r['canonical_id'] for r in tab['rows']] == ['fp16', 'my_w4']
+        assert not tab['open_submission']
+    assert clean['rows'][1]['primary_n'] == 16 and clean['rows'][1]['paired']['n10'] == 4
+    assert not plus['rows']
+
+
+def test_selector_ablation_matches_direct_comparison():
+    root = Path(__file__).resolve().parents[1] / 'results'
+    for name, n in [('long_n100', 100), ('liberoplus', 72)]:
+        rep = build_report(f'closed_loop_vla_adapter_{name}_v1', root)
+        pair = rep['selector_ablation']
+        assert pair['comparison']['n'] == n
+        assert pair['comparison'] == compare_report_methods(rep, 'rtn_isolated_5pct', 'rtn_fine_5pct')
+        assert pair['fine']['n10'] < pair['isolated']['n10']
+
+
+def test_baseline_pairing_ignores_order_and_rejects_wrong_initial_state(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    rel = Path('baselines/libero_quant_v1/baseline.json')
+    doc = json.loads((root / rel).read_text())
+    doc['rows'] = [r for r in doc['rows'] if r['model'] == 'fastwam']
+    path = tmp_path / rel
+    path.parent.mkdir(parents=True)
+    records = next(r for r in doc['rows'] if r['method'] == 'rtn')['suites']['libero_10']['episodes']
+    records.reverse()
+    path.write_text(json.dumps(doc))
+    report = build_report('baseline_fastwam_libero', tmp_path / 'results')
+    paired = report['entries'][1]['paired']
+    assert [paired[k] for k in ('n11', 'n10', 'n01', 'n00')] == [1902, 33, 35, 30]
+    assert paired['delta_sr'] == .001 and paired['gate']['status'] == 'pass'
+
+    records[0][-1] = records[0][-1][:-2] + 'xx'
+    path.write_text(json.dumps(doc))
+    changed = build_report('baseline_fastwam_libero', tmp_path / 'results')
+    paired = changed['entries'][1]['paired']
+    assert paired['n'] == 1999 and paired['gate']['status'] == 'invalid'
+    cmp = compare_report_methods(changed, 'fp16', 'rtn')
+    assert cmp['status'] == 'PARTIAL' and cmp['n'] == 499 and cmp['missing_b'] == ['libero_10:t9:e49']
+
+
+def test_partial_upload_links_to_its_own_long_score_and_preserves_metadata(tmp_path):
+    for name, n in [('libero_spatial', 50), ('libero_10', 10)]:
+        doc = {
+            'schema': 'closed_loop_v1', 'model': 'New Arm', 'benchmark': 'libero', 'task_suite': name,
+            'groups': {
+                'fp16': {'n': n, 'success': n, 'sr': 1},
+                'custom': {'n': n, 'success': n-1, 'sr': (n-1)/n, 'precision': 'W4A8', 'weight_bits': 4,
+                           'calibration_kind': 'calibrated', 'query_p95_ms': 21.3},
+            },
+            'paired_comparisons': {'custom': {'n11': n-1, 'n10': 1, 'n01': 0, 'n00': 0}},
+        }
+        (tmp_path / f'closed_loop_{name}.json').write_text(json.dumps(doc))
+    catalog = build_leaderboard(tmp_path)['suite_catalog']
+    row = catalog['tabs'][0]['rows'][1]
+    assert (row['primary_n'], row['primary_sr'], row['primary_label']) == (10, .9, 'Long 子集')
+    assert row['suite_scores']['libero_spatial']['sr'] == .98 and row['detail_report_id'] == 'closed_loop_libero_10'
+    assert row['precision'] == 'W4A8' and row['weight_bits'] == 4 and row['calibration_kind'] == 'calibrated'
+    assert row['latency_p95_ms'] == 21.3

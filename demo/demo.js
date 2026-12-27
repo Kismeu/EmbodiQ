@@ -50,6 +50,16 @@
   const json = (body, status = 200) => Response.json(body, {status});
   const missing = () => json({error: '快照中没有对应记录。'}, 404);
   const fetchFile = window.fetch.bind(window);
+  // Basic static servers may ignore Range, leaving a fully buffered video unseekable.
+  data.prepareVideo = async path => {
+    const sw = navigator.serviceWorker;
+    if (!sw || sw.controller) return;
+    const res = await fetchFile(path, {method:'HEAD'});
+    if (res.headers.get('Accept-Ranges') === 'bytes') return;
+    await sw.register('./video-ranges.js?v=40');
+    await sw.ready;
+    if (!sw.controller) await new Promise(resolve => sw.addEventListener('controllerchange', resolve, {once:true}));
+  };
   window.fetch = async (input, options = {}) => {
     const {pathname, searchParams} = new URL(input.url ?? input, location.href);
     if (!pathname.startsWith('/api/')) return fetchFile(input, options);
