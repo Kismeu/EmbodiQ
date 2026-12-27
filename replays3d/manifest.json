@@ -1,0 +1,56 @@
+{
+  "schema": "embodiq/replays3d_manifest/1",
+  "default_sample": "libero_10:t3:e6",
+  "episodes": [
+    {
+      "sample_id": "libero_10:t3:e6",
+      "task_id": 3,
+      "episode_idx": 6,
+      "task_description": "put the black bowl in the bottom drawer of the cabinet and close it",
+      "file": "task3_ep006.json",
+      "scene": "scene_task3.json",
+      "fp16_steps": 230,
+      "rtn_steps": 520
+    },
+    {
+      "sample_id": "libero_10:t3:e1",
+      "task_id": 3,
+      "episode_idx": 1,
+      "task_description": "put the black bowl in the bottom drawer of the cabinet and close it",
+      "file": "task3_ep001.json",
+      "scene": "scene_task3.json",
+      "fp16_steps": 223,
+      "rtn_steps": 520
+    },
+    {
+      "sample_id": "libero_10:t0:e4",
+      "task_id": 0,
+      "episode_idx": 4,
+      "task_description": "put both the alphabet soup and the tomato sauce in the basket",
+      "file": "task0_ep004.json",
+      "scene": "scene_task0.json",
+      "fp16_steps": 319,
+      "rtn_steps": 520
+    },
+    {
+      "sample_id": "libero_10:t9:e4",
+      "task_id": 9,
+      "episode_idx": 4,
+      "task_description": "put the yellow and white mug in the microwave and close it",
+      "file": "task9_ep004.json",
+      "scene": "scene_task9.json",
+      "fp16_steps": 364,
+      "rtn_steps": 520
+    },
+    {
+      "sample_id": "libero_10:t9:e8",
+      "task_id": 9,
+      "episode_idx": 8,
+      "task_description": "put the yellow and white mug in the microwave and close it",
+      "file": "task9_ep008.json",
+      "scene": "scene_task9.json",
+      "fp16_steps": 424,
+      "rtn_steps": 520
+    }
+  ]
+}
