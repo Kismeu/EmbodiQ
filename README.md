@@ -1,185 +1,131 @@
 # EmbodiQ
 
-**具身模型量化诊断与配方工作台** —— 在相同任务与初始状态下，把低比特量化造成的闭环掉点定位到**层、步和原因**，并导出可直接用于部署的混合精度配方（`keep_bf16.json`）。
+**面向具身操作模型（VLA / World-Action Models）的统一量化评测与诊断平台**
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-1E3A8A?style=flat-square)](https://kismeu.github.io/EmbodiQ/)
+[![Benchmarks](https://img.shields.io/badge/Paired%20Episodes-25%2C496-0F766E?style=flat-square)](https://kismeu.github.io/EmbodiQ/#leaderboard)
+[![Models](https://img.shields.io/badge/Models-VLA--Adapter%20%7C%20FastWAM%20%7C%20OpenVLA--7B-334155?style=flat-square)](https://kismeu.github.io/EmbodiQ/#leaderboard)
+
+> **免连服务器在线体验**：直接访问 **[https://kismeu.github.io/EmbodiQ/](https://kismeu.github.io/EmbodiQ/)** 即可交互式浏览完整 `Blueprint` 榜单、3D MuJoCo 机械臂仿真回放、`2:1` 双机位视频与逐步 `Rollout` 动作检查器，并支持在浏览器内直接校验与预览自己的评测结果。
+
+![EmbodiQ v4 Hero & Interactive 3D MuJoCo Simulation](docs/media/v4_hero_3d.png)
 
 ---
 
-## 核心闭环
+## 为什么做 EmbodiQ？
 
-```text
-embodiq doctor（实现体检）
-   ↓
-LayerSelector（逐层双向敏感度 + 跨层交互热力图） → 导出 keep_bf16.json
-   ↓
-embodiq evaluate / web（加载配方运行配对闭环评测）
-   ↓
-embodiq bench-kernel（同设备 batch=1 真实核耗时与显存实测）
-   ↓
-自动聚合至 /api/leaderboard 与统一报告页（含 n、95% CI、退化风险 ≤5% 门禁与失败归因）
-```
+具身操作策略在端侧低比特量化部署中，传统“只看平均成功率”的评测存在三类盲区：
+
+1. **平均分掩盖真实退化**：量化后新增成功的回合会抵消原本 `FP16` 能完成却退化失败的回合。EmbodiQ 强制在**同一任务、同一随机种子与同一初始状态哈希（`init_sha256`）**下做逐局配对统计（`n11 / n10 / n01 / n00`），以单侧 95% Clopper-Pearson 上界判定退化风险。
+2. **孤立单层打分与闭环交互脱节**：单层孤立敏感度无法捕捉多层同时量化时的跨层误差放大。EmbodiQ 提供逐层双向敏感度扫描（正向单层误差 vs 全量化背景下的反向恢复收益）与跨层二阶交互修正，直接导出可执行的混合精度配方（`keep_bf16.json`）。
+3. **离线压缩比不等于端侧真实延迟与显存**：在 `batch = 1` 闭环单帧推理下，反量化开销、视觉编码与 KV 缓存常导致 4-bit 权重实际推理慢于 FP16。EmbodiQ 将闭环成功率与真实核延迟（P50/P95）和峰值/稳态显存统一纳入 Pareto 前沿分析。
 
 ---
 
-## 10 分钟快速开始
+## 核心功能与界面一览
 
-### 1. 安装与环境预检
+### 1. 多模型 × 多基准配对榜单（`LIBERO` / `LIBERO-Plus` / `SIMPLER` / `CALVIN`）
+- 覆盖 **3 个基座模型**（`VLA-Adapter`、`FastWAM`、`OpenVLA-7B`）、**4 大基准标签页**（含 `LIBERO` 四套件 `Spatial / Object / Goal / Long` 与 `LIBERO-Plus` 扰动鲁棒性，`SIMPLER` 与 `CALVIN` 开放标准接入）及 **7 种标准量化方案**（`FP16`、`SmoothQuant`、`FP8`、`RTN-Mixed`、`AWQ`、`RTN`、`GPTQ`），累计 **25,496 局同初态配对记录**。
+- 支持按基座模型、位宽、校准需求、显存/延迟上限与允许退化阈值（`2% / 5% / 10%`）实时筛选，以及 `排行榜` 与 `跨模型对比` 双视图切换。
 
-```bash
-git clone <repo-url> && cd embodiq
-pip install -e .
+![EmbodiQ Multi-Model x Multi-Benchmark Leaderboard](docs/media/v4_leaderboard.png)
 
-# 检查当前模型环境（依赖版本、tinygemm INT4 核、EGL 渲染、NVML）
-embodiq doctor --family adapter
-```
+### 2. 交互式 3D MuJoCo 仿真 + `2:1` 无裁切双机位视频 + 逐步 `Rollout` 动作检查器
+- 内置离线 Three.js WebGL 视窗，加载真实 MuJoCo 机械臂（Franka Emika Panda）与桌面场景网格及贴图，支持 **360° 鼠标拖拽旋转、滚轮缩放与多视角预设（自由 / 正视 / 侧视 / 俯视）**。
+- 在 `#replay` 回放页中，将 3D 交互场景、原生 **`2:1` (`512×256`) 无裁切双机位视频**（左：全局相机 `Agent View`，右：腕部相机 `Wrist View`）、**可拖拽 Step 进度条**与右侧 **`动作序列 (Rollout)`**（逐步展示每块推理耗时、位移增量 `Δxyz`、姿态增量 `Δrpy`、夹爪 `OPEN/CLOSE` 及执行后末端位姿）完全联动。
 
-### 2. 启动本地 Web 工作台
+![EmbodiQ 3D Replay, Dual-Camera Video & Step-by-Step Rollout Inspector](docs/media/v4_replay_rollout.png)
 
-```bash
-embodiq web --port 8765
-# 浏览器打开 http://127.0.0.1:8765/
-```
+### 3. 方法详情页、选层消融与 `keep_bf16.json` 配方工作台
+- 每个方案详情页提供完整 `模型 · 量化方案（评测基准）` 上下文、「一格一局」配对成败矩阵、4 项自动化评测诊断摘要，以及 **`RTN-Mixed` 跨层交互选层 vs 单层孤立选层对照**与可交互调参的 BF16 保留层配方导出器。
 
-工作台包含 4 个核心视图（数据 100% 由后端 `results/` 实时聚合，新增结果自动入榜）：
-- **评测榜单**：按数据集、模型、硬件、量化方法及显存/延迟上限动态筛选，所有成功率强制展示 `n` 与 `95% CI`，退化风险以原版 FP16 成功局中量化后变失败的比例（阈值 `≤5%`）判定。
-- **新建评测**：选择模型、量化方法与任务集合，并可直接加载选层器保存的 `keep_bf16.json` 配方发起闭环评测。
-- **实验记录与诊断**：按「闭环评测报告 / 逐层与模块诊断 / 硬件核实测 / 平台运行记录」分组查看；支持失败归因、逐层选层与配方导出、8×8 跨层交互热力图、FP16 vs 量化激活漂移对照图、4 项自动化实现体检（Doctor）以及 Live 单回合视频回放。
-- **模型与方法扩展**：注册/上传新模型、新量化方法或外部结果 JSON。
-
-### 3. 命令行全流程示例
-
-```bash
-# 1) 跑一轮配对闭环评测（加载混合精度配方）
-embodiq evaluate --model vla_adapter --suite libero_10 --trials 10 --seed 42 \
-  --quant rtn --keep-bf16 results/vla_adapter_long_keep_fine.json --out results/my_run
-
-# 2) 比较两次运行（输出 n11/n10/n01/n00、ΔSR 95% CI、McNemar p-value）
-embodiq compare results/fp16_run results/my_run
-
-# 3) 在本机 CUDA 设备实测真实 batch=1 核延迟与峰值显存（自动区分数据中心参考 / 端侧实测）
-embodiq bench-kernel --checkpoint /path/to/checkpoint --iters 40
-
-# 4) 重新打包离线演示快照（与 Live 工作台同源）
-python3 tools/build_demo_data.py
-```
+![EmbodiQ Method Detail & Mixed-Precision Layer Selection Workbench](docs/media/v4_method_ablation.png)
 
 ---
 
-## 扩展新模型与新量化方法（< 50 行）
+## 已内置实测结果摘要
 
-### 接入新量化方法
+### 1. `LIBERO` 四套件配对评测（`Spatial / Object / Goal / Long`，每套件 `n = 500`，单配置共 `2,000` 局，NVIDIA L40）
 
-在 `plugins/my_quant.py` 中注册量化回调（或在 Web「模型与方法扩展」页上传 `.py`）：
+| 基座模型 | 量化方案 | 四套件均值 | Spatial | Object | Goal | Long | 稳态显存 (GiB) | 单动作耗时 (ms) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **VLA-Adapter** | `FP16` | **97.60%** | 98.0% | 99.4% | 97.6% | 95.4% | 9.29 | 6.43 |
+| **VLA-Adapter** | `RTN-Mixed` (W4+2% BF16) | **97.15%** | 98.6% | 99.0% | 97.4% | 93.6% | 7.73 | 10.50 |
+| **VLA-Adapter** | `AWQ` (W4G128) | **97.10%** | 98.0% | 98.8% | 95.6% | 96.0% | 6.52 | 10.81 |
+| **VLA-Adapter** | `RTN` (W4G128) | 93.85% | 98.6% | 95.2% | 87.8% | 93.8% | 6.55 | 10.54 |
+| **FastWAM** | `FP16` | **96.75%** | 97.0% | 99.2% | 97.4% | 93.4% | 24.06 | 68.50 |
+| **FastWAM** | `RTN` (W4G128) | **96.85%** | 96.6% | 99.4% | 97.0% | 94.4% | 16.88 | 46.04 |
+| **FastWAM** | `RTN-Mixed` (W4+2% BF16) | 96.35% | 96.6% | 99.0% | 97.2% | 92.6% | 16.97 | 47.58 |
+| **FastWAM** | `AWQ` (W4G128) | 95.85% | 96.2% | 98.8% | 97.0% | 91.4% | 17.04 | 45.59 |
+| **OpenVLA-7B** | `FP16` | 76.95% | 88.2% | 89.2% | 78.2% | 52.2% | 15.09 | 301.08 |
+| **OpenVLA-7B** | `AWQ` (W4G128) | **77.80%** | 87.6% | 88.6% | 77.4% | 57.6% | 6.85 | 381.92 |
+| **OpenVLA-7B** | `RTN-Mixed` (W4+2% BF16) | 75.50% | 84.0% | 87.4% | 74.2% | 56.4% | 6.90 | 375.07 |
+| **OpenVLA-7B** | `RTN` (W4G128) | 74.05% | 82.6% | 87.8% | 75.6% | 50.2% | 6.74 | 364.10 |
 
-```python
-from embodiq.quant.registry import register_quantizer
+### 2. `VLA-Adapter` 全方法扩展评测（`LIBERO-Long` `n = 100` & `LIBERO-Plus` 六类扰动 `n = 72`）
 
-@register_quantizer("my_w4_method")
-def apply_my_w4(model, spec, calibration=None):
-    # 遍历目标线性层，跳过 spec.keep_bf16 中的高精度保护层
-    for name, module in model.named_modules():
-        if name in spec.keep_bf16:
-            continue
-        # 替换为你的低比特线性层实现
-    return model
-```
-
-### 接入新模型（通过统一 Policy 接口）
-
-```python
-class MyPolicyAdapter:
-    def reset(self, task_description: str) -> None:
-        self.prompt = task_description
-
-    def predict_action(self, obs: dict) -> list[float]:
-        # obs 包含图像与本体状态，返回 7-DoF 动作向量
-        return [0.0] * 7
-```
-
----
-
-## 硬件实测边界说明
-
-- 当前默认内置的 `kernel_bench_vla_adapter_v1.json` 采集自 **NVIDIA A800-SXM4-80GB**，在榜单与报告中明确标注为 **数据中心参考（`datacenter_ref`）**，不代表边缘端侧已验证。
-- 在 RTX 4090 / Jetson AGX Orin / Thor 等边缘设备上执行 `embodiq bench-kernel` 后，输出 JSON 会自动标记为 `edge` 并入榜对比。
- | VALID / FAIL |
-
-### 2. `VLA-Adapter` × `LIBERO-Plus` 六类扰动闭环（72 任务主对比 + 36 任务校准消融，共 468 回合）
-
-覆盖背景纹理、相机视角、语言改写、光照条件、物体布局、机械臂初始状态。完整报告见 [closed_loop_vla_adapter_liberoplus_v1.md](results/closed_loop_vla_adapter_liberoplus_v1.md)。
-
-| 配置 | 成功率 | ΔSR (pp vs FP16) | n10 / n01 | p-value (重叠任务集) | 权重显存 (MiB) |
-|---|---:|---:|---:|---:|---:|
-| FP16 基线 (`n=72`) | 58.33% (42/72) | — | — | — | 3036.9 |
-| **RTN + Fine+Interaction (21层, `n=72`)** | **59.72% (43/72)** | **+1.39** | 4 / 5 | 1 | **1316.7** |
-| RTN + Isolated Top-5% (24层, `n=72`) | 55.56% (40/72) | -2.78 | 6 / 4 | 0.754 | 1316.9 |
-| Uniform RTN W4 (`n=72`) | 54.17% (39/72) | -4.17 | 5 / 2 | 0.453 | 1299.9 |
-| **SmoothQuant W8A8 (死通道保护+512行, `n=36`)** | **63.89% (23/36)** | **+0.00** | 2 / 2 | 1 | 1822.6 |
-| GPTQ W4G128 (512行, `n=36`) | 58.33% (21/36) | -5.56 | 4 / 2 | 0.688 | 1314.9 |
-| FP8 (E4M3FN, `n=36`) | 55.56% (20/36) | -8.33 | 4 / 1 | 0.375 | 1807.8 |
-| AWQ W4G128 (512行验证, `n=36`) | 47.22% (17/36) | **-16.67** | 6 / 0 | **0.0312** | 1301.3 |
-| GPTQ W4G128 (64行秩亏, `n=36`) | 36.11% (13/36) | **-27.78** | 10 / 0 | **0.00195** | 1314.9 |
-
-> **关键发现（严格区分根因与方法表现）**：
-> 1. **死通道缩放爆炸是 `SmoothQuant` 崩溃的真实根因**：`vla_adapter_long_calib_512.pt`（10 任务 512 行）中仍有 **89/596 层含死通道**；`src/embodiq/quant/smoothquant.py` 增加 `s=1` 死通道保护后，闭环成功率从 `10.00%` 飙升至 **`100.00%`**（`LIBERO-Long`），并在 `LIBERO-Plus` 上以 **-33.4% 峰值显存** 完全打平 `FP16`（`23/36 = 63.89%`）。
-> 2. **Hessian 秩亏是 `GPTQ` 扰动崩溃的主因**：将校准集从 2 任务 64 行扩至 10 任务 512 行后，`GPTQ` 在 `LIBERO-Plus` 上由 `36.11%` 恢复至 `58.33%`（**`+22.22 pp`**），但干净 `LIBERO-Long` 由 `95.00%` 降至 `90.00%`（`-5.00 pp`）。
-> 3. **细粒度选层在干净与扰动下保持一致性优势**：`n=72` 下 `RTN + Fine+Interaction (21层)` 相对 `Uniform RTN` 提升 **`+5.56 pp`**（`n01=6, n10=2, p=0.289`），相对 `Isolated Top-5%` 提升 **`+4.17 pp`**（`n01=4, n10=1, p=0.375`）。如实标注：目前为正向一致趋势，更大样本量才能达到 `p < 0.05`。
-
-### 3. 跨架构闭环验证：`OpenVLA-7B`（自回归 7B Llama-2 VLA，30 回合）
-
-报告见 [closed_loop_openvla7b_long_v1.md](results/closed_loop_openvla7b_long_v1.md)（`tasks 0..4 × 2 trials`，原生 PyTorch 2.2 SDPA）：
-
-| 配置 | 成功率 | ΔSR (pp) | n11 / n10 / n01 / n00 | 权重显存 (MiB) | Query P50 (ms) | Validator / Gate |
-|---|---:|---:|---|---:|---:|---|
-| FP16 基线 | 80.0% (8/10) | — | — | 14428.7 | 217.7 | BASE |
-| Uniform RTN W4 | 60.0% (6/10) | **-20.00** | 5 / 3 / 1 / 1 | 5359.3 | 403.4 (`1.85×` 慢) | VALID / FAIL |
-| FP8 (E4M3FN) | 60.0% (6/10) | **-20.00** | 5 / 3 / 1 / 1 | 8257.9 | 940.4 (`4.32×` 慢) | VALID / FAIL |
-
-### 4. 真实硬件内核基准（A800-SXM4-80GB，`batch=1`）
-
-报告见 [kernel_bench_vla_adapter_v1.md](results/kernel_bench_vla_adapter_v1.md)：
-
-| 配置 | P50 (ms) | P95 (ms) | 相对 FP16 加速 | 权重+Buffer (MiB) | 压缩比 | 峰值显存 (MiB) |
-|---|---:|---:|---:|---:|---:|---:|
-| `fp16` (BF16) | **83.97** | **87.56** | **1.00×** | 2998.2 | 1.00× | 3629.3 |
-| `rtn_tinygemm` (W4G128) | 115.27 | 116.72 | 0.73× | **1257.5** | **2.38×** | 3300.4 |
-| `rtn_triton` (融合 W4G128) | 116.32 | 121.93 | 0.72× | **1257.5** | **2.38×** | 3748.9 |
-| `fp8_e4m3fn` (FP16 回退) | 211.11 | 213.39 | 0.40× | 1774.6 | 1.69× | 3153.0 |
-| `smoothquant_int8` (`_int_mm`) | 220.38 | 223.44 | 0.38× | 1777.8 | 1.69× | **2418.3 (-33.4%)** |
+| 量化方案 | 位宽 / 校准 | LIBERO-Long (`n=100`) | Long 退化 `n10` | LIBERO-Plus (`n=72`) | Plus 退化 `n10` |
+|---|---|---:|---:|---:|---:|
+| `FP16` | 16-bit / 无需校准 | 95.0% | — | 58.3% | — |
+| `SmoothQuant` | W8A8 / 512 帧校准+死通道保护 | **98.0%** | 1 / 95 | **63.9%** | 3 / 42 |
+| `FP8` | E4M3 / 无需校准 | 97.0% | 1 / 95 | 55.6% | 7 / 42 |
+| `RTN-Mixed` (交互选层 5%) | W4+5% BF16 / 无需校准 | 93.0% | 3 / 95 | **59.7%** | 4 / 42 |
+| `AWQ` | W4G128 / 512 帧校准 | 93.0% | 5 / 95 | 51.4% | 8 / 42 |
+| `RTN` | W4G128 / 无需校准 | 91.0% | 5 / 95 | 54.2% | 5 / 42 |
+| `GPTQ` | W4G128 / 512 帧校准 | 90.0% | 6 / 95 | 55.6% | 6 / 42 |
 
 ---
 
 ## 快速开始
 
+### 1. 在线浏览 / 本地离线预览（无需 GPU）
+
+- 直接访问线上静态版：[https://kismeu.github.io/EmbodiQ/](https://kismeu.github.io/EmbodiQ/)
+- 或在本地静态预览 `demo/`：
+
 ```bash
-git clone https://github.com/Kismeu/embodiq.git
-cd embodiq
-python -m pip install -e '.[ctl]'
+git clone https://github.com/Kismeu/EmbodiQ.git
+cd EmbodiQ
+python3 -m http.server 8000 --bind 127.0.0.1 --directory demo
+# 浏览器打开 http://127.0.0.1:8000/
 ```
 
-离线体验交互式 Demo（已内置全部 10 份实测诊断报告，无需安装模型）：
+### 2. 安装并启动完整本地工作台（含多卡评测与诊断 CLI）
 
 ```bash
-python -m http.server 8000 --bind 127.0.0.1
-# 打开 http://127.0.0.1:8000/demo/
-```
+pip install -e '.[ctl]'
 
-启动本地网页工作台：
+# 环境与算子体检
+embodiq doctor --family adapter
 
-```bash
+# 启动本地 Web 工作台（默认监听 127.0.0.1:8765）
 embodiq web --port 8765
 ```
 
-运行配对对比与诊断 CLI：
+### 3. 命令行核心流程
 
 ```bash
-embodiq compare results/closed_loop_vla_adapter_liberoplus_v1/fp16 results/closed_loop_vla_adapter_liberoplus_v1/rtn_fine_5pct
-embodiq diagnose --provider pi05_cross_module_probe:case --out diagnosis.json --json
+# 1) 运行配对闭环评测（支持加载混合精度配方 keep_bf16.json）
+embodiq evaluate --model vla_adapter --suite libero_10 --trials 10 --seed 42 \
+  --quant rtn --keep-bf16 results/vla_adapter_long_keep_fine.json --out results/my_run
+
+# 2) 逐局配对对比（输出 n11/n10/n01/n00、ΔSR 95% CI、McNemar p-value）
+embodiq compare results/fp16_run results/my_run
+
+# 3) 单帧 batch=1 真实算子延迟与显存基准测试
+embodiq bench-kernel --checkpoint /path/to/checkpoint --iters 40
+
+# 4) 重新生成静态快照 demo/demo-data.js
+python3 tools/build_demo_data.py
 ```
 
-## 扩展新方法与基准
+---
 
-完整示例见 [docs/extending.md](docs/extending.md)，10 行装饰器即可注册自定义量化方法或基准环境。
+## 扩展新模型、量化方案与基准
+
+- **零安装提交结果**：在网页「提交结果」页（`#assets`）直接下载 `closed_loop_v1` 模板，拖入 JSON/JSONL 即可在浏览器本地完成逐局配对校验与上榜预览（支持 `LIBERO`、`LIBERO-Plus`、`SIMPLER`、`CALVIN` 及任意自定义基准）。
+- **代码插件接入**：支持通过装饰器注册自定义量化回调与统一 `Policy` 接口，详见 [docs/extending.md](docs/extending.md) 与 [docs/web_workbench.md](docs/web_workbench.md)。
 
 ## 致谢
 
-感谢 OpenVLA、VLA-Adapter、FastWAM、openpi、LIBERO 与 LIBERO-plus 提供模型与仿真基础，第三方库说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
+感谢 OpenVLA、VLA-Adapter、FastWAM、LIBERO 与 LIBERO-Plus 提供的开源模型与仿真环境，第三方组件说明见 [THIRD_PARTY.md](THIRD_PARTY.md)。
