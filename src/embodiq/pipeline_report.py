@@ -12,6 +12,7 @@ from embodiq.core.admission import finite_positive, model_name
 from embodiq.core.fidelity import compare_actions, headroom_verdict
 from embodiq.core.protocol import PROTOCOLS
 from embodiq.pipeline import ROOT, digest, read
+from embodiq.quant.catalog import STANDARD_METHODS
 
 
 def matrix_module():
@@ -38,6 +39,7 @@ def rollout_records(root, job):
 
 def validate_rollout(root, plan, job):
     paths = rollout_records(root, job)
+    calibration_hash = digest(job['quant_calibration']) if job.get('quant_calibration') else None
     ids = []
     plus = job.get('benchmark') == 'liberoplus'
     if plus:
@@ -70,6 +72,8 @@ def validate_rollout(root, plan, job):
             raise ValueError(f'quantization scope mismatch in {path}')
         if job['quant'] in ('rtn', 'rtn_mixed') and (d['quant'].get('mode'), d['quant'].get('w_bits'), d['quant'].get('group_size')) != ('packed', 4, 128):
             raise ValueError(f'RTN precision/backend mismatch in {path}')
+        if calibration_hash and d['quant'].get('calibration_sha256') != calibration_hash:
+            raise ValueError(f'calibration mismatch in {path}')
         if (d['quant'].get('keep_selection') or {}).get('sha256') != keep_sha256(job):
             raise ValueError(f'keep list mismatch in {path}')
         if job['quant'] in {'awq', 'hsa'} and (d['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
@@ -201,6 +205,8 @@ def validate_resource(root, plan, model, method):
             raise ValueError('resource quant scope mismatch')
         if method != 'fp16' and b['quant']['spec_hash'] != p['quant']['spec_hash']:
             raise ValueError('resource quant spec mismatch')
+        if b['quant'].get('calibration_sha256') != p['quant'].get('calibration_sha256'):
+            raise ValueError('resource calibration mismatch')
         if method in {'awq', 'hsa'} and (b['quant'].get('artifact') or {}).get('artifact_sha256') != artifact_sha256(job):
             raise ValueError('resource artifact mismatch')
         if (b['quant'].get('keep_selection') or {}).get('sha256') != keep_sha256(job):
@@ -391,6 +397,7 @@ def generate_report(root):
         row['delta_pp_vs_fp16'] = (100 * (row['selected_suites_success_rate'] - base['selected_suites_success_rate'])
                                     if base and row['selected_suites_success_rate'] is not None and base['selected_suites_success_rate'] is not None else None)
     doc = {'schema': 'embodiq/pipeline-report/1', 'run_id': plan['run_id'],
+           'benchmark': plan['config']['benchmark']['name'], 'seed': plan['config']['seed'],
            'profile': plan['config']['profile'], 'formal': plan['config']['profile'] == 'formal' and not problems,
            'complete': not problems, 'plan_sha256': digest(root / 'plan.json'),
            'input_identity_sha256': digest(root / 'input_identity.json'),
@@ -403,7 +410,7 @@ def generate_report(root):
                        '动作步摊销推理耗时不是机器人端到端响应时间。',
                        '功耗为 NVML 整卡功耗，仅在独占显卡时可归因；能耗按固定输入的计时轮次积分。',
                        '动作误差与夹爪一致率为同一固定输入上量化模型相对原始精度的配对比较（不计时轮次），缺少原始精度测量时不报告。',
-                       '当前 int4 为 tinygemm 打包推理，并非端到端加速最优实现，单次推理耗时可能高于原始精度。',
+                       '量化方法的存储格式与执行内核各异，单次推理耗时可能高于原始精度。',
                        '推理耗时与功耗受同一服务器上其他用户 CPU 负载影响（独占的只是显卡）；同一评测内的方法之间可直接比较，'
                        '不同时间的评测之间不宜直接比较耗时。资源专测记录了测量前后的负载。',
                        '权重、输入与源码在启动/恢复时校验，外部文件运行期间必须保持不变。']}
@@ -450,7 +457,8 @@ def generate_report(root):
           '| 模型 | 方法 | 所选集合平均成功率 | 相对原始精度变化（百分点） | 运行峰值显存（GiB） | 单次推理耗时（毫秒） | P95 单次推理耗时（毫秒） | 每动作能耗（毫焦） | 量化范围比特/参数 | 动作平均绝对误差 | 夹爪一致率 |',
           '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     model_names = {'openvla': 'OpenVLA', 'vla_adapter': 'VLA-Adapter', 'fastwam': 'FastWAM'}
-    method_names = {'fp16': '原始精度', 'rtn': 'RTN', 'rtn_mixed': 'RTN+敏感层bf16', 'awq': 'AWQ'}
+    method_names = {m: spec['label'] for m, spec in STANDARD_METHODS.items()}
+    method_names.update(method_names_zh, fp16='原始精度')
     def fmt(x, multiplier=1):
         return '—' if x is None else f'{x * multiplier:.2f}'
     def fmt4(x):

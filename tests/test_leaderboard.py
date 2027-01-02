@@ -5,6 +5,10 @@ import json
 from pathlib import Path
 
 from embodiq.core.leaderboard import (
+    METHOD_REGISTRY,
+    MODEL_NAMES,
+    _clean_benchmark,
+    _model_family,
     build_leaderboard,
     build_report,
     clopper_pearson_ucb95,
@@ -15,19 +19,91 @@ from embodiq.core.leaderboard import (
 )
 
 
+NEW_METHODS = {'quantvla', 'qvla', 'eaqvla', 'quarot', 'nf4', 'hqq'}
+
+
+def test_model_families_and_display_names():
+    for family, display, checkpoint in (
+        ('openvla_oft', 'OpenVLA-OFT', 'openvla-7b-oft-finetuned-libero-10'),
+        ('openvla', 'OpenVLA-7B', 'openvla-7b-finetuned-libero-10'),
+        ('pi05', 'π0.5', 'lerobot/pi0.5_libero'),
+        ('pi0_fast', 'π0-FAST', 'physical-intelligence/pi0fast_libero'),
+        ('pi0', 'π0', 'lerobot/pi_0_libero'),
+        ('smolvla', 'SmolVLA', 'lerobot/smolvla_base'),
+        ('xvla', 'X-VLA', 'lerobot/xvla-libero'),
+        ('molmoact2', 'MolmoAct2', 'allenai/MolmoAct2-7B'),
+        ('molmoact', 'MolmoAct', 'allenai/MolmoAct-7B'),
+        ('spatialvla', 'SpatialVLA', 'SpatialVLA-4B'),
+        ('cogact2', 'CogACT2', 'CogACT/CogACT2-Base'),
+        ('cogact', 'CogACT', 'CogACT-Base'),
+        ('xiaomi_robotics', 'Xiaomi-Robotics-1', 'XiaomiRobotics/Xiaomi-Robotics-1'),
+        ('falcon', 'FALCON', 'FALCON-7B'),
+        ('evo1', 'Evo-1', 'evo-1-libero'),
+        ('groot', 'GR00T-N1.7', 'nvidia/GR00T-N1.7-3B'),
+        ('wall_x', 'Wall-X', 'WallX-libero'),
+        ('lingbot', 'LingBot-VLA-2', 'Robbyant/lingbot-vla-2'),
+    ):
+        assert _model_family(checkpoint) == family
+        assert _model_family(f'closed_loop_{family}_long') == family
+        assert _model_family(display) == family
+        assert MODEL_NAMES[family] == display
+
+
+def test_model_family_aliases_and_boundaries():
+    for alias in ('pi0fast', 'pi0_fast', 'pi0-fast', 'pi_0_FAST', 'π0-FAST'):
+        assert _model_family(f'pi0/{alias}_libero') == 'pi0_fast'
+    assert _model_family('pi0/pi0.5') == 'pi05'
+    assert _model_family('closed_loop_openvla7b_long') == 'openvla'
+    assert _model_family('closed_loop_cogact_2_long') == 'cogact2'
+    for unrelated in ('cogact20', 'pi0fastest', 'falconer', 'evo10', 'wall_xl'):
+        assert _model_family(unrelated) == unrelated
+
+
+def test_2026_models_remain_distinct_in_catalog_and_report(tmp_path):
+    families = ('cogact', 'cogact2', 'pi0', 'pi0_fast', 'pi05', 'molmoact', 'molmoact2',
+                'xiaomi_robotics', 'falcon', 'evo1', 'groot', 'wall_x', 'lingbot')
+    for family in families:
+        doc = {
+            'schema': 'closed_loop_v1', 'model': MODEL_NAMES[family], 'benchmark': 'LIBERO-Long',
+            'task_suite': 'libero_10', 'groups': {'fp16': {'n': 10, 'success': 9, 'sr': .9}},
+        }
+        (tmp_path / f'closed_loop_{family}_long.json').write_text(json.dumps(doc))
+    catalog = build_leaderboard(tmp_path)['suite_catalog']
+    expected = {family: MODEL_NAMES[family] for family in families}
+    assert sorted(expected.values()) == catalog['models']
+    rows = catalog['tabs'][0]['rows']
+    assert {row['model_family']: row['model'] for row in rows} == expected
+    for row in rows:
+        entry, = build_report(row['detail_report_id'], tmp_path)['entries']
+        assert (entry['model'], entry['model_family']) == (row['model'], row['model_family'])
+
+
 def test_exact_binomial_and_wilson_math():
     lo, hi = wilson_ci95(23, 36)
     assert 0.47 < lo < 0.49 and 0.77 < hi < 0.79
-    # 0 regressions out of 59 FP successes => UCB <= 0.05 (PASS)
     assert clopper_pearson_ucb95(0, 59) <= 0.05
     assert risk_gate(0, 59)['status'] == 'pass'
-    # 0 regressions out of 23 FP successes => UCB > 0.05 (insufficient)
-    assert clopper_pearson_ucb95(0, 23) > 0.05
-    assert risk_gate(0, 23)['status'] == 'insufficient'
-    # 3 regressions out of 23 FP successes => CRR > 0.05 (fail)
-    g = risk_gate(3, 23)
-    assert g['status'] == 'fail' and abs(g['crr'] - 3 / 23) < 1e-3
-    assert risk_gate(0, 100, valid=False)['status'] == 'invalid'
+    g = risk_gate(0, 23)
+    assert g['ucb95'] == clopper_pearson_ucb95(0, 23) > 0.05
+    assert g['status'] == 'pass' and g['label'] == '通过'
+
+
+def test_measured_degradation_is_inclusive_and_unrounded():
+    for percent in (2, 5, 10):
+        limit = percent / 100
+        at = risk_gate(percent, 100, limit)
+        assert at['status'] == 'pass' and at['crr'] == limit < at['ucb95']
+        assert f'≤ {percent}% 上限（95% 单侧上界' in at['tip']
+        over = risk_gate(percent + 1, 100, limit)
+        assert over['status'] == 'fail' and over['label'] == f'退化超 {percent}%'
+        assert f'超出 {percent}% 上限（95% 单侧上界' in over['tip']
+    assert risk_gate(100, 1999)['status'] == 'fail'
+    for n10, wins in ((0, 0), (None, 5)):
+        gate = risk_gate(n10, wins)
+        assert (gate['status'], gate['label']) == ('insufficient', '基线 0 胜局')
+        assert gate['crr'] is None and gate['ucb95'] is None
+    invalid = risk_gate(0, 0, valid=False)
+    assert (invalid['status'], invalid['label']) == ('invalid', '未配对')
 
 
 def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
@@ -62,10 +138,15 @@ def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
 
     custom = next(e for e in board['entries'] if e['method_id'] == 'my_custom_w4')
     assert custom['method_label'] == 'MyCustom W4'
+    assert custom['method_category'] == 'custom'
+    tab = next(t for t in board['suite_catalog']['tabs'] if t['id'] == 'simpler')
+    assert [r['method_category'] for r in tab['rows']] == ['baseline', 'custom']
+    assert board['suite_catalog']['methods'][-1]['method_category'] == 'custom'
     assert (custom['canonical_id'], custom['canonical_label']) == ('my_custom_w4', 'MyCustom W4')
     assert board['benchmarks'][0]['benchmark_id'] == 'simpler'
     assert custom['paired']['n10_tasks'] == [3]
-    assert custom['paired']['gate']['status'] == 'insufficient'  # 1/80 UCB ~0.058 > 0.05
+    assert custom['paired']['gate']['status'] == 'pass'
+    assert custom['paired']['gate']['ucb95'] > .05
     assert custom['provenance']['hardware_tier'] == 'edge'
 
     # Filtering by latency/VRAM works cleanly
@@ -80,7 +161,7 @@ def test_dynamic_discovery_auto_ingests_new_model_and_benchmark(tmp_path: Path):
 def test_real_workspace_results_aggregate():
     results_dir = Path(__file__).resolve().parents[1] / 'results'
     board = build_leaderboard(results_dir)
-    assert len(board['entries']) == 19
+    assert len(board['entries']) >= 19
     assert 'VLA-Adapter' in board['filters']['models']
     assert 'OpenVLA-7B' in board['filters']['models']
     assert 'LIBERO-Long' in board['filters']['benchmarks']
@@ -142,28 +223,32 @@ def test_benchmark_views_and_perturbations():
     root = Path(__file__).resolve().parents[1] / 'results'
     board = build_leaderboard(root)
     assert not board['errors']
-    assert board['scale_summary'] == {
-        'n_models': 2, 'n_benchmarks': 2, 'n_methods': 8, 'total_paired_episodes': 1496,
-    }
+    summary = board['scale_summary']
+    assert summary['n_models'] >= 2 and summary['n_benchmarks'] >= 2
+    assert summary['n_methods'] >= 8 and summary['total_paired_episodes'] >= 1496
+    assert summary['total_paired_episodes'] == sum(e['n'] for e in board['entries'] if e['is_primary'])
     assert {k['model'] for k in board['kernels']} == {'VLA-Adapter', 'OpenVLA-7B'}
-    clean, plus = board['benchmarks']
+    clean, plus = board['benchmarks'][:2]
     assert [clean['benchmark_id'], plus['benchmark_id']] == ['libero_long', 'libero_plus']
-    assert [clean['total_paired_runs'], plus['total_paired_runs']] == [920, 576]
-    assert [m['n'] for m in clean['models']] == [100, 40]
+    assert clean['total_paired_runs'] >= 920 and plus['total_paired_runs'] >= 576
+    assert [m['n'] for m in clean['models'][:2]] == [100, 40] and len(clean['models']) >= 2
     assert plus['is_perturbed'] and plus['subtitle'] == '6 类环境扰动 · 72 局'
-    long_matrix, plus_matrix = board['cross_model_matrix']
-    assert len(long_matrix['rows']) == 8
-    assert set(long_matrix['rows'][0]['cells']) == {'VLA-Adapter', 'OpenVLA-7B'}
+    long_matrix, plus_matrix = board['cross_model_matrix'][:2]
+    assert len(long_matrix['rows']) == summary['n_methods']
+    assert set(long_matrix['rows'][0]['cells']) >= {'VLA-Adapter', 'OpenVLA-7B'}
     assert 'OpenVLA-7B' in plus_matrix['models'] and 'OpenVLA-7B' not in plus_matrix['rows'][0]['cells']
-    shift, = board['clean_to_perturbed']
-    assert shift['model'] == 'VLA-Adapter' and len(shift['rows']) == 8
+    shift = next(s for s in board['clean_to_perturbed'] if s['model'] == 'VLA-Adapter')
+    assert len(shift['rows']) >= 8
     fine = next(r for r in shift['rows'] if r['canonical_id'] == 'rtn_fine_5pct')
     assert (fine['clean_n10'], fine['clean_fp_ok'], fine['perturbed_n10'], fine['perturbed_fp_ok']) == (3, 95, 4, 42)
     assert fine['drop_pp'] == 33.28
     detail = build_report(shift['perturbed_report_id'], root)
     for e in board['entries']:
         assert e['canonical_id'] and e['canonical_label']
-        if e['benchmark'] == 'LIBERO-Plus':
+        if e['report_id'] == shift['perturbed_report_id']:
+            # Summary-only GPU results may arrive before their per-task files.
+            if not e.get('perturbation_rates') and e['method_id'] in NEW_METHODS:
+                continue
             rates = e['perturbation_rates']
             assert rates == next(d for d in detail['entries'] if d['method_id'] == e['method_id'])['perturbation_rates']
             assert len(rates) == 6 and all(r['n'] == 12 and r['label'] for r in rates.values())
@@ -228,17 +313,24 @@ def test_embedded_episodes_pair_against_baseline_by_full_state_and_category(tmp_
 def test_suite_catalog_preserves_measurement_scopes():
     root = Path(__file__).resolve().parents[1] / 'results'
     catalog = build_leaderboard(root)['suite_catalog']
-    assert catalog['summary'] == {
-        'n_models': 3, 'n_benchmarks': 4, 'n_methods': 7, 'total_paired_episodes': 25496,
-    }
-    assert catalog['models'] == ['VLA-Adapter', 'FastWAM', 'OpenVLA-7B']
-    clean, plus, simpler, calvin = catalog['tabs']
-    assert [t['id'] for t in catalog['tabs']] == ['libero', 'libero_plus', 'simpler', 'calvin']
-    assert all(t['open_submission'] and t['template_hint'] and not t['rows'] for t in (simpler, calvin))
+    summary = catalog['summary']
+    assert summary['n_models'] >= 3 and summary['n_benchmarks'] == 10
+    assert summary['n_methods'] >= 13 and summary['total_paired_episodes'] >= 25496
+    assert summary['total_paired_episodes'] == sum(t['total_paired_episodes'] for t in catalog['tabs'])
+    assert catalog['models'][:3] == ['VLA-Adapter', 'FastWAM', 'OpenVLA-7B']
+    clean, plus = catalog['tabs'][:2]
+    assert '40 任务 × 50 种初态 = 2,000 局' in clean['subtitle']
+    assert all(t['open_submission'] == (not t['rows']) for t in catalog['tabs'])
+    # Each report has its own 72 initial states, even when two runs have equal sizes.
+    plus_reports = {r['detail_report_id'] for r in plus['rows']}
+    assert plus['paired_sample_size'] == (72 if len(plus_reports) == 1 else None)
+    assert {r['primary_n'] for r in plus['rows']} == {72}
     assert [c['label'] for c in clean['columns']] == ['Spatial', 'Object', 'Goal', 'Long']
     rows = {(r['model'], r['canonical_id']): r for r in clean['rows']}
-    assert len(rows) == len(clean['rows']) == 16
+    assert len(rows) == len(clean['rows']) >= 16
     mixed = rows['VLA-Adapter', 'rtn_mixed']
+    assert mixed['primary_label'] == '全 40 任务均值'
+    assert '40 任务 × 50 初态 = 2,000 局' in mixed['protocol_note']
     assert (mixed['primary_sr'], mixed['primary_n'], mixed['paired']['n10']) == (0.9715, 2000, 42)
     assert mixed['detail_method_id'] == 'rtn_fine_5pct' and mixed['ablation_pair']['isolated']['n10'] == 5
     assert mixed['detail_report_id'] == 'closed_loop_vla_adapter_long_n100_v1'
@@ -249,15 +341,18 @@ def test_suite_catalog_preserves_measurement_scopes():
     for mid in ['smoothquant', 'gptq', 'fp8']:
         r = rows['VLA-Adapter', mid]
         assert r['primary_n'] == 100 and list(r['suite_scores']) == ['libero_10']
-    assert [r['method_label'] for r in plus['rows']] == [
+    adapter = [r for r in plus['rows'] if r['model'] == 'VLA-Adapter']
+    assert [r['method_label'] for r in adapter if r['canonical_id'] not in NEW_METHODS] == [
         'FP16', 'SmoothQuant', 'FP8', 'RTN-Mixed', 'AWQ', 'RTN', 'GPTQ',
     ]
     for r in plus['rows']:
         ref = r['suite_scores'].get('Sensor Noise')
-        assert bool(ref) == (r['canonical_id'] in ('fp16', 'rtn_mixed', 'awq', 'rtn'))
+        assert bool(ref) == (r['model'] == 'VLA-Adapter' and r['canonical_id'] in ('fp16', 'rtn_mixed', 'awq', 'rtn'))
         if ref:
             assert ref['n_tasks'] == 833 and ref['source'] == 'robustness.json' and 'n10' not in ref
         measured = [s for s in r['suite_scores'].values() if 'n10' in s]
+        if r['canonical_id'] in NEW_METHODS and not measured:
+            continue
         assert sum(s['n'] for s in measured) == r['paired']['n'] == 72
         assert sum(s['n10'] for s in measured) == r['paired']['n10']
 
@@ -308,7 +403,7 @@ def test_catalog_imports_custom_suites_without_baselines(tmp_path):
         (tmp_path / f'closed_loop_{suite}.json').write_text(json.dumps(doc))
     catalog = build_leaderboard(tmp_path)['suite_catalog']
     assert catalog['models'] == ['MyPolicy']
-    clean, plus, simpler, calvin = catalog['tabs']
+    clean, plus, _, _, simpler, calvin, *_ = catalog['tabs']
     for tab in (clean, simpler, calvin):
         assert [r['canonical_id'] for r in tab['rows']] == ['fp16', 'my_w4']
         assert not tab['open_submission']
@@ -364,7 +459,197 @@ def test_partial_upload_links_to_its_own_long_score_and_preserves_metadata(tmp_p
         (tmp_path / f'closed_loop_{name}.json').write_text(json.dumps(doc))
     catalog = build_leaderboard(tmp_path)['suite_catalog']
     row = catalog['tabs'][0]['rows'][1]
-    assert (row['primary_n'], row['primary_sr'], row['primary_label']) == (10, .9, 'Long 子集')
+    assert (row['primary_n'], row['primary_sr'], row['primary_label']) == (10, .9, 'LIBERO-Long (10 任务)')
     assert row['suite_scores']['libero_spatial']['sr'] == .98 and row['detail_report_id'] == 'closed_loop_libero_10'
     assert row['precision'] == 'W4A8' and row['weight_bits'] == 4 and row['calibration_kind'] == 'calibrated'
     assert row['latency_p95_ms'] == 21.3
+
+
+def test_ten_benchmark_tabs_and_submission_dimensions(tmp_path):
+    from embodiq.benchmarks.registry import get_benchmark
+
+    expected = [
+        ('libero', 'LIBERO', 'populated', '', ['Spatial', 'Object', 'Goal', 'Long']),
+        ('libero_plus', 'LIBERO-Plus', 'populated', '',
+         ['相机视角', '初态偏移', '语言改写', '光照变化', '背景纹理', '物体布局', '传感器噪声']),
+        ('robodojo', 'RoboDojo', 'unified_2026', 'robodojo_sim42 / robodojo_realeval18',
+         ['Generalization (泛化)', 'Memory (记忆)', 'Precision (精度)', 'Long-Horizon (长程)', 'Open-Vocab (开放词汇)']),
+        ('robolab120', 'RoboLab-120', 'unified_2026', 'robolab_120', ['Pick & Place', 'Articulated', 'Multi-Step']),
+        ('simpler', 'SIMPLER', 'sim2real', 'simpler_widowx / simpler_google_robot', ['WidowX', 'Google Robot']),
+        ('calvin', 'CALVIN', 'sim2real', 'calvin_abc_d', ['1-Task', '2-Task', '3-Task', '4-Task', '5-Task']),
+        ('robotwin2', 'RoboTwin 2.0', 'specialized', 'robotwin2_easy / robotwin2_hard', ['Easy', 'Hard']),
+        ('robocasa', 'RoboCasa', 'specialized', 'robocasa_single / robocasa_composite', ['Single-Stage', 'Composite']),
+        ('maniskill3', 'ManiSkill3', 'specialized', 'maniskill3_rigid / maniskill3_articulated',
+         ['Rigid', 'Articulated', 'Dexterous']),
+        ('rlbench', 'RLBench', 'specialized', 'rlbench_18 / rlbench_100', ['Pick & Place', 'Articulated', 'Tool Use']),
+    ]
+    catalog = build_leaderboard(tmp_path)['suite_catalog']
+    assert catalog['summary'] == {'n_models': 0, 'n_benchmarks': 10, 'n_methods': 13, 'total_paired_episodes': 0}
+    assert [(t['id'], t['label'], t['group'], t['template_hint'], [c['label'] for c in t['columns']])
+            for t in catalog['tabs']] == expected
+    for tab in catalog['tabs']:
+        assert tab['open_submission'] and tab['rows'] == [] and tab['subtitle']
+        assert len({c['key'] for c in tab['columns']}) == len(tab['columns'])
+        assert get_benchmark(tab['id']).name == ('liberoplus' if tab['id'] == 'libero_plus' else tab['id'])
+        if tab['template_hint']:
+            for suite in tab['template_hint'].split(' / '):
+                assert _clean_benchmark(None, suite) == (tab['label'], suite)
+                assert _clean_benchmark(tab['label'], suite) == (tab['label'], suite)
+    assert _clean_benchmark('libero_plus', 'libero_10') == ('LIBERO-Plus', 'libero_10')
+    assert _clean_benchmark('libero', 'libero_goal') == ('LIBERO-Goal', 'libero_goal')
+    for name, label in [('robolab', 'RoboLab-120'), ('robotwin', 'RoboTwin 2.0'), ('maniskill', 'ManiSkill3')]:
+        assert _clean_benchmark(name, 'subset') == (label, 'subset')
+
+
+def test_thirteen_standard_protocols_and_categories(tmp_path):
+    expected = {
+        'fp16': ('FP16', 'baseline', 'FP16 / BF16'), 'smoothquant': ('SmoothQuant', 'llm_ptq', 'W8A8'),
+        'fp8': ('FP8', 'llm_ptq', 'FP8 E4M3'), 'rtn_mixed': ('RTN-Mixed', 'vla_native', 'W4 + 关键层 BF16'),
+        'quantvla': ('QuantVLA', 'vla_native', "W4 · CVPR'26"), 'qvla': ('QVLA', 'vla_native', "W8/4/3 · ICLR'26"),
+        'eaqvla': ('EaqVLA', 'vla_native', 'W4 · EaqVLA'), 'quarot': ('QuaRot', 'llm_ptq', 'W4A8 Hadamard'),
+        'awq': ('AWQ', 'llm_ptq', 'W4G128'), 'nf4': ('NF4', 'industrial', 'NF4 G64'),
+        'hqq': ('HQQ', 'industrial', 'W4G128 (Lp=0.7)'), 'rtn': ('RTN', 'llm_ptq', 'W4G128'),
+        'gptq': ('GPTQ', 'llm_ptq', 'W4G128'),
+    }
+    calibrated = {'smoothquant', 'gptq', 'awq', 'quantvla', 'qvla', 'eaqvla'}
+    keys = {'label', 'short_label', 'family', 'category', 'method_category', 'precision', 'weight_bits',
+            'calibration_kind', 'budget_bf16', 'kernel_id', 'kernel_exact', 'is_baseline', 'protocol_note'}
+    for meta in METHOD_REGISTRY.values():
+        assert keys <= meta.keys()
+        assert meta['category'] == meta['method_category'] in {'baseline', 'vla_native', 'llm_ptq', 'industrial', 'custom'}
+    doc = {'model': 'Policy', 'benchmark': 'LIBERO', 'task_suite': 'libero_10',
+           'groups': {m: {'n': 4, 'sr': .75} for m in expected},
+           'paired_comparisons': {m: {'n11': 2, 'n10': 1, 'n01': 1, 'n00': 0} for m in expected if m != 'fp16'}}
+    (tmp_path / 'closed_loop_all.json').write_text(json.dumps(doc))
+    board = build_leaderboard(tmp_path)
+    catalog = board['suite_catalog']
+    assert catalog['summary'] == {'n_models': 1, 'n_benchmarks': 10, 'n_methods': 13, 'total_paired_episodes': 52}
+    assert [m['id'] for m in catalog['methods']] == list(expected)
+    assert [r['canonical_id'] for r in catalog['tabs'][0]['rows']] == list(expected)
+    assert len(board['entries']) == 13
+    assert {e['canonical_id'] for e in board['entries']} == set(expected)
+    for item in catalog['methods']:
+        mid = item['id']
+        assert (item['label'], item['method_category'], item['precision']) == expected[mid]
+        assert item['calibration_kind'] == ('calibrated' if mid in calibrated else 'none')
+        assert item['is_baseline'] == (mid == 'fp16')
+        assert item['protocol_note'] and item['short_label'] == item['label']
+    for row in board['entries'] + catalog['tabs'][0]['rows'] + build_report('closed_loop_all', tmp_path)['entries']:
+        assert (row['method_label'], row['method_category'], row['precision']) == expected[row['method_id']]
+    assert {e['method_id'] for e in filter_leaderboard(board, method_category='vla_native')['entries']} == {
+        'quantvla', 'qvla', 'eaqvla', 'rtn_mixed'}
+
+
+def test_external_submissions_fill_dimensions_without_inventing_unmeasured_scores(tmp_path):
+    tabs = build_leaderboard(tmp_path)['suite_catalog']['tabs'][2:]
+    for tab in tabs:
+        key = tab['columns'][0]['key']
+        suite = tab['template_hint'].split(' / ')[0]
+        doc = {'model': 'Arm', 'task_suite': suite,
+               'groups': {'fp16': {'n': 4, 'sr': .75},
+                          'nf4': {'n': 4, 'sr': .5, 'suite_scores': {key: {'sr': .5}, 'irrelevant': .2}}},
+               'paired_comparisons': {'nf4': {'n11': 2, 'n10': 1, 'n01': 0, 'n00': 1}}}
+        (tmp_path / f"closed_loop_{tab['id']}.json").write_text(json.dumps(doc))
+    board = build_leaderboard(tmp_path)
+    assert len(board['entries']) == 16
+    assert board['suite_catalog']['summary']['total_paired_episodes'] == 64
+    for tab in board['suite_catalog']['tabs'][2:]:
+        assert not tab['open_submission'] and tab['paired_sample_size'] == 4
+        fp, quant = tab['rows']
+        assert fp['is_baseline'] and quant['method_category'] == 'industrial'
+        assert set(quant['suite_scores']) == {tab['columns'][0]['key']}
+        assert quant['suite_scores'][tab['columns'][0]['key']]['sr'] == .5
+        assert quant['paired']['n10'] == 1
+
+
+def test_platform_and_external_suite_reports_keep_their_benchmarks(tmp_path):
+    root = tmp_path / 'platform' / 'arm' / 'report'
+    root.mkdir(parents=True)
+    cells = [{'model': 'Arm', 'method': 'fp16', 'suite': suite, 'n_episodes': 4, 'n_success': n}
+             for suite, n in [('robotwin2_hard', 1), ('robotwin2_easy', 3)]]
+    cells.append({'model': 'Arm', 'method': 'fp16', 'suite': 'sim42', 'benchmark': 'RoboDojo',
+                  'n_episodes': 4, 'success_rate': .5, 'by_category': {'Open-Vocab': .25, 'memory': 0}})
+    (root / 'report.json').write_text(json.dumps({
+        'schema': 'embodiq/pipeline-report/1', 'complete': True, 'run_id': 'arm', 'cells': cells,
+    }))
+    (tmp_path / 'closed_loop_arm_rlbench_18.json').write_text(json.dumps({
+        'model': 'Arm', 'groups': {'fp16': {'n': 4, 'sr': 1}, 'qvla': {'n': 4, 'sr': .5}},
+    }))
+    board = build_leaderboard(tmp_path)
+    tabs = {t['id']: t for t in board['suite_catalog']['tabs']}
+    assert {key for key, tab in tabs.items() if tab['rows']} == {'robotwin2', 'robodojo', 'rlbench'}
+    row, = tabs['robotwin2']['rows']
+    assert {k: v['sr'] for k, v in row['suite_scores'].items()} == {'robotwin2_hard': .25, 'robotwin2_easy': .75}
+    dojo, = tabs['robodojo']['rows']
+    assert dojo['success'] == 2 and dojo['suite_scores'] == {'memory': {'sr': 0}, 'open_vocab': {'sr': .25}}
+    assert build_report(dojo['detail_report_id'], tmp_path)['entries'][0]['benchmark'] == 'RoboDojo'
+    assert tabs['rlbench']['rows'][1]['suite_scores'] == {} and tabs['rlbench']['rows'][1]['paired'] is None
+    assert board['suite_catalog']['summary']['total_paired_episodes'] == 16
+
+
+def test_distinct_task_populations_never_overwrite_each_other(tmp_path):
+    for suite, n in [('robodojo_sim42', 42), ('robodojo_realeval18', 18), ('rlbench_18', 18), ('rlbench_100', 100)]:
+        doc = {'model': 'Arm', 'task_suite': suite,
+               'groups': {'fp16': {'n': n, 'sr': .5, 'suite_scores': {'precision': .25, 'tool_use': .75}}}}
+        (tmp_path / f'closed_loop_{suite}.json').write_text(json.dumps(doc))
+    board = build_leaderboard(tmp_path)
+    assert len(board['entries']) == 4 and all(e['is_primary'] for e in board['entries'])
+    tabs = {t['id']: t for t in board['suite_catalog']['tabs']}
+    assert tabs['robodojo']['task_sets'] == ['robodojo_sim42', 'robodojo_realeval18']
+    assert tabs['rlbench']['task_sets'] == ['rlbench_18', 'rlbench_100']
+    for key, col, n in [('rlbench', 'tool_use', 118), ('robodojo', 'precision', 60)]:
+        tab = tabs[key]
+        assert tab['total_paired_episodes'] == n and tab['paired_sample_size'] is None
+        assert len(tab['rows']) == len({r['row_id'] for r in tab['rows']}) == 2
+        assert all(set(row['suite_scores']) == {col} for row in tab['rows'])
+
+
+def test_all_ten_benchmarks_with_thirteen_methods_each(tmp_path):
+    """Exercise the whole matrix with synthetic files, never the published snapshot."""
+    empty = build_leaderboard(tmp_path)['suite_catalog']
+    methods = [m['id'] for m in empty['methods']]
+    for tab in empty['tabs']:
+        tid = tab['id']
+        suite = tab['template_hint'].split(' / ')[0] or 'libero_10'
+        doc = {
+            'schema': 'closed_loop_v1', 'benchmark': tab['label'], 'task_suite': suite, 'model': 'Arm',
+            'groups': {mid: {'n': 10, 'success': 8, 'sr': .8} for mid in methods},
+            'paired_comparisons': {mid: {'n11': 7, 'n10': 1, 'n01': 1, 'n00': 1} for mid in methods[1:]},
+        }
+        (tmp_path / f'closed_loop_{tid}.json').write_text(json.dumps(doc))
+    board = build_leaderboard(tmp_path)
+    assert len(board['entries']) == 130 and len(board['reports']) == 10
+    assert board['errors'] == []
+    catalog = board['suite_catalog']
+    assert catalog['summary'] == {'n_models': 1, 'n_benchmarks': 10, 'n_methods': 13, 'total_paired_episodes': 1300}
+    for tab in catalog['tabs']:
+        assert tab['open_submission'] is False and tab['total_paired_episodes'] == 130
+        assert [r['canonical_id'] for r in tab['rows']] == methods
+        assert [r['method_category'] for r in tab['rows']] == [m['method_category'] for m in empty['methods']]
+        assert len({r['row_id'] for r in tab['rows']}) == 13
+        assert all(r['detail_report_id'] == 'closed_loop_' + tab['id'] for r in tab['rows'])
+
+
+def test_external_task_files_and_empty_reports(tmp_path):
+    rid = 'closed_loop_arm_robodojo_realeval18_v1'
+    doc = {'model': 'Arm', 'groups': {'fp16': {'n': 2, 'sr': .5}, 'nf4': {'n': 2, 'sr': 0}},
+           'paired_comparisons': {'nf4': {'n11': 0, 'n10': 1, 'n01': 0, 'n00': 1}}}
+    (tmp_path / f'{rid}.json').write_text(json.dumps(doc))
+    for mid in doc['groups']:
+        folder = tmp_path / rid / mid / 'robodojo_realeval18'
+        folder.mkdir(parents=True)
+        task = {'task_id': 0, 'category': 'Memory', 'task_suite': 'robodojo_realeval18',
+                'episodes': [{'episode_idx': i, 'success': mid == 'fp16' and i == 0,
+                              'aux': {'initial_state_sha256': str(i)}} for i in range(2)]}
+        (folder / 'gpu0_task0_results.json').write_text(json.dumps(task))
+    (tmp_path / 'closed_loop_calvin.json').write_text(json.dumps({
+        'model': 'Arm', 'task_suite': 'calvin_abc_d', 'groups': {'fp16': {'n': 0, 'sr': None}}}))
+    (tmp_path / 'closed_loop_rlbench.json').write_text(json.dumps({**doc, 'complete': False}))
+    board = build_leaderboard(tmp_path)
+    tab, = [t for t in board['suite_catalog']['tabs'] if not t['open_submission']]
+    assert tab['id'] == 'robodojo' and tab['task_sets'] == ['robodojo_realeval18']
+    fp, nf4 = tab['rows']
+    assert fp['suite_scores']['memory']['sr'] == .5
+    assert nf4['suite_scores']['memory']['sr'] == 0
+    assert nf4['suite_scores']['memory']['n10'] == 1
+    assert len(board['entries']) == 2

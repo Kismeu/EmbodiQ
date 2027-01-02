@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 from embodiq.config import _SCOPE_KEYS
+from embodiq.quant.catalog import ACTIVATION_METHODS, STANDARD_METHODS
 
 
 def model_name(policy: dict) -> str:
@@ -60,8 +61,13 @@ def run_problems(d: dict, *, model: str, method: str, suite: str) -> list[str]:
         errors.append('run method/model/suite mismatch')
     expected_scope=set() if method=='fp16' else _SCOPE_KEYS.get(model,set())
     if set(q.get('scope',[]))!=expected_scope:errors.append('quantization scope differs from formal model scope')
-    if method!='fp16' and (q.get('mode')!='packed' or q.get('w_bits')!=4 or q.get('group_size')!=128):
-        errors.append('formal quantization requires packed W4 group128')
+    if method != 'fp16':
+        spec = STANDARD_METHODS.get(method, {})
+        bits, group = spec.get('weight_bits', 4), spec.get('group_size', 128)
+        if (q.get('mode'), q.get('w_bits'), q.get('group_size')) != ('packed', bits, group):
+            errors.append(f'formal quantization requires packed W{bits}' + (f' group{group}' if group else ''))
+        if method in ACTIVATION_METHODS and not q.get('calibration_sha256'):
+            errors.append(f'{method} requires calibration provenance')
     if proto.get('name')!='unified.v3' or proto.get('num_trials_per_task')!=50:
         errors.append('formal runs require unified.v3 and 50 trials per task')
     if proto.get('seed_base')!=42 or proto.get('num_steps_wait')!=30 or proto.get('env_resolution')!=256:

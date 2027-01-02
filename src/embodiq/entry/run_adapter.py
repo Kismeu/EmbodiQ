@@ -26,6 +26,7 @@ import warnings  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from embodiq.benchmarks.registry import get_benchmark  # noqa: E402
+from embodiq.quant.catalog import ACTIVATION_METHODS  # noqa: E402
 from embodiq.quant.registry import METHODS  # noqa: E402
 
 warnings.filterwarnings("ignore")
@@ -250,6 +251,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--keep-bf16 applies to quantized runs only")
     if args.quant == "rtn_mixed" and args.keep_bf16 is None:
         ap.error("--quant rtn_mixed requires --keep-bf16 (a layer_sensitivity.py selection)")
+    if args.quant in ACTIVATION_METHODS and not args.quant_calibration:
+        ap.error(f"--quant {args.quant} requires --quant-calibration")
     preset = presets[args.quant]
     needs_artifact = preset and METHODS[preset["method"]].artifact
     if needs_artifact and args.quant_artifact is None:
@@ -318,13 +321,13 @@ def main(argv: list[str] | None = None) -> int:
                                        artifact=args.quant_artifact, verbose=True)
         quant_meta = {"method": spec.method, "mode": "packed", "w_bits": spec.w_bit,
                       "group_size": spec.group_size, "scope": list(scope),
-                      "kernel": args.kernel, "spec_id": spec.id, "spec_hash": spec.spec_hash}
+                      "kernel": spec.kernel_name, "spec_id": spec.id, "spec_hash": spec.spec_hash}
         if args.quant_calibration:
             quant_meta["calibration_sha256"] = digest(args.quant_calibration)
         if spec.options:
             quant_meta["options"] = spec.options
         if spec.w_bit == 8:
-            quant_meta.update(group_size=None, kernel=spec.method)
+            quant_meta["group_size"] = None
         if spec.keep_bf16:
             quant_meta["keep_bf16"] = list(spec.keep_bf16)
             quant_meta["keep_selection"] = selection

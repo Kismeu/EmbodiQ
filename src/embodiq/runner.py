@@ -137,6 +137,8 @@ def preflight_job(job: dict) -> list[str]:
         reasons.append("checkpoint_unresolved")
     elif not checkpoint.exists():
         reasons.append(f"checkpoint_missing:{checkpoint}")
+    if job.get("quant_calibration") and not Path(job["quant_calibration"]).is_file():
+        reasons.append(f"{job['quant']}_calibration_missing:{job['quant_calibration']}")
     if job.get("keep_generate") and not job.get("keep_file"):
         reasons.append(f"{job['quant']}_keep_list_selected_by_pipeline_only")
     if job.get("artifact_generate") and not job.get("artifact"):
@@ -206,6 +208,8 @@ def command_for_job(job: dict, *, output: Path, gpu: int) -> tuple[list[str], di
     if job.get("benchmark") == "liberoplus":
         cmd += ["--benchmark", "liberoplus", "--benchmark-manifest", str(job["benchmark_manifest"]),
                 "--liberoplus-root", str(job["liberoplus_root"])]
+    if job.get("quant_calibration"):
+        cmd += ["--quant-calibration", job["quant_calibration"]]
     if job.get("kernel") and job["quant"] != "fp16":
         cmd += ["--kernel", job["kernel"]]
     if job["quant"] == "rtn_mixed":

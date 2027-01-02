@@ -138,7 +138,9 @@ def apply_report(
                               residual_idx=ridx, residual_val=rval)
             local_spec = replace(spec, group_size=rec.group_size) if spec.group_size == "auto" else spec
             new = method.build(linear, local_spec, inputs, **params)
-            if method.w_bit == 8:
+            # Pure PyTorch builders carry their own codebooks, rotations,
+            # per-channel scales or mixed-bit buffers. Count the actual storage.
+            if not isinstance(new, (QuantLinear, SimQuantLinear)):
                 rec.kernel = type(new).__name__
                 rec.bytes_q = sum(t.nbytes for k, t in new.named_buffers() if k != "bias")
             if ridx is not None and not spec.simulated:

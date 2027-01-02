@@ -19,12 +19,13 @@ import time
 import uuid
 
 from embodiq.config import AWQ_GENERATORS, build_plan, load_config
+from embodiq.quant.catalog import STANDARD_METHODS
 from embodiq.runner import (_atomic, _python_for_job, _resolve_artifact, _resolve_checkpoint,
                             command_for_job, preflight_job)
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMA = 'embodiq/pipeline/1'
-AVAILABLE = ('fp16', 'rtn', 'rtn_mixed', 'awq')
+AVAILABLE = tuple(STANDARD_METHODS)
 # Generated AWQ artifacts are reused across runs by identity (see tools/generate_awq_reference.py).
 AWQ_CACHE = Path(os.environ.get('EMBODIQ_AWQ_CACHE') or ROOT / 'artifacts' / 'awq_reference' / 'cache')
 # Mixed-precision keep lists (tools/layer_sensitivity.py), reused across runs the same way.
@@ -45,7 +46,8 @@ def read(path):
 
 def capabilities():
     return {'models': ['openvla', 'vla_adapter', 'fastwam'],
-            'methods': {'fp16': 'ready', 'rtn': 'ready', 'rtn_mixed': 'ready', 'awq': 'ready', 'hsa': 'pending'},
+            'methods': {**dict.fromkeys(AVAILABLE, 'ready'), 'hsa': 'pending'},
+            'method_catalog': [{'id': mid, **meta} for mid, meta in STANDARD_METHODS.items()],
             # AWQ artifacts are generated for these models; the others need a provided one
             'awq_generated_for': sorted(AWQ_GENERATORS),
             'benchmark': 'libero', 'profiles': ['formal'],
@@ -76,9 +78,11 @@ def prepare_config(path, *, models=None, methods=None, suites=None, profile=None
     for method in cfg['enabled_methods']:
         if method not in AVAILABLE:
             raise ValueError(f'{method} is pending; automated execution supports {"/".join(AVAILABLE)} only')
-        if not cfg.get('quantization', {}).get(method, {}).get('enabled', True):
+        # Older experiment files predate the registry-backed methods. A web
+        # selection adds the standard protocol without mutating the source file.
+        q = cfg.setdefault('quantization', {}).setdefault(method, {'method': method})
+        if not q.get('enabled', True):
             raise ValueError(f'{method} is disabled')
-        q = cfg['quantization'][method]
         if method in ('rtn', 'rtn_mixed') and (q.get('w_bit', 4) != 4 or q.get('group_size', 128) != 128):
             raise ValueError('automated RTN currently requires W4/group128')
     if cfg.get('runtime', {}).get('fastwam_mode', 'first_frame') != 'first_frame':
@@ -335,6 +339,8 @@ def bind_inputs(root, plan, *, stop=lambda: False, progress=None, cache=None,
     for key in ('resource_inputs_source', 'episode_source'):
         files.add(Path(plan[key]))
     for job in plan['jobs']:
+        if job.get('quant_calibration'):
+            files.add(Path(job['quant_calibration']))
         if job.get('artifact_generate') or job.get('keep_generate'):
             # the calibration frames decide the generated artifact / keep list
             obs = Path(job['calibration_observations']) / job['suite']

@@ -16,14 +16,15 @@ class QuantMethod:
     w_bit: int
     artifact: bool
     format: str
+    uses_w4_kernel: bool = False
 
 
 METHODS: dict[str, QuantMethod] = {}
 
 
-def register_method(name, *, w_bit=4, artifact=False, format=None):
+def register_method(name, *, w_bit=4, artifact=False, format=None, uses_w4_kernel=False):
     def register(build):
-        METHODS[name] = QuantMethod(build, w_bit, artifact, format or f"int{w_bit}")
+        METHODS[name] = QuantMethod(build, w_bit, artifact, format or f"int{w_bit}", uses_w4_kernel)
         return build
     return register
 
@@ -34,9 +35,9 @@ def get_method(name):
     return METHODS[name]
 
 
-@register_method("rtn")
-@register_method("awq", artifact=True)
-@register_method("hsa", artifact=True)
+@register_method("rtn", uses_w4_kernel=True)
+@register_method("awq", artifact=True, uses_w4_kernel=True)
+@register_method("hsa", artifact=True, uses_w4_kernel=True)
 def _w4(linear, spec, inputs, *, input_scale=None, qparams=None, **artifact):
     from embodiq.quant.qlinear import QuantLinear, SimQuantLinear
 
@@ -47,7 +48,7 @@ def _w4(linear, spec, inputs, *, input_scale=None, qparams=None, **artifact):
                                    kernel=kernel, qparams=qparams, **artifact)
 
 
-@register_method("gptq")
+@register_method("gptq", uses_w4_kernel=True)
 def _gptq(linear, spec, inputs):
     if inputs is None:
         return _w4(linear, spec, None)
@@ -72,3 +73,45 @@ def _fp8(linear, spec, inputs):
     from embodiq.quant.fp8 import FP8Linear
 
     return FP8Linear(linear, inputs, simulated=spec.simulated, **spec.options)
+
+
+@register_method("nf4", w_bit=4, format="int4")
+def _nf4(linear, spec, inputs):
+    from embodiq.quant.vla_methods import NF4Linear
+
+    return NF4Linear(linear, group_size=spec.group_size if isinstance(spec.group_size, int) else 64)
+
+
+@register_method("hqq", w_bit=4, format="int4")
+def _hqq(linear, spec, inputs):
+    from embodiq.quant.vla_methods import HQQLinear
+
+    return HQQLinear(linear, group_size=spec.group_size if isinstance(spec.group_size, int) else 128)
+
+
+@register_method("quarot", w_bit=4, format="int4")
+def _quarot(linear, spec, inputs):
+    from embodiq.quant.vla_methods import QuaRotLinear
+
+    return QuaRotLinear(linear, group_size=spec.group_size if isinstance(spec.group_size, int) else 128)
+
+
+@register_method("quantvla", w_bit=4, format="int4")
+def _quantvla(linear, spec, inputs):
+    from embodiq.quant.vla_methods import QuantVLALinear
+
+    return QuantVLALinear(linear, inputs, group_size=spec.group_size if isinstance(spec.group_size, int) else 128)
+
+
+@register_method("qvla", w_bit=4, format="int4")
+def _qvla(linear, spec, inputs):
+    from embodiq.quant.vla_methods import QVLALinear
+
+    return QVLALinear(linear, inputs, group_size=spec.group_size if isinstance(spec.group_size, int) else 128)
+
+
+@register_method("eaqvla", w_bit=4, format="int4")
+def _eaqvla(linear, spec, inputs):
+    from embodiq.quant.vla_methods import EaqVLALinear
+
+    return EaqVLALinear(linear, inputs, group_size=spec.group_size if isinstance(spec.group_size, int) else 128)

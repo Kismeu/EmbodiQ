@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
 import importlib.util
 import json
 import os
@@ -16,8 +17,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from embodiq import pipeline as p
+from embodiq.batch import BatchQueue, QUEUE_FILE
 from embodiq.core.leaderboard import build_leaderboard, build_report, compare_report_methods, filter_leaderboard
 from embodiq.core.quant_doctor import run_quant_doctor
+from embodiq.core.replays import FEATURED_REPORT, manifest_paths, replay_file, replay_manifest
 from embodiq.config import build_plan
 from embodiq.pipeline_report import rollout_records, rollout_root
 from embodiq.web.resources import GPUMemoryMonitor
@@ -192,6 +195,9 @@ class Workbench:
         self._uploads_root = p.ROOT / 'uploads'
         self.token = secrets.token_urlsafe(32)
         self.mutex = threading.Lock()
+        self._cache_lock = threading.Lock()
+        self._board_cache = (None, None)
+        self._report_cache = {}
         self.memory_monitor = GPUMemoryMonitor()
         self.assets = AssetStore(self.root.parent / 'uploads')
 
@@ -215,15 +221,22 @@ class Workbench:
         baseline = p.ROOT / 'baselines/libero_quant_v1/baseline.json'
         baseline_methods = sorted({row.get('method') for row in json.loads(baseline.read_text()).get('rows', []) if row.get('method')}) if baseline.is_file() else []
         caps.update(models=list(cfg['models']), suites=cfg['benchmark']['suites'],
-                    quant_methods=sorted(METHODS), benchmarks=sorted(BENCHMARKS),
+                    quant_methods=sorted(set(METHODS) | set(p.AVAILABLE)), benchmarks=sorted(BENCHMARKS),
                     baseline_available=baseline.is_file(), baseline_methods=baseline_methods,
                     csrf_token=self.token, default_gpu=0, runs_root=str(self.root),
                     uploads=self.assets.capabilities())
+        for mid, spec in cfg.get('quantization', {}).items():
+            if mid in p.AVAILABLE and not spec.get('enabled', True):
+                caps['methods'][mid] = 'disabled'
         return caps
 
     @property
     def results_root(self):
         return self._results_root
+
+    @property
+    def batch(self):
+        return BatchQueue(self.results_root)
 
     @property
     def uploads_root(self):
@@ -235,8 +248,46 @@ class Workbench:
         except ValueError:
             return str(path)
 
-    def leaderboard(self, query=None):
+    def _results_sig(self, report_id=None):
+        root = self.results_root
+        if not root.exists():
+            return ()
+        paths = sorted(path for path in root.glob('*.json') if path.name != QUEUE_FILE)
+        if report_id and report_id.startswith('closed_loop_'):
+            # Rebuilding one replay can read hundreds of episode files. A different
+            # batch job publishing its next method must not invalidate this report.
+            paths = [path for path in paths if path.stem == report_id
+                     or path.name.startswith('kernel_bench_') or path.name.endswith('_selector_v1.json')
+                     or path.name == 'sample_videos_manifest.json']
+            manifest = replay_file(root, report_id, 'manifest.json')
+            if manifest:
+                paths.append(manifest)
+        else:
+            paths.extend(manifest_paths(root))
+            plat = root / 'platform'
+            if plat.is_dir():
+                paths.extend(sorted(plat.glob('*/report/report.json')))
+        sig = []
+        for path in paths:
+            try:
+                st = path.stat()
+                sig.append((str(path), st.st_mtime_ns, st.st_size))
+            except OSError:
+                continue
+        return tuple(sig)
+
+    def _cached_board(self):
+        sig = self._results_sig()
+        with self._cache_lock:
+            if self._board_cache[0] == sig and self._board_cache[1] is not None:
+                return self._board_cache[1]
         board = build_leaderboard(self.results_root)
+        with self._cache_lock:
+            self._board_cache = (sig, board)
+        return board
+
+    def leaderboard(self, query=None):
+        board = self._cached_board()
         if not query:
             return board
         def _g(k):
@@ -251,6 +302,7 @@ class Workbench:
             benchmark=_g('benchmark'),
             hardware=_g('hardware'),
             method=_g('method'),
+            method_category=_g('method_category'),
             max_vram_mib=_f('max_vram_mib'),
             max_latency_ms=_f('max_latency_ms'),
             include_superseded=_g('include_superseded') in {'1', 'true', 'yes'},
@@ -259,6 +311,22 @@ class Workbench:
 
     def doctor_report(self, report_id=None):
         return run_quant_doctor(self.results_root, report_id=report_id)
+
+    def replays(self):
+        reports = {r['report_id']: r for r in self._cached_board()['reports']}
+        ids = [FEATURED_REPORT, *(p.parent.name for p in manifest_paths(self.results_root)
+                                  if p.parent.name != FEATURED_REPORT)]
+        items = []
+        for rid in ids:
+            doc = replay_manifest(self.results_root, rid)
+            if doc:
+                info = reports.get(rid, {})
+                doc.update({k: info[k] for k in ('model', 'benchmark') if k in info})
+                items.append(doc)
+        items.sort(key=lambda d: (d['report_id'] != FEATURED_REPORT,
+                                  not reports.get(d['report_id'], {}).get('is_primary'),
+                                  d.get('benchmark', ''), d.get('model', '')))
+        return {'replays': items}
 
     def list_recipes(self):
         out = []
@@ -301,9 +369,17 @@ class Workbench:
         return {'id': dest.stem, 'name': dest.name, 'path': str(dest), 'n_layers': len(layers)}
 
     def report_detail(self, report_id):
+        sig = self._results_sig(report_id)
+        with self._cache_lock:
+            cached = self._report_cache.get(report_id)
+            if cached and cached[0] == sig:
+                return cached[1]
         rep = build_report(report_id, self.results_root)
         if rep is None:
             raise APIError(404, f'未找到报告: {report_id}')
+        with self._cache_lock:
+            if self._report_cache.get(report_id) is cached:
+                self._report_cache[report_id] = (sig, rep)
         return rep
 
     def report_compare(self, report_id, query):
@@ -322,7 +398,7 @@ class Workbench:
         import time
         if not isinstance(body, dict) or body.get('confirm') != report_id:
             raise APIError(400, '请确认要删除的报告编号')
-        if '/' in report_id or '\\' in report_id or report_id.startswith('.'):
+        if '/' in report_id or '\\' in report_id or report_id.startswith('.') or f'{report_id.lower()}.json' == QUEUE_FILE:
             raise APIError(400, '非法报告编号')
         res = self.results_root
         json_path = res / f'{report_id}.json'
@@ -345,7 +421,7 @@ class Workbench:
         return {'reports': [{'name': path.name, 'path': self._display_path(path),
                              'report': json.loads(path.read_text())}
                             for path in sorted(root.glob('*.json'))
-                            if not path.name.startswith('.')]}
+                            if not path.name.startswith('.') and path.name != QUEUE_FILE]}
 
     def compare(self, body):
         from embodiq.core.compare import compare_sources
@@ -378,6 +454,8 @@ class Workbench:
             spec.loader.exec_module(module)
             saved = target
         elif suffix == '.json':
+            if path.lower() == QUEUE_FILE:
+                raise APIError(400, '批量评测队列文件不能作为评测报告上传')
             saved = self.results_root / path
             saved.parent.mkdir(parents=True, exist_ok=True)
             saved.write_text(content, encoding='utf-8')
@@ -393,7 +471,7 @@ class Workbench:
     def _is_internal_sidecar(self, name: str) -> bool:
         return (
             name.startswith('.')
-            or name == 'sample_videos_manifest.json'
+            or name in {'sample_videos_manifest.json', QUEUE_FILE}
             or name.startswith('kernel_bench_')
             or '_keep_' in name
             or name.endswith('_selector_v1.json')
@@ -564,6 +642,8 @@ class Workbench:
         cfg, gpus, wait = self.selection(body)
         jobs = build_plan(cfg)
         resources = len(cfg['models']) * len(cfg['enabled_methods'])
+        calibration_files = {Path(j['quant_calibration']) for j in jobs if j.get('quant_calibration')}
+        missing_calibrations = sorted(p.name for p in calibration_files if not p.is_file())
         episodes = sum(len(j['task_ids']) * j['trials'] for j in jobs)
         quantize = sum(1 for j in jobs if j.get('artifact_generate'))
         select = [j for j in jobs if j.get('keep_generate')]
@@ -575,7 +655,7 @@ class Workbench:
         return {'profile': cfg['profile'], 'rollout_stages': len(jobs), 'resource_stages': resources,
                 'quantize_stages': quantize, 'select_stages': len(select),
                 'total_stages': len(jobs) + resources + quantize + len(select) + 1, 'episodes': episodes,
-                'estimated_seconds': seconds,
+                'estimated_seconds': seconds, 'missing_calibrations': missing_calibrations,
                 'large': episodes > LARGE_RUN['episodes'] or seconds > LARGE_RUN['seconds'],
                 'gpu': gpus[0], 'gpus': gpus, 'wait_seconds': wait, 'record': cfg['record']}
 
@@ -1241,6 +1321,8 @@ class Workbench:
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
+    request_queue_size = 32  # Allow a burst of video seeks alongside API connections.
+
     def __init__(self, address, app, *, access=None, allow_unauthenticated=False):
         self.app = app
         self.access = access
@@ -1259,19 +1341,31 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(15)
 
+    def handle(self):
+        # A browser can also disconnect while sending headers or receiving an error.
+        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+            super().handle()
+
     def log_message(self, fmt, *args):
         # Do not log CSRF tokens or request bodies.
         sys.stderr.write(f'{self.address_string()} {fmt % args}\n')
 
     def reply(self, code, value, mime='application/json; charset=utf-8', headers=None):
         payload = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+        extra = dict(headers or {})
+        compressible = any(t in mime for t in ('json', 'javascript', 'css', 'html', 'svg', 'octet-stream'))
+        if compressible and len(payload) >= 1024 and 'gzip' in self.headers.get('Accept-Encoding', ''):
+            payload = gzip.compress(payload, compresslevel=5)
+            extra['Content-Encoding'] = 'gzip'
+            extra['Vary'] = 'Accept-Encoding'
+        cache_ctl = extra.pop('Cache-Control', 'no-store')
         self.send_response(code)
         self.send_header('Content-Type', mime)
         self.send_header('Content-Length', str(len(payload)))
-        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Cache-Control', cache_ctl)
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
-        for name, content in (headers or {}).items():
+        for name, content in extra.items():
             self.send_header(name, content)
         self.send_header('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; frame-ancestors 'none'")
         self.end_headers()
@@ -1372,6 +1466,16 @@ class Handler(BaseHTTPRequestHandler):
                 if not vp.exists():
                     raise APIError(404, '视频不存在')
                 return self.stream_file(vp, 'video/mp4')
+            if not post and url.path.startswith('/replays/'):
+                video = len(route) == 4 and route[2] == 'videos'
+                if (not video and len(route) != 3) or url.path.endswith('/'):
+                    raise APIError(404, '回放不存在')
+                rp = replay_file(app.results_root, route[1], route[-1], video=video)
+                if not rp:
+                    raise APIError(404, '回放不存在')
+                if video:
+                    return self.stream_file(rp, 'video/mp4')
+                return self.reply(200, rp.read_bytes(), 'application/json; charset=utf-8')
             if not post and url.path.startswith('/replays3d/'):
                 fname = Path(url.path).name
                 if f'/replays3d/{fname}' != url.path or not re.fullmatch(r'[a-zA-Z0-9_.-]{1,80}', fname):
@@ -1381,7 +1485,7 @@ class Handler(BaseHTTPRequestHandler):
                          '.jpg': 'image/jpeg', '.png': 'image/png'}.get(rp.suffix.lower())
                 if not rp.is_file() or not rmime:
                     raise APIError(404, '资源不存在')
-                return self.reply(200, rp.read_bytes(), rmime)
+                return self.reply(200, rp.read_bytes(), rmime, headers={'Cache-Control': 'public, max-age=86400'})
             if not post and url.path == '/favicon.ico':
                 return self.reply(204, b'', 'image/x-icon')
             if not post and url.path in {'/', '/app.js', '/style.css', '/echarts.min.js', '/three.min.js', '/favicon.svg'}:
@@ -1390,7 +1494,8 @@ class Handler(BaseHTTPRequestHandler):
                         'style.css': 'text/css; charset=utf-8', 'favicon.svg': 'image/svg+xml',
                         'echarts.min.js': 'text/javascript; charset=utf-8',
                         'three.min.js': 'text/javascript; charset=utf-8'}[name]
-                return self.reply(200, (STATIC / name).read_bytes(), mime)
+                hdrs = {'Cache-Control': 'public, max-age=86400'} if name in {'echarts.min.js', 'three.min.js'} else None
+                return self.reply(200, (STATIC / name).read_bytes(), mime, headers=hdrs)
             if route == ['api', 'capabilities'] and not post:
                 return self.reply(200, app.capabilities())
             if route == ['api', 'doctor'] and not post:
@@ -1402,6 +1507,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, app.leaderboard(parse_qs(url.query, keep_blank_values=False)))
             if route == ['api', 'reports'] and not post:
                 return self.reply(200, {'reports': app.leaderboard()['reports']})
+            if route == ['api', 'replays'] and not post:
+                return self.reply(200, app.replays())
             if len(route) == 3 and route[:2] == ['api', 'reports'] and not post:
                 return self.reply(200, app.report_detail(route[2]))
             if len(route) == 4 and route[:2] == ['api', 'reports'] and route[3] == 'compare' and not post:
@@ -1440,6 +1547,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, app.memory_monitor.sample(int(indices[0])))
             if route == ['api', 'preview'] and post:
                 return self.reply(200, app.preview(body))
+            if route == ['api', 'batch'] and not post:
+                return self.reply(200, app.batch.status())
+            if post and len(route) == 3 and route[:2] == ['api', 'batch'] and route[2] in ('pause', 'resume'):
+                if body != {}:
+                    raise APIError(400, '批量队列控制不接受任务参数')
+                return self.reply(200, app.batch.pause() if route[2] == 'pause' else app.batch.resume())
             if route == ['api', 'runs']:
                 return self.reply(202 if post else 200, app.create(body) if post else app.runs())
             if len(route) in {9, 10} and route[:2] == ['api', 'runs'] and route[3] == 'episodes' and not post:
@@ -1512,12 +1625,16 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(409, {'error': '文件正在处理，请稍后重试' if 'lock_busy' in str(exc) else str(exc)})
         except (ValueError, KeyError, TypeError) as exc:
             self.reply(400, {'error': str(exc)})
+        except (BrokenPipeError, ConnectionResetError):
+            # Switching videos cancels in-flight ranges. Never send a second response.
+            self.close_connection = True
         except (OSError, subprocess.SubprocessError) as exc:
             self.reply(500, {'error': f'本地服务错误：{exc}'})
 
 
 def serve(config, runs_root, port=8765):
     app = Workbench(config, runs_root)
+    threading.Thread(target=app.leaderboard, daemon=True).start()
     with p.lock(app.root / '.web-server.lock'):
         with Server(('127.0.0.1', port), app) as server:
             print(f'EmbodiQ 工作台：http://127.0.0.1:{server.server_port}', flush=True)

@@ -1,4 +1,4 @@
-"""Memory units, stale samples, invalid measurements and the public field allowlist."""
+"""GPU memory, compute utilization, sample freshness and public fields."""
 import json
 import subprocess
 from types import SimpleNamespace
@@ -51,19 +51,21 @@ def test_device_list_failure_is_safe(monkeypatch, error):
     assert 'private driver' not in json.dumps(result)
 
 
-def test_measured_free_memory_and_private_fields(monkeypatch):
+@pytest.mark.parametrize('util', [0, 9.5, 94, 100])
+def test_measured_free_memory_and_private_fields(monkeypatch, util):
     calls = []
     def query(command, **kwargs):
         calls.append(command)
-        return SimpleNamespace(stdout='46068, 37302, 8187\n')
+        return SimpleNamespace(stdout=f'46068, 37302, 8187, {util}\n')
     monkeypatch.setattr(resources.subprocess, 'run', query)
     result = GPUMemoryMonitor().sample(3)
     assert result['status'] == 'ok'
     assert result['memory'] == {'total_gib': 46068 / 1024, 'used_gib': 37302 / 1024,
                                 'free_gib': 8187 / 1024}
     assert result['memory']['free_gib'] != result['memory']['total_gib'] - result['memory']['used_gib']
-    assert set(result) == {'status', 'memory', 'sampled_at', 'message'}
-    assert calls[0] == ['nvidia-smi', '--id=3', '--query-gpu=memory.total,memory.used,memory.free',
+    assert result['utilization_pct'] == util and isinstance(result['utilization_pct'], float)
+    assert set(result) == {'status', 'memory', 'utilization_pct', 'sampled_at', 'message'}
+    assert calls[0] == ['nvidia-smi', '--id=3', '--query-gpu=memory.total,memory.used,memory.free,utilization.gpu',
                         '--format=csv,noheader,nounits']
 
 
@@ -73,7 +75,7 @@ def test_cache_is_per_device_and_does_not_extend_sample_lifetime(monkeypatch):
     monkeypatch.setattr(resources.time, 'monotonic', lambda: now[0])
     def query(command, **kwargs):
         calls.append(command)
-        return SimpleNamespace(stdout=f'1024, {len(calls)}, 900')
+        return SimpleNamespace(stdout=f'1024, {len(calls)}, 900, {10 * len(calls)}')
     monkeypatch.setattr(resources.subprocess, 'run', query)
     monitor = GPUMemoryMonitor()
     first = monitor.sample(0)
@@ -81,20 +83,27 @@ def test_cache_is_per_device_and_does_not_extend_sample_lifetime(monkeypatch):
     assert monitor.sample(0) == first
     assert len(calls) == 1
     assert monitor.sample(1)['memory']['used_gib'] == 2 / 1024
+    assert monitor.sample(1)['utilization_pct'] == 20
     now[0] = 12.1
     assert monitor.sample(0)['memory']['used_gib'] == 3 / 1024
+    assert monitor.sample(0)['utilization_pct'] == 30
     assert len(calls) == 3
 
 
-@pytest.mark.parametrize('output', ['', '1024, [N/A], 900', '1024, nan, 900',
-                                   '1024, 0, inf', '0, 0, 0', '1024, -1, 900',
-                                   '1024, 2048, 0', '1024, 0, 2048',
-                                   '1024, 0, 900\n2048, 0, 1800'])
+@pytest.mark.parametrize('output', [
+    '', '1024, 0, 900', '1024, [N/A], 900, 0', '1024, nan, 900, 0',
+    '1024, 0, inf, 0', 'inf, 1, 900, 5', '0, 0, 0, 0', '1024, -1, 900, 0',
+    '1024, 2048, 0, 0', '1024, 0, 2048, 0', '1024, 0, 900, 0\n2048, 0, 1800, 1',
+    '1024, 0, 900, [N/A]', '1024, 0, 900, nan', '1024, 0, 900, inf',
+    '1024, 0, 900, -1', '1024, 0, 900, 100.1', '1024, 0, 900, 1, GPU-secret-UUID',
+])
 def test_invalid_measurements_are_unavailable_not_zero(monkeypatch, output):
     monkeypatch.setattr(resources.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout=output))
     result = GPUMemoryMonitor().sample(0)
     assert result['status'] == 'unavailable'
     assert result['memory'] is None and result['sampled_at'] is None
+    assert result['utilization_pct'] is None
+    assert 'GPU-secret' not in json.dumps(result)
     assert output not in result['message'] if output else True
 
 
@@ -104,7 +113,7 @@ def test_invalid_measurements_are_unavailable_not_zero(monkeypatch, output):
 def test_probe_failure_does_not_expose_identity_or_cached_readings(monkeypatch, error):
     now = [0]
     monkeypatch.setattr(resources.time, 'monotonic', lambda: now[0])
-    monkeypatch.setattr(resources.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout='1024, 1, 900'))
+    monkeypatch.setattr(resources.subprocess, 'run', lambda *a, **kw: SimpleNamespace(stdout='1024, 1, 900, 94'))
     monitor = GPUMemoryMonitor()
     assert monitor.sample(0)['status'] == 'ok'
     def fail(*args, **kwargs):
@@ -113,6 +122,7 @@ def test_probe_failure_does_not_expose_identity_or_cached_readings(monkeypatch, 
     now[0] = 3
     result = monitor.sample(0)
     assert result['status'] == 'unavailable' and result['memory'] is None
+    assert result['utilization_pct'] is None
     assert 'GPU-secret' not in json.dumps(result) and 'driver version' not in json.dumps(result)
 
 
@@ -130,7 +140,8 @@ def test_memory_route_contract_without_opening_a_socket(query, code, index):
     calls, replies = [], []
     def sample(gpu):
         calls.append(gpu)
-        return {'status': 'ok', 'memory': {'total_gib': 1, 'used_gib': 0, 'free_gib': 1}}
+        return {'status': 'ok', 'memory': {'total_gib': 1, 'used_gib': 0, 'free_gib': 1},
+                'utilization_pct': 94.0}
     handler = Handler.__new__(Handler)
     handler.server = SimpleNamespace(server_port=8770, app=SimpleNamespace(memory_monitor=SimpleNamespace(sample=sample)))
     handler.headers = {'Host': '127.0.0.1:8770'}
@@ -138,4 +149,6 @@ def test_memory_route_contract_without_opening_a_socket(query, code, index):
     handler.reply = lambda status, value, *args: replies.append((status, value))
     handler.handle_request(False)
     assert replies[0][0] == code
+    if code == 200:
+        assert replies[0][1]['utilization_pct'] == 94.0
     assert calls == ([index] if index is not None else [])

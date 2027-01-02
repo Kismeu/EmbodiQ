@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import Literal, Optional
 
+from embodiq.quant.catalog import STANDARD_METHODS
 from embodiq.quant.registry import get_method
 
 
@@ -66,7 +67,7 @@ def keep_selection(path) -> tuple[tuple[str, ...], dict]:
 class QuantSpec:
     method: str = "rtn"
     w_bit: int | None = None
-    group_size: int | Literal["auto"] = 128
+    group_size: int | Literal["auto"] | None = None
     sym: bool = False
     # Keep the AWQ input scale inside the module instead of folding it into a
     # preceding op. Folding targets mostly do not exist here: FastWAM's norms are
@@ -89,8 +90,18 @@ class QuantSpec:
     options: dict = field(default_factory=dict, hash=False)
 
     def __post_init__(self):
+        if self.group_size is None:
+            default_group = STANDARD_METHODS.get(self.method, {}).get("group_size") or 128
+            object.__setattr__(self, "group_size", default_group)
         if self.w_bit is None:
             object.__setattr__(self, "w_bit", get_method(self.method).w_bit)
+
+    @property
+    def kernel_name(self) -> str:
+        """Only the shared packed W4 builder executes TinyGEMM or Triton."""
+        if not get_method(self.method).uses_w4_kernel:
+            return self.method
+        return "tinygemm" if self.kernel == "auto" else self.kernel
 
     @property
     def id(self) -> str:

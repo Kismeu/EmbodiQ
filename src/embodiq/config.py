@@ -13,9 +13,11 @@ import re
 from pathlib import Path
 from typing import Any
 
+from embodiq.quant.catalog import ACTIVATION_METHODS, STANDARD_METHODS
+
 SCHEMA = "embodiq/experiment-config/1"
 MODELS = {"openvla", "vla_adapter", "fastwam"}
-METHODS = {"fp16", "rtn", "rtn_mixed", "awq", "hsa"}
+METHODS = set(STANDARD_METHODS) | {"hsa"}
 SUITES = {"libero_spatial", "libero_object", "libero_goal", "libero_10"}
 AWQ_GENERATORS = {"vla_adapter", "openvla", "fastwam"}  # models with an automatic AWQ artifact generator
 _SCOPE_KEYS = {"openvla": {"llm"}, "vla_adapter": {"llm", "vision_dino", "vision_siglip", "projector", "action_head"}, "fastwam": {"video_dit", "action_dit"}}
@@ -235,6 +237,13 @@ def build_plan(config: dict[str, Any]) -> list[dict[str, Any]]:
                     job.pop("cuda_graphs", None)
                 if model.get("safe_weight_loading"):
                     job["safe_weight_loading"] = True
+                if method in ACTIVATION_METHODS:
+                    # The collector writes one layer-input file per checkpoint.
+                    # Use the existing LIBERO-Long naming convention by default.
+                    suffix = "long" if suite == "libero_10" else suite.removeprefix("libero_")
+                    path = (q.get("calibration") or model.get("calibration_by_suite", {}).get(suite)
+                            or f"results/{family}_{suffix}_calib_512.pt")
+                    job["quant_calibration"] = str(_rooted(path))
                 if method == "rtn_mixed":
                     # layers kept in bf16 are chosen by a select stage of the managed pipeline
                     job["keep_generate"] = True

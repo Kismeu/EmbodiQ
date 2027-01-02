@@ -159,7 +159,7 @@ def plan_quantization(
                 rec.group_size = g
                 if decision == "int4":
                     rec.bytes_q = int(numel * spec.bits_per_param(g) / 8)
-                    rec.kernel = "triton" if spec.kernel == "triton" else "tinygemm"
+                    rec.kernel = spec.kernel_name
                 elif decision == "bf16":
                     rec.bytes_q = rec.bytes_fp
                 else:
@@ -200,7 +200,7 @@ def plan_quantization(
                     raise ValueError(f"{full}: in_features={in_f} not divisible and pad_policy={spec.pad_policy}")
                 continue
             # tinygemm packs 8 int4 along the output dim.
-            if out_f % 8 != 0:
+            if method.uses_w4_kernel and out_f % 8 != 0:
                 finish("int8", SkipReason.OUT_NOT_ALIGNED, f"out_features={out_f} not a multiple of 8")
                 continue
 

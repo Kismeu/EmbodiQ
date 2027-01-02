@@ -6,8 +6,25 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from embodiq.benchmarks.registry import BENCHMARKS
+from embodiq.pipeline import AVAILABLE, capabilities
 from embodiq.core.leaderboard import BASELINE_REPORTS, build_leaderboard, build_report
 from embodiq.core.quant_doctor import run_quant_doctor
+
+
+def _video_replays(directory: Path) -> dict:
+    """file:// can play local MP4s but cannot fetch WebGL scene binaries.
+    Keep only the small action logs needed to sync the MP4 player in that mode.
+    """
+    manifest = json.loads((directory / 'manifest.json').read_text(encoding='utf-8'))
+    files = {'manifest.json': manifest}
+    for sample in manifest['episodes']:
+        doc = json.loads((directory / sample['file']).read_text(encoding='utf-8'))
+        for track in doc['methods'].values():
+            for key in ('frames', 'frame_steps', 'dynamic_geoms'):
+                track.pop(key, None)
+        files[sample['file']] = doc
+    return files
 
 
 def main() -> None:
@@ -36,12 +53,15 @@ def main() -> None:
     data = {
         'read_only': True,
         'capabilities': {
+            **capabilities(),
             'models': list(BASELINE_REPORTS.values()),
-            'methods': {'fp16': 'ready', 'rtn': 'ready', 'rtn_mixed': 'ready', 'gptq': 'ready', 'awq': 'ready', 'smoothquant': 'ready', 'fp8': 'ready'},
+            'quant_methods': list(AVAILABLE),
+            'benchmarks': sorted(BENCHMARKS),
             'suites': ['libero_10', 'libero_spatial', 'libero_object', 'libero_goal'],
             'default_gpu': 0,
         },
         'leaderboard': board,
+        'video_replays': _video_replays(demo_path.parent / 'replays3d'),
         'report_details': report_details,
         'doctor': run_quant_doctor(results_dir),
         'doctor_by_report': doctor_by_report,

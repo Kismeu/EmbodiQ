@@ -1,6 +1,6 @@
 """Policy quantization on loaded roots, sharing the same scope plan and swap checks.
 
-Pass calibration={layer_name: tensor} for GPTQ and SmoothQuant. The values
+Pass calibration={layer_name: tensor} for activation-calibrated protocols. The values
 can also be ActivationCollector.export() records. AWQ and HSA still require
 their own bound artifact before any layer is replaced.
 """
@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Iterable, Mapping, Optional
 
+from embodiq.quant.catalog import ACTIVATION_METHODS
 from embodiq.quant.registry import get_method
 from embodiq.quant.spec import QuantReport, QuantSpec
 from embodiq.quant.swap import apply_report, assert_no_linear_left_in_scope
@@ -54,6 +55,20 @@ def make_quant_apply(
                                    extra_skip=extra_skip)
         if not any(r.decision != "bf16" for r in report.layers):
             raise ValueError(f"No layers selected for {family}: {sorted(chosen)}")
+
+        if spec.method in ACTIVATION_METHODS:
+            # A wrong checkpoint's calibration must never silently reduce a
+            # calibrated run to weight-only rounding or a no-input fallback.
+            candidates = [r for r in report.layers if r.decision == method.format]
+            if not calibration or not any(r.name in calibration for r in candidates):
+                raise ValueError(f"{spec.method} requires calibration inputs for the selected layers")
+            for rec in candidates:
+                if rec.name not in calibration:
+                    continue  # The collector can omit layers never reached during inference.
+                data = calibration[rec.name]
+                samples = data.get("samples") if isinstance(data, dict) else data
+                if not getattr(samples, "ndim", 0) or not samples.numel() or samples.shape[-1] != rec.in_features:
+                    raise ValueError(f"invalid calibration inputs for {rec.name}")
 
         bound = None
         if artifact is not None:

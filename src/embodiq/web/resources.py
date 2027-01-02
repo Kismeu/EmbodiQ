@@ -1,4 +1,4 @@
-"""Read GPU indices and memory without exposing hardware identity."""
+"""Read GPU indices, memory and utilization without exposing hardware identity."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -50,16 +50,17 @@ class GPUMemoryMonitor:
             try:
                 result = subprocess.run(
                     ['nvidia-smi', '--id=' + str(gpu),
-                     '--query-gpu=memory.total,memory.used,memory.free',
+                     '--query-gpu=memory.total,memory.used,memory.free,utilization.gpu',
                      '--format=csv,noheader,nounits'],
                     capture_output=True, text=True, check=True, timeout=2,
                 )
-                total, used, free = [float(v.strip()) for v in result.stdout.strip().split(',')]
-                if (not all(math.isfinite(v) for v in (total, used, free))
-                        or total <= 0 or not 0 <= used <= total or not 0 <= free <= total):
-                    raise ValueError('invalid memory measurement')
+                total, used, free, util = map(float, result.stdout.split(','))
+                if (not math.isfinite(total) or total <= 0 or not 0 <= used <= total
+                        or not 0 <= free <= total or not 0 <= util <= 100):
+                    raise ValueError('invalid GPU measurement')
                 sample = {
                     'status': 'ok',
+                    'utilization_pct': util,
                     # NVIDIA reports MiB. Use the measured free memory rather
                     # than total - used, which would include reserved memory.
                     'memory': {'total_gib': total / 1024, 'used_gib': used / 1024,
@@ -69,7 +70,7 @@ class GPUMemoryMonitor:
                 }
             except (OSError, subprocess.SubprocessError, ValueError):
                 # Driver errors may contain device names or identifiers.
-                sample = {'status': 'unavailable', 'memory': None, 'sampled_at': None,
-                          'message': '暂无法读取显存，请检查所选显卡编号或稍后刷新。'}
+                sample = {'status': 'unavailable', 'memory': None, 'utilization_pct': None,
+                          'sampled_at': None, 'message': '暂无法读取显存和利用率，请检查所选显卡编号或稍后刷新。'}
             self._cache[gpu] = (time.monotonic(), sample)
             return sample

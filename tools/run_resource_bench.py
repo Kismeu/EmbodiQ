@@ -54,6 +54,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "src"))
+
+from embodiq.quant.catalog import ACTIVATION_METHODS, STANDARD_METHODS  # noqa: E402
 
 import run_unified_baselines as base  # noqa: E402
 
@@ -221,7 +224,7 @@ def write_actions(path: Path, actions: dict) -> str:
 
 def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
                 task_rows: list[dict], fastwam_mode: str, *, job=None, keep_file=None, kernel="tinygemm",
-                cuda_graphs=False,
+                cuda_graphs=False, calibration_file=None,
                 warmup_queries=WARMUP_QUERIES, measured_passes=MEASURED_PASSES) -> dict:
     """Load one checkpoint, warm it up, then time three passes over its inputs."""
     import numpy as np
@@ -265,10 +268,14 @@ def bench_suite(model: str, suite: str, quant: str, artifact, gpu: int,
         kspec = "auto" if kernel == "tinygemm" else kernel
         spec = QuantSpec(method=base_method, hsa=HSASpec() if quant == "hsa" else None, keep_bf16=keep, kernel=kspec)
         scope = MODEL_SCOPES[model]
+        calibration = (torch.load(calibration_file, map_location="cpu", weights_only=True)
+                       if calibration_file else None)
         quant_apply = make_quant_apply(spec, scopes=set(scope), artifact=artifact,
-                                       verbose=False)
+                                       calibration=calibration, verbose=False)
         quant_meta = {"method": quant, "scope": list(scope), "spec_id": spec.id,
-                      "spec_hash": spec.spec_hash, "kernel": kernel}
+                      "spec_hash": spec.spec_hash, "kernel": spec.kernel_name}
+        if calibration_file:
+            quant_meta["calibration_sha256"] = base.digest(calibration_file)
         if keep:
             quant_meta.update(keep_selection=selection,
                               base_spec_hash=QuantSpec(method=base_method, kernel=kspec).spec_hash)
@@ -410,7 +417,8 @@ def main() -> int:
     ap.add_argument("--make-inputs", action="store_true",
                     help="build the shared 200-input manifest and exit")
     ap.add_argument("--model", choices=base.REPO.keys())
-    ap.add_argument("--quant", default="fp16", choices=("fp16", "rtn", "rtn_mixed", "awq", "hsa"))
+    ap.add_argument("--quant", default="fp16", choices=(*STANDARD_METHODS, "hsa"))
+    ap.add_argument("--quant-calibration", type=Path, help="saved per-layer inputs for calibrated methods")
     ap.add_argument("--quant-artifact", type=Path)
     ap.add_argument("--keep-bf16", type=Path, help="JSON list of layer names kept in bf16 (mixed precision)")
     ap.add_argument("--kernel", default="tinygemm", choices=("tinygemm", "triton"), help="int4 kernel")
@@ -458,8 +466,10 @@ def main() -> int:
                 if j['model'] == args.model and j['quant'] == args.quant}
         if not set(suites).issubset(jobs):
             ap.error('job plan is missing a requested model/method/suite')
-        if args.quant not in {'fp16', 'rtn', 'rtn_mixed', 'awq'}:
-            ap.error('managed resource execution currently supports fp16/rtn/rtn_mixed/awq only')
+        if args.quant not in STANDARD_METHODS:
+            ap.error('unsupported managed quantization protocol')
+        if args.quant_calibration is not None:
+            ap.error('with --job-plan the calibration file comes from the plan')
         if args.keep_bf16 is not None:
             ap.error('with --job-plan the keep list comes from the plan')
         if args.quant_artifact is not None:
@@ -470,6 +480,9 @@ def main() -> int:
             ap.error('deterministic mode differs between suites of the plan')
         args.deterministic = args.deterministic or any(j.get('deterministic') for j in jobs.values())
 
+    if args.quant in ACTIVATION_METHODS and any(
+            not (jobs[s].get('quant_calibration') if jobs else args.quant_calibration) for s in suites):
+        ap.error(f"--quant {args.quant} requires --quant-calibration or a calibrated job plan")
     before = other_processes(args.gpu)
     if before and not args.allow_contention:
         print(f"GPU {args.gpu} is not idle: {before}\n"
@@ -524,6 +537,7 @@ def main() -> int:
                 args.model, suite, args.quant,
                 Path(jobs[suite]['artifact']) if args.quant in ('awq', 'hsa') and jobs else args.quant_artifact, args.gpu,
                 by_suite[suite], args.fastwam_mode, job=jobs.get(suite),
+                calibration_file=jobs[suite].get('quant_calibration') if jobs else args.quant_calibration,
                 keep_file=Path(jobs[suite]['keep_file']) if args.quant == 'rtn_mixed' and jobs else args.keep_bf16,
                 kernel=jobs[suite].get('kernel', 'tinygemm') if jobs else args.kernel,
                 cuda_graphs=bool(jobs[suite].get('cuda_graphs')) if jobs else args.cuda_graphs,

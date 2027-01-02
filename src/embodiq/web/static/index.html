@@ -1,13 +1,13 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="blueprint">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>EmbodiQ · 具身量化评测与诊断工作台</title>
+  <title>EmbodiQ · 具身模型量化评测排行榜</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="./style.css?v=40">
-  <script defer src="./three.min.js?v=40"></script>
-  <script defer src="./app.js?v=40"></script>
+  <link rel="stylesheet" href="./style.css?v=79">
+  <script defer src="./three.min.js?v=79"></script>
+  <script defer src="./app.js?v=79"></script>
 </head>
 <body>
   <header class="topbar" id="topbar">
@@ -21,9 +21,26 @@
         </nav>
       </div>
       <div class="topbar-right">
+        <label class="theme-picker select-chip" title="切换视觉主题">
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 0 0 18c2 0 2.9-1.5 2.2-3.1-.9-2 .1-3.4 2.1-3.4h1.9C23.7 14.5 21.1 3 12 3Z" stroke="currentColor" stroke-width="1.8"/>
+            <g fill="currentColor">
+              <circle cx="7.2" cy="13" r="1.45"/><circle cx="9.3" cy="8.3" r="1.45"/>
+              <circle cx="14.2" cy="7.7" r="1.45"/><circle cx="17.5" cy="11" r="1.45"/>
+            </g>
+          </svg>
+          <select id="theme-select" aria-label="视觉主题">
+            <option value="blueprint">工程蓝图</option>
+            <option value="industrial">工业数字孪生</option>
+            <option value="acid">暗黑荧光终端</option>
+            <option value="pixel">深空点阵</option>
+            <option value="brutal">新粗野画报</option>
+            <option value="sketch">实验手账</option>
+          </select>
+        </label>
         <div class="gpu-pill-wrap readonly-hide" hidden>
-          <button type="button" id="gpu-pill" class="status-pill" aria-expanded="false">检测算力中</button>
-          <div id="gpu-popover" class="popover gpu-pop" hidden></div>
+          <button type="button" id="gpu-pill" class="status-pill" aria-expanded="false" aria-controls="gpu-popover">检测算力中</button>
+          <div id="gpu-popover" class="popover gpu-pop" role="region" aria-label="显卡实时状态" hidden></div>
         </div>
         <a class="primary-btn" id="open-create-btn" href="#create"><span aria-hidden="true">＋</span>新建评测</a>
       </div>
@@ -32,100 +49,150 @@
 
   <main class="container">
     <p id="notice" class="notice-bar" role="alert" hidden></p>
-    <!-- VIEW 1: LEADERBOARD & PAIRED QUANTIZATION STORY -->
+    <template id="precision-lattice">
+      <div class="lattice-loader" role="status">
+        <svg viewBox="0 0 236 80" fill="none" aria-hidden="true">
+          <path class="lattice-grid" d="M40 8H220M40 16H220M40 24H220M40 32H220M40 40H220M40 48H220M40 56H220M40 64H220M40 72H220
+            M40 8V72M56 8V72M72 8V72M88 8V72M104 8V72M120 8V72M136 8V72M152 8V72M168 8V72M184 8V72M200 8V72M216 8V72"/>
+          <text x="2" y="25">FP16</text>
+          <text x="2" y="64">INT4</text>
+          <path class="lattice-trace" pathLength="1" d="M40 32C64 32 64 8 88 8S120 32 144 24S176 8 192 24Q204 40 216 40"/>
+          <g class="lattice-ticks">
+            <path d="M44 37v6m8-6v6m8-6v6m8-6v6"/>
+            <path d="M92 37v6m8-6v6m8-6v6m8-6v6"/>
+            <path d="M140 37v6m8-6v6m8-6v6m8-6v6"/>
+            <path d="M188 37v6m8-6v6m8-6v6m8-6v6"/>
+          </g>
+          <path class="lattice-trace lattice-steps" pathLength="1" d="M40 72H56V64H72V56H88V48H104V56H120V64H152V56H168V48H200V40H216"/>
+          <g class="lattice-target">
+            <circle cx="216" cy="40" r="9"/><path d="M202 40h28M216 26v28"/>
+            <circle cx="216" cy="40" r="3" fill="currentColor"/>
+          </g>
+        </svg>
+      </div>
+    </template>
+
     <section id="leaderboard" class="view" hidden>
       <header class="hero">
         <div class="hero-copy">
-          <div class="eyebrow">EMB-Q // EMBODIED QUANTIZATION BENCHMARK</div>
-          <h1><span class="lead-muted">不同具身模型与基准上，</span>量化方法到底表现如何。</h1>
-          <p>面向具身操作模型的量化评测与诊断平台。在同一批初始状态下对比不同基座模型、评测基准与量化方案，不仅统计整体成功率，还逐局追踪原本能完成却在量化后退化的任务，并实测推理显存与单步延迟。</p>
+          <h1>不同具身模型与基准上，<br><span class="hero-hl">量化方法到底表现如何。</span></h1>
+          <p>EmbodiQ 是面向具身操作模型（VLA 与世界动作模型）的统一量化评测与诊断平台。我们在相同任务与初始状态下，对比不同模型在多套仿真基准上的量化效果：不仅看平均成功率，还能逐局回放量化引发的动作偏差、实测单帧推理速度与显存开销，并支持免安装直接上传结果入榜。</p>
           <div id="scale" class="stat-row"></div>
-          <section class="showcase" id="hero-samples" aria-label="实测闭环仿真对比样例">
-            <h2>实测闭环仿真对比样例<span>（VLA-Adapter · LIBERO-Long · 同初态配对）</span></h2>
-            <div class="seg-group" id="hero-sample-pills" role="group" aria-label="选择样例"></div>
-            <div id="hero-method-cards" role="group" aria-label="选择回放方案"></div>
-            <a id="hero-open-replay" href="#replay">打开完整动作序列 (Rollout) 与双机位视频对照 →</a>
-          </section>
         </div>
-        <section class="hero-sim-card" id="hero-sim" aria-label="三维仿真回放">
+
+        <section class="hero-sim-card" id="hero-sim" aria-labelledby="hero-heading" hidden>
           <div class="sim-heading">
-            <h2>
-              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+            <h2 id="hero-heading">
+              <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
                 <path d="M12 2 22 7.5v10L12 23 2 17.5v-10Z M2 7.5 12 13l10-5.5M12 13v10M7 5l10 5.5"/>
               </svg>
-              <span id="hero-sim-title">MuJoCo 闭环回放</span>
+              闭环仿真对照回放
             </h2>
-            <span id="hero-sim-status" class="gate-badge" hidden></span>
+            <span>VLA-Adapter · LIBERO-Long</span>
+            <button type="button" id="hero-toggle" aria-expanded="true" aria-controls="hero-body">收起回放 ▲</button>
           </div>
-          <div class="camera-bar">
-            <div class="seg-group" id="hero-cam-pills" role="group" aria-label="相机视角"></div>
-            <span>拖拽旋转 · 滚轮缩放</span>
-          </div>
-          <div class="sim-stage" id="hero-3d-stage"><span class="stage-note">正在载入仿真轨迹…</span></div>
-          <div class="hero-transport">
-            <button type="button" id="hero-3d-play" class="primary-btn" disabled>▶ 播放</button>
-            <input type="range" id="hero-3d-scrub" min="0" max="0" step="1" value="0" aria-label="仿真回放步数" disabled>
-            <button type="button" id="hero-3d-speed" class="ghost-btn" title="切换回放速度">1×</button>
-            <output id="hero-3d-step-label" class="mono" for="hero-3d-scrub"></output>
+          <div id="hero-body">
+            <div class="hero-viewer">
+              <div class="camera-bar">
+                <div class="seg-group" id="hero-cam-pills" role="group" aria-label="相机视角"></div>
+                <span>拖拽旋转 · 滚轮缩放</span>
+              </div>
+              <div class="sim-stage" id="hero-3d-stage"></div>
+              <div class="hero-transport">
+                <button type="button" id="hero-3d-play" class="primary-btn" disabled>▶ 播放</button>
+                <input type="range" id="hero-3d-scrub" min="0" max="0" step="1" value="0" aria-label="仿真回放步数" disabled>
+                <button type="button" id="hero-3d-speed" class="ghost-btn" title="切换回放速度" disabled>1×</button>
+                <output id="hero-3d-step-label" class="mono" for="hero-3d-scrub"></output>
+              </div>
+            </div>
+            <div id="hero-samples">
+              <div class="hero-sample-head">
+                <div class="seg-group" id="hero-sample-pills" role="group" aria-label="选择样例"></div>
+                <a id="hero-open-replay" href="#replay">完整双机位与动作序列 ↗</a>
+              </div>
+              <p id="hero-sim-title" class="hero-prompt"></p>
+              <div id="hero-method-cards" role="group" aria-label="选择回放方案"></div>
+            </div>
           </div>
         </section>
       </header>
 
       <section class="board-stage" aria-label="配对评测榜单">
-        <div id="context-tabs" class="context-tabs" role="group" aria-label="评测基准"></div>
-        <div class="board-card" id="board-card-root">
+        <div class="benchmark-bar">
+          <div id="context-tabs" class="context-tabs" role="group" aria-label="评测基准"></div>
+          <span id="generated"></span>
+        </div>
+        <div class="board-card" id="board-card-root" aria-busy="true">
+          <div id="board-loading"></div>
           <div class="toolbar">
             <div class="seg-group" id="view-pills" role="group" aria-label="视图">
               <button data-view="table">排行榜</button>
-              <button data-view="matrix">跨模型对比</button>
+              <button data-view="matrix">跨模型矩阵</button>
             </div>
-            <div id="model-filter">基座模型：<div class="seg-group" id="model-pills" role="group" aria-label="基座模型"></div></div>
-            <span id="generated"></span>
-          </div>
-          <div class="toolbar">
-            <div class="toolbar-left">
-              位宽：
-              <div class="seg-group" id="bit-pills" role="group" aria-label="位宽筛选">
-                <button type="button" data-bits="" class="active">不限</button>
-                <button type="button" data-bits="8">8-bit</button>
-                <button type="button" data-bits="4">4-bit</button>
-                <button type="button" data-bits="mixed">混合精度</button>
-              </div>
-              校准：<div class="seg-group" id="calib-pills" role="group" aria-label="校准需求">
-                <button type="button" data-calib="" class="active">不限</button>
-                <button type="button" data-calib="none">无需校准</button>
-                <button type="button" data-calib="calibrated">需校准数据</button>
-              </div>
-              <div class="pop-wrap">
-                <button type="button" id="budget-pop-btn" class="pill-btn" aria-expanded="false">资源上限</button>
-                <div id="budget-popover" class="popover budget-pop" hidden>
-                  <label>显存 ≤ GiB（含稳态值）
-                    <input type="number" id="filter-vram-gib" min="0" step="0.5" placeholder="不限，例如 6.0">
-                  </label>
-                  <label>推理延迟 P95 ≤ ms
-                    <input type="number" id="filter-lat-ms" min="0" step="5" placeholder="不限，例如 150">
-                  </label>
-                  <div class="pop-actions">
-                    <button type="button" id="budget-clear" class="ghost-btn">清空上限</button>
+            <label id="scope-filter" class="toolbar-select select-chip" hidden>任务集
+              <select id="scope-select" aria-label="任务集"></select>
+            </label>
+            <input type="search" id="board-search" placeholder="搜索模型或量化方法…" aria-label="搜索模型或量化方法">
+            <label id="model-filter" class="toolbar-select select-chip"><span>基座模型</span>
+              <select id="model-select" aria-label="基座模型"></select>
+            </label>
+            <div class="pop-wrap">
+              <button type="button" id="filter-btn" class="pill-btn" aria-controls="filter-popover" aria-expanded="false">筛选 <span id="filter-count" hidden></span></button>
+              <div id="filter-popover" class="popover" hidden>
+                <div class="filter-heading"><strong>筛选</strong><button type="button" id="filter-reset" class="link-btn">重置</button></div>
+                <div class="filter-set">方法类别
+                  <div class="seg-group" id="category-pills" role="group" aria-label="方法类别">
+                    <button type="button" data-category="">不限</button>
+                    <button type="button" data-category="vla_native">具身专用 (VLA)</button>
+                    <button type="button" data-category="llm_ptq">通用 PTQ</button>
+                    <button type="button" data-category="industrial">工业基线</button>
                   </div>
+                </div>
+                <div class="filter-set">位宽
+                  <div class="seg-group" id="bit-pills" role="group" aria-label="位宽筛选">
+                    <button type="button" data-bits="">不限</button>
+                    <button type="button" data-bits="8">8-bit</button>
+                    <button type="button" data-bits="4">4-bit</button>
+                    <button type="button" data-bits="mixed">混合精度</button>
+                  </div>
+                </div>
+                <div class="filter-set">校准
+                  <div class="seg-group" id="calib-pills" role="group" aria-label="校准需求">
+                    <button type="button" data-calib="">不限</button>
+                    <button type="button" data-calib="none">无需校准</button>
+                    <button type="button" data-calib="calibrated">需校准数据</button>
+                  </div>
+                </div>
+                <div class="filter-limits">
+                  <label>显存上限 (GiB)<input type="number" id="filter-vram-gib" min="0" step="0.5" placeholder="不限"></label>
+                  <label>延迟上限 P95 (ms)<input type="number" id="filter-lat-ms" min="0" step="5" placeholder="不限"></label>
                 </div>
               </div>
             </div>
-
             <div class="toolbar-right">
-              <span title="以 FP16 成功的局数为分母，按单侧 95% 置信上界判定">允许退化 ≤</span>
-              <div class="seg-group" id="gate-pills" role="group" aria-label="允许退化">
+              <span title="以 FP16 成功的局数为分母，按实测退化率对比门限判定（悬停显示 95% 单侧置信上界）">退化上限</span>
+              <div class="seg-group" id="gate-pills" role="group" aria-label="退化上限">
                 <button type="button" data-limit="0.02">2%</button>
                 <button type="button" data-limit="0.05" class="active">5%</button>
                 <button type="button" data-limit="0.1">10%</button>
               </div>
+              <button type="button" id="export-csv" class="ghost-btn">导出 CSV</button>
             </div>
           </div>
 
-          <div id="board-overview-chart"></div>
-          <div id="matrix-suites" class="seg-group" role="group" aria-label="对比套件" hidden></div>
+          <div id="board-overview-chart" role="region" aria-label="各模型成功率"></div>
+          <div id="matrix-controls" hidden>
+            <div id="matrix-metrics" class="seg-group" role="group" aria-label="矩阵指标">
+              <button data-metric="sr">成功率</button>
+              <button data-metric="delta">Δ pp</button>
+              <button data-metric="lost">退化率</button>
+              <button data-metric="peak_vram">显存</button>
+              <button data-metric="kernel_p95">延迟</button>
+            </div>
+            <div id="matrix-suites" class="seg-group" role="group" aria-label="对比任务集"></div>
+          </div>
           <div class="table-wrap">
-            <div id="board-onboarding" hidden></div>
+            <div id="board-onboarding" aria-live="polite" hidden></div>
             <table id="scores" class="data-table">
               <thead></thead>
               <tbody></tbody>
@@ -134,18 +201,11 @@
 
           <footer class="board-foot">
             <div class="foot-left">
-              <span id="count"></span>
-              <span class="legend-inline">
-                <span><i class="sq sq-both"></i>都成功</span>
-                <span><i class="sq sq-lost"></i>退化</span>
-                <span><i class="sq sq-gain"></i>新增成功</span>
-                <span><i class="sq sq-none"></i>都失败</span>
-              </span>
+              <span id="count" role="status"></span>
               <span id="shared-note"></span>
             </div>
             <div class="foot-right">
               <label class="toggle-inline"><input type="checkbox" id="toggle-ci"> 显示 95% 置信区间</label>
-              <button type="button" id="export-csv" class="link-btn">导出当前表 CSV</button>
             </div>
           </footer>
         </div>
@@ -154,7 +214,7 @@
       <div class="analysis-model" id="analysis-model"><strong>选择分析报告</strong><div class="seg-group" id="analysis-pills" role="group" aria-label="分析报告"></div></div>
       <section class="story-section" id="h2h-section">
         <div class="section-head">
-          <div><small>两两逐局对比</small><h2 id="comparison-title">同一初始状态下，两种方案各自表现如何。</h2></div>
+          <h2 id="comparison-title">两两逐局对比</h2>
           <div class="h2h-controls">
             <label>参照 A <select id="h2h-a"></select></label>
             <button type="button" id="h2h-swap" class="ghost-btn" title="交换方案 A 与 B">⇄</button>
@@ -169,8 +229,8 @@
       <section class="story-section" id="pareto-section">
         <div class="section-head">
           <div>
-            <small>成本与成功率</small><h2>省下的显存，换来多少成功率。</h2>
-            <p>越靠左上越好。青色阶梯线是 Pareto 前沿：连接 FP16 与通过当前退化上限的最优方案。图中仅展示有实测数据的方案。</p>
+            <h2>资源—成功率 Pareto 前沿</h2>
+            <p>青色阶梯线仅按 FP16 和通过判定的量化方案计算。</p>
           </div>
           <div class="seg-group" id="pareto-axis" role="group" aria-label="横轴成本指标">
             <button type="button" data-axis="peak_vram" class="active">峰值显存 (GiB)</button>
@@ -189,7 +249,7 @@
       <section class="story-section" id="fragility-section">
         <div class="section-head">
           <div>
-            <small>分任务与扰动表现</small><h2 id="fragility-title"></h2>
+            <h2 id="fragility-title"></h2>
             <p id="fragility-sub"></p>
           </div>
           <div class="seg-group" id="fragility-sort" role="group" aria-label="脆弱度排序">
@@ -204,7 +264,7 @@
       <section class="story-section" id="kernel-section">
         <div class="section-head">
           <div>
-            <small>单帧延迟实测</small><h2>单帧推理（batch = 1）下，4-bit 不一定更快。</h2>
+            <h2>推理延迟与显存占用</h2>
             <p id="kernel-sub"></p>
           </div>
           <div class="seg-group" id="kernel-model-tabs" role="group" aria-label="算子实测模型"></div>
@@ -220,10 +280,11 @@
           </div>
         </div>
         <div class="faq-grid">
-          <article class="faq-item"><h3>为什么还要看退化？</h3><p>新增成功会掩盖退化。退化率只看 FP16 成功的那些局里，量化后失败了多少，即 n10 / (n11 + n10)。</p></article>
-          <article class="faq-item"><h3>零退化也会样本不够吗？</h3><p>实测退化率超过允许值，判为退化超标；要判为通过，单侧 95% Clopper-Pearson 上界也不能超过允许值。所以即使零退化，允许 5% 时也至少需要 59 个 FP16 成功局。</p></article>
-          <article class="faq-item"><h3>为什么显存没跟着权重一起缩小？</h3><p>视觉特征、KV 缓存和反量化的临时缓冲区同样占显存。四套件报告记录 L40 的 NVML 稳态显存，Long 子集另有单帧算子的峰值实测。</p></article>
-          <article class="faq-item"><h3>想加自己的方法？</h3><p>下载模板，在浏览器里校验并预览结果。<a href="#assets">看「提交结果」 →</a></p></article>
+          <article class="faq-item"><h3>LIBERO 的 2,000 局是怎么计算的？</h3><p>Spatial、Object、Goal、Long 共 4 类任务集 × 每类 10 个任务 × 每任务 50 种初态 = 2,000 局。图中标 * 的方案目前只展示 Long 的 10 个长程任务。</p></article>
+          <article class="faq-item"><h3>退化率如何计算？</h3><p>在相同任务与初态下，用 FP16 成功但量化后失败的局数（n10）除以 FP16 成功局数。若 FP16 没有成功局，显示“基线 0 胜局”，无法计算退化率。</p></article>
+          <article class="faq-item"><h3>怎样判定“通过”或“退化超 X%”？</h3><p>X 是所选上限。例如选择 5% 时，实测退化率不超过 5% 即“通过”，高于 5% 则显示“退化超 5%”。悬停判定标签可查看 95% 单侧置信上界，仅供参考。</p></article>
+          <article class="faq-item"><h3>显存包含哪些开销？</h3><p>视觉特征、KV 缓存和反量化的临时缓冲区同样占显存。全 40 任务报告记录 L40 的 NVML 稳态显存，Long 10 任务另有单帧算子的峰值实测。</p></article>
+          <article class="faq-item"><h3>如何提交评测？</h3><p>下载模板，在浏览器里校验并预览结果。<a href="#assets">提交结果 →</a></p></article>
         </div>
       </section>
     </section>
@@ -249,6 +310,18 @@
           <button type="button" id="refresh" class="ghost-btn">刷新状态</button>
         </div>
       </header>
+      <section id="batch-card" class="surface-card" aria-labelledby="batch-title" hidden>
+        <header class="batch-head">
+          <h2 id="batch-title">持久化批量评测队列</h2>
+          <span id="batch-status" role="status" class="neutral-tag"></span>
+          <div class="batch-actions readonly-hide">
+            <button type="button" class="ghost-btn" id="batch-pause" disabled>⏸ 随时中断</button>
+            <button type="button" class="primary-btn" id="batch-resume" disabled>▶ 继续运行</button>
+          </div>
+        </header>
+        <div id="batch-jobs"></div>
+        <p id="batch-note"></p>
+      </section>
       <div id="runs-root"></div>
     </section>
 
@@ -256,15 +329,15 @@
     <section id="assets" class="view" hidden>
       <header class="page-intro">
         <div class="intro-main">
-          <h1>把你的量化评测结果放上榜。</h1>
-          <p>不用安装工作台，也不用上传权重。选好结果文件，浏览器里就能核对逐局配对并预览榜单。</p>
+          <h1>提交量化评测结果</h1>
+          <p>在浏览器中校验同初态配对记录并预览榜单，无需上传权重。</p>
         </div>
       </header>
       <div class="rule-strip">
-        <div><strong>每个初始状态跑几次？</strong><p>一次。固定随机种子，保留第一次结果。</p></div>
-        <div><strong>只跑一部分任务可以吗？</strong><p>可以，但样本少时只作预览，请注明任务范围。</p></div>
-        <div><strong>中途报错怎么算？</strong><p>计为该局失败，保留错误记录和步数。</p></div>
-        <div><strong>一定要带 FP16 基线吗？</strong><p>要。在同一台机器上用相同初始状态跑 FP16，才能计算退化。</p></div>
+        <div><strong>评测次数</strong><p>一次。固定随机种子，保留第一次结果。</p></div>
+        <div><strong>任务范围</strong><p>注明实测任务与每个任务的初态数量。</p></div>
+        <div><strong>异常处理</strong><p>计为该局失败，保留错误记录和步数。</p></div>
+        <div><strong>FP16 基线</strong><p>使用同一设备和初始状态评测 FP16，以计算退化率。</p></div>
       </div>
       <div class="agent-box surface-card">
         <div><strong>让编程助手整理结果</strong>
@@ -394,7 +467,7 @@
 
           <fieldset class="field-block">
             <legend class="field-title"><span class="step-i">2</span>量化方案<span class="field-hint">FP16 基线固定勾选，用于逐局配对</span></legend>
-            <div id="methods" class="choice-pills"></div>
+            <div id="methods" class="method-groups"></div>
           </fieldset>
 
           <label class="field-block">
@@ -429,7 +502,7 @@
           <div class="summary-sticky">
             <h3>运行规模预览</h3>
             <div id="estimate" class="estimate-box" role="status">正在读取可用算力与配置…</div>
-            <button type="submit" id="create-submit" class="primary-btn full-btn" disabled>开始多卡评测</button>
+            <button type="submit" id="create-submit" class="primary-btn full-btn" disabled>开始评测</button>
             <p class="drawer-note">关掉页面后评测会继续。结果在「运行记录」里查看，不会自动进入公开榜单。</p>
           </div>
         </aside>
@@ -440,7 +513,7 @@
   <footer class="site-footer">
     <div class="container footer-inner">
       <span>EmbodiQ · VLA 量化评测</span>
-      <span id="footer-meta">同初态逐局配对 · 单侧 95% Clopper-Pearson 退化上界</span>
+      <span id="footer-meta">同初态逐局配对 · 按实测退化率判定 · 95% 单侧置信上界仅供参考</span>
     </div>
   </footer>
 </body>
