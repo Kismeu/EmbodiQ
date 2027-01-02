@@ -15,6 +15,7 @@
       (includeOld || row.is_primary !== false) &&
       matches('benchmark', row.benchmark) && matches('model', row.model) &&
       matches('hardware', row.hardware) && matches('method', row.method_id) &&
+      matches('method_category', row.method_category) &&
       within('max_vram_mib', row.kernel?.peak_vram_mib ?? row.weights_mib) &&
       within('max_latency_ms', row.kernel?.p95_ms ?? row.query_p50_ms)
     );
@@ -52,11 +53,12 @@
   const fetchFile = window.fetch.bind(window);
   // Basic static servers may ignore Range, leaving a fully buffered video unseekable.
   data.prepareVideo = async path => {
+    if (location.protocol === 'file:') return;
     const sw = navigator.serviceWorker;
     if (!sw || sw.controller) return;
     const res = await fetchFile(path, {method:'HEAD'});
     if (res.headers.get('Accept-Ranges') === 'bytes') return;
-    await sw.register('./video-ranges.js?v=40');
+    await sw.register('./video-ranges.js?v=50');
     await sw.ready;
     if (!sw.controller) await new Promise(resolve => sw.addEventListener('controllerchange', resolve, {once:true}));
   };
